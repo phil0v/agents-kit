@@ -35,7 +35,8 @@ class ReviewManifestTests(unittest.TestCase):
         ):
             subprocess.run(
                 ['git', '-C', str(cls.seed), *arguments],
-                check=True, capture_output=True,
+                check=True,
+                capture_output=True,
             )
 
     def setUp(self):
@@ -51,7 +52,8 @@ class ReviewManifestTests(unittest.TestCase):
     def git(self, *arguments):
         return subprocess.run(
             ['git', '-C', str(self.repo), *arguments],
-            check=True, capture_output=True,
+            check=True,
+            capture_output=True,
         ).stdout
 
     def write(self, relative, content):
@@ -60,10 +62,25 @@ class ReviewManifestTests(unittest.TestCase):
         path.write_text(content)
 
     def empty_tree(self):
-        return subprocess.run(
-            ['git', '-C', str(self.repo), 'hash-object', '-w', '-t', 'tree', '--stdin'],
-            input=b'', capture_output=True, check=True,
-        ).stdout.decode().strip()
+        return (
+            subprocess.run(
+                [
+                    'git',
+                    '-C',
+                    str(self.repo),
+                    'hash-object',
+                    '-w',
+                    '-t',
+                    'tree',
+                    '--stdin',
+                ],
+                input=b'',
+                capture_output=True,
+                check=True,
+            )
+            .stdout.decode()
+            .strip()
+        )
 
     def make_unborn_repo(self, name='unborn'):
         repo = self.directory / name
@@ -72,10 +89,14 @@ class ReviewManifestTests(unittest.TestCase):
         self.repo = repo
 
     def cli(self, *arguments):
+        environment = dict(os.environ, AGENTS_HOME=str(self.directory / 'metrics home'))
+        environment.pop('AGENTS_RUN_ID', None)
         return subprocess.run(
             [sys.executable, str(SCRIPT), *map(str, arguments)],
-            capture_output=True, text=True, timeout=20,
-            env=dict(os.environ, AGENTS_HOME=str(self.directory / 'metrics home')),
+            capture_output=True,
+            text=True,
+            timeout=20,
+            env=environment,
         )
 
     def group(self, identifier, paths, pack=None):
@@ -121,7 +142,9 @@ class ReviewManifestTests(unittest.TestCase):
 
     def validate(self, manifest, expected=0, repo=None):
         self.manifest_path.write_text(json.dumps(manifest))
-        result = self.cli('validate', '--repo', repo or self.repo, '--manifest', self.manifest_path)
+        result = self.cli(
+            'validate', '--repo', repo or self.repo, '--manifest', self.manifest_path
+        )
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         return json.loads(result.stdout)
 
@@ -145,8 +168,10 @@ class ReviewManifestTests(unittest.TestCase):
             original_scope=['src/alpha.py', 'src/beta.py', 'docs/new file.md'],
             round_scope=['src/alpha.py', 'src/beta.py', 'docs/new file.md'],
             scoped_untracked=['docs/new file.md'],
-            groups=[self.group('g1', ['src/alpha.py', 'src/beta.py']),
-                    self.group('g2', ['docs/new file.md'])],
+            groups=[
+                self.group('g1', ['src/alpha.py', 'src/beta.py']),
+                self.group('g2', ['docs/new file.md']),
+            ],
             acceptance=[self.criterion('A1'), self.criterion('A2', group='g2')],
         )
         self.assertEqual(self.validate(manifest)['valid'], True)
@@ -165,11 +190,17 @@ class ReviewManifestTests(unittest.TestCase):
         self.assertIn('identity', result['error'])
 
     def test_absolute_path_is_rejected(self):
-        result = self.validate(self.manifest(round_scope=['src/alpha.py', 'src/beta.py', '/etc/passwd']), expected=2)
+        result = self.validate(
+            self.manifest(round_scope=['src/alpha.py', 'src/beta.py', '/etc/passwd']),
+            expected=2,
+        )
         self.assertIn('round_scope', result['error'])
 
     def test_escaping_path_is_rejected(self):
-        result = self.validate(self.manifest(round_scope=['src/alpha.py', 'src/beta.py', '../outside.py']), expected=2)
+        result = self.validate(
+            self.manifest(round_scope=['src/alpha.py', 'src/beta.py', '../outside.py']),
+            expected=2,
+        )
         self.assertIn('round_scope', result['error'])
 
     def test_unassigned_scope_path_is_rejected(self):
@@ -178,13 +209,19 @@ class ReviewManifestTests(unittest.TestCase):
         self.assertIn('src/beta.py', result['error'])
 
     def test_unexpected_assigned_path_is_rejected(self):
-        manifest = self.manifest(groups=[self.group('g1', ['src/alpha.py', 'src/beta.py', 'src/gamma.py'])])
+        manifest = self.manifest(
+            groups=[self.group('g1', ['src/alpha.py', 'src/beta.py', 'src/gamma.py'])]
+        )
         result = self.validate(manifest, expected=2)
         self.assertIn('src/gamma.py', result['error'])
 
     def test_duplicate_assignment_is_rejected(self):
-        manifest = self.manifest(groups=[self.group('g1', ['src/alpha.py', 'src/beta.py']),
-                                       self.group('g2', ['src/alpha.py'])])
+        manifest = self.manifest(
+            groups=[
+                self.group('g1', ['src/alpha.py', 'src/beta.py']),
+                self.group('g2', ['src/alpha.py']),
+            ]
+        )
         result = self.validate(manifest, expected=2)
         self.assertIn('more than one group', result['error'])
 
@@ -209,24 +246,36 @@ class ReviewManifestTests(unittest.TestCase):
         self.assertIn('untracked', result['error'])
 
     def test_initial_round_rejects_carried_only_criterion(self):
-        manifest = self.manifest(acceptance=[self.criterion('A1'),
-                                           self.criterion('A2', group=None, evidence=['round 1: met'])])
+        manifest = self.manifest(
+            acceptance=[
+                self.criterion('A1'),
+                self.criterion('A2', group=None, evidence=['round 1: met']),
+            ]
+        )
         result = self.validate(manifest, expected=2)
         self.assertIn('A2', result['error'])
 
     def test_targeted_round_allows_assigned_and_carried_criteria(self):
         manifest = self.manifest(
             round_kind='targeted-correctness',
-            acceptance=[self.criterion('A1'),
-                        self.criterion('A2', group=None, evidence=['round 1 reviewer g1: met by test-inspection'])],
+            acceptance=[
+                self.criterion('A1'),
+                self.criterion(
+                    'A2',
+                    group=None,
+                    evidence=['round 1 reviewer g1: met by test-inspection'],
+                ),
+            ],
         )
         self.assertEqual(self.validate(manifest)['valid'], True)
 
     def test_final_style_round_carries_forward_full_evidence(self):
         manifest = self.manifest(
             round_kind='final-style',
-            acceptance=[self.criterion('A1', group=None, evidence=['round 1 reviewer g1: met']),
-                        self.criterion('A2', group=None, evidence=['round 2 reviewer g2: met'])],
+            acceptance=[
+                self.criterion('A1', group=None, evidence=['round 1 reviewer g1: met']),
+                self.criterion('A2', group=None, evidence=['round 2 reviewer g2: met']),
+            ],
         )
         self.assertEqual(self.validate(manifest)['valid'], True)
 
@@ -236,14 +285,18 @@ class ReviewManifestTests(unittest.TestCase):
         self.assertIn('final style', result['error'])
 
     def test_contradictory_evidence_is_rejected(self):
-        manifest = self.manifest(round_kind='targeted-correctness',
-                                 acceptance=[self.criterion('A1', evidence=['round 1: met'])])
+        manifest = self.manifest(
+            round_kind='targeted-correctness',
+            acceptance=[self.criterion('A1', evidence=['round 1: met'])],
+        )
         result = self.validate(manifest, expected=2)
         self.assertIn('contradictory', result['error'])
 
     def test_unowned_criterion_is_rejected(self):
-        manifest = self.manifest(round_kind='targeted-correctness',
-                                 acceptance=[self.criterion('A1', group=None)])
+        manifest = self.manifest(
+            round_kind='targeted-correctness',
+            acceptance=[self.criterion('A1', group=None)],
+        )
         result = self.validate(manifest, expected=2)
         self.assertIn('unowned', result['error'])
 
@@ -260,12 +313,13 @@ class ReviewManifestTests(unittest.TestCase):
         for path in paths:
             self.write(path, lines(2))
         manifest = self.manifest(
-            original_scope=paths, round_scope=paths,
+            original_scope=paths,
+            round_scope=paths,
             groups=[self.group('g1', paths)],
             acceptance=[self.criterion('A1')],
         )
         result = self.validate(manifest, expected=2)
-        self.assertIn('twelve', result['error'].replace('12', 'twelve'))
+        self.assertIn('more than 12 files', result['error'])
 
     def test_group_line_limit(self):
         self.write('src/alpha.py', lines(1200))
@@ -275,8 +329,12 @@ class ReviewManifestTests(unittest.TestCase):
 
     def test_single_oversized_file_gets_its_own_group(self):
         self.write('src/alpha.py', lines(2000))
-        manifest = self.manifest(groups=[self.group('g1', ['src/alpha.py']),
-                                       self.group('g2', ['src/beta.py'])])
+        manifest = self.manifest(
+            groups=[
+                self.group('g1', ['src/alpha.py']),
+                self.group('g2', ['src/beta.py']),
+            ]
+        )
         self.assertEqual(self.validate(manifest)['valid'], True)
 
     def test_unsafe_or_wrong_scope_diff_commands_are_rejected_without_writes(self):
@@ -286,12 +344,26 @@ class ReviewManifestTests(unittest.TestCase):
         commands = [
             ['git', 'diff', f'--output={sentinel}', 'HEAD', '--', *paths],
             ['git', 'diff', '--output', str(sentinel), 'HEAD', '--', *paths],
-            *[['git', 'diff', option, 'HEAD', '--', *paths] for option in (
-                '--quiet', '--stat', '--numstat', '--name-only', '--raw',
-                '--no-patch', '--ext-diff', '--textconv', '--no-index',
-                '--relative=src', '--color=always', '--ignore-all-space',
-                '--diff-filter=A', '--exit-code', '--word-diff',
-            )],
+            *[
+                ['git', 'diff', option, 'HEAD', '--', *paths]
+                for option in (
+                    '--quiet',
+                    '--stat',
+                    '--numstat',
+                    '--name-only',
+                    '--raw',
+                    '--no-patch',
+                    '--ext-diff',
+                    '--textconv',
+                    '--no-index',
+                    '--relative=src',
+                    '--color=always',
+                    '--ignore-all-space',
+                    '--diff-filter=A',
+                    '--exit-code',
+                    '--word-diff',
+                )
+            ],
             ['git', 'diff', 'HEAD', '--', 'constraints/limits.md'],
             ['git', 'diff', 'HEAD', '--', 'src'],
             ['git', 'diff', 'HEAD', '--', 'src/*'],
@@ -320,13 +392,19 @@ class ReviewManifestTests(unittest.TestCase):
         self.git('commit', '-qm', 'Large comparison')
         paths = ['src/alpha.py', 'src/beta.py']
         for comparison in (
-            ['HEAD~1', 'HEAD'], ['HEAD~1..HEAD'], ['comparison...HEAD'],
+            ['HEAD~1', 'HEAD'],
+            ['HEAD~1..HEAD'],
+            ['comparison...HEAD'],
             ['--find-renames', 'comparison..HEAD'],
         ):
             with self.subTest(comparison=comparison):
                 manifest = self.manifest()
                 manifest['groups'][0]['current_diff'] = [
-                    'git', 'diff', *comparison, '--', *paths,
+                    'git',
+                    'diff',
+                    *comparison,
+                    '--',
+                    *paths,
                 ]
                 self.assertIn('1500', self.validate(manifest, expected=2)['error'])
         self.write('src/alpha.py', lines(3200))
@@ -334,20 +412,31 @@ class ReviewManifestTests(unittest.TestCase):
         manifest['groups'][0]['current_diff'] = ['git', 'diff', '--', *paths]
         self.assertIn('1500', self.validate(manifest, expected=2)['error'])
         for comparison, expected in (
-            ([], 0), (['HEAD'], 2), (['--cached'], 2), (['--staged', 'HEAD'], 2),
+            ([], 0),
+            (['HEAD'], 2),
+            (['--cached'], 2),
+            (['--staged', 'HEAD'], 2),
         ):
             with self.subTest(comparison=comparison):
                 self.git('add', '.')
                 manifest = self.manifest()
                 manifest['groups'][0]['current_diff'] = [
-                    'git', 'diff', *comparison, '--', *paths,
+                    'git',
+                    'diff',
+                    *comparison,
+                    '--',
+                    *paths,
                 ]
                 self.validate(manifest, expected=expected)
 
     def test_current_revision_cannot_fall_back_to_a_worktree_path(self):
         manifest = self.manifest()
         manifest['groups'][0]['current_diff'] = [
-            'git', 'diff', 'src/alpha.py', '--', *manifest['round_scope'],
+            'git',
+            'diff',
+            'src/alpha.py',
+            '--',
+            *manifest['round_scope'],
         ]
         self.assertIn('rev-parse', self.validate(manifest, expected=2)['error'])
 
@@ -360,12 +449,15 @@ class ReviewManifestTests(unittest.TestCase):
                 (self.repo / path).unlink()
                 paths = [path, 'src/beta.py']
                 manifest = self.manifest(
-                    original_scope=paths, round_scope=paths,
+                    original_scope=paths,
+                    round_scope=paths,
                     groups=[self.group('g1', paths)],
                 )
                 self.assertIn('1601', self.validate(manifest, expected=2)['error'])
-                manifest['groups'] = [self.group('g1', [path]),
-                                      self.group('g2', ['src/beta.py'])]
+                manifest['groups'] = [
+                    self.group('g1', [path]),
+                    self.group('g2', ['src/beta.py']),
+                ]
                 self.assertTrue(self.validate(manifest)['valid'])
 
     def test_staged_additions_on_an_unborn_branch(self):
@@ -376,7 +468,11 @@ class ReviewManifestTests(unittest.TestCase):
         manifest = self.manifest()
         for key in ('original_diff', 'current_diff'):
             manifest['groups'][0][key] = [
-                'git', 'diff', '--cached', '--', *manifest['round_scope'],
+                'git',
+                'diff',
+                '--cached',
+                '--',
+                *manifest['round_scope'],
             ]
         self.assertIn('1500', self.validate(manifest, expected=2)['error'])
 
@@ -395,32 +491,53 @@ class ReviewManifestTests(unittest.TestCase):
         manifest = self.manifest()
         for key in ('original_diff', 'current_diff'):
             manifest['groups'][0][key] = [
-                'git', 'diff', empty_tree, 'HEAD', '--', *manifest['round_scope'],
+                'git',
+                'diff',
+                empty_tree,
+                'HEAD',
+                '--',
+                *manifest['round_scope'],
             ]
         self.assertIn('1602', self.validate(manifest, expected=2)['error'])
         manifest['groups'][0]['current_diff'] = [
-            'git', 'diff', f'{empty_tree}..HEAD', '--', *manifest['round_scope'],
+            'git',
+            'diff',
+            f'{empty_tree}..HEAD',
+            '--',
+            *manifest['round_scope'],
         ]
         self.assertIn('1602', self.validate(manifest, expected=2)['error'])
-        manifest['groups'] = [self.group('g1', ['src/alpha.py']),
-                              self.group('g2', ['src/beta.py'])]
+        manifest['groups'] = [
+            self.group('g1', ['src/alpha.py']),
+            self.group('g2', ['src/beta.py']),
+        ]
         for group in manifest['groups']:
             for key in ('original_diff', 'current_diff'):
                 group[key] = ['git', 'diff', empty_tree, 'HEAD', '--', *group['paths']]
         self.assertTrue(self.validate(manifest)['valid'])
-        packet = json.loads(self.cli(
-            'render', '--manifest', self.manifest_path, '--group', 'g1',
-        ).stdout)
+        packet = json.loads(
+            self.cli(
+                'render',
+                '--manifest',
+                self.manifest_path,
+                '--group',
+                'g1',
+            ).stdout
+        )
         for key in ('original_diff', 'current_diff'):
             result = subprocess.run(
-                packet[key], cwd=self.repo, capture_output=True, text=True,
+                packet[key],
+                cwd=self.repo,
+                capture_output=True,
+                text=True,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('+line 1600', result.stdout)
 
     def test_literal_group_path_cannot_expand_to_a_directory(self):
         manifest = self.manifest(
-            original_scope=['src'], round_scope=['src'],
+            original_scope=['src'],
+            round_scope=['src'],
             groups=[self.group('g1', ['src'])],
         )
         self.assertIn('outside the group', self.validate(manifest, expected=2)['error'])
@@ -451,13 +568,34 @@ class ReviewManifestTests(unittest.TestCase):
         self.git('commit', '-qm', 'Rename baseline')
         self.git('mv', old, new)
         self.write(new, lines(2000) + lines(1501))
-        manifest = self.manifest(
-            original_scope=[old, new], round_scope=[old, new],
+        sole_unit = self.manifest(
+            original_scope=[old, new],
+            round_scope=[old, new],
             groups=[self.group('g1', [old, new])],
         )
-        self.assertIn('1501', self.validate(manifest, expected=2)['error'])
-        self.write(new, lines(2000) + lines(1500))
-        self.assertTrue(self.validate(manifest)['valid'])
+        self.assertTrue(self.validate(sole_unit)['valid'])
+        auto = self.init(
+            '--scope-from',
+            json.dumps([old, new, 'src/beta.py']),
+            '--round-kind',
+            'initial-correctness',
+            '--auto-groups',
+        )
+        owners = {
+            path: group['id'] for group in auto['groups'] for path in group['paths']
+        }
+        self.assertEqual(owners[old], owners[new])
+        combined = self.manifest(
+            original_scope=[old, new, 'src/beta.py'],
+            round_scope=[old, new, 'src/beta.py'],
+            groups=[self.group('g1', [old, new, 'src/beta.py'])],
+        )
+        self.assertIn(
+            '1501 changed lines exceed 1500',
+            self.validate(combined, expected=2)['error'],
+        )
+        self.write(new, lines(2000) + lines(1497))
+        self.assertTrue(self.validate(combined)['valid'])
 
     def test_diff_configuration_cannot_hide_changes_or_execute_helpers(self):
         helper = self.directory / 'helper.py'
@@ -485,14 +623,21 @@ class ReviewManifestTests(unittest.TestCase):
         self.git('add', '.')
         self.git('commit', '-qm', 'Large comparison')
         for comparison in (
-            ['@~1', '@'], ['@{-1}', '@'], ['working..référence'],
-            ['working...référence'], ['référence~1', 'référence'],
+            ['@~1', '@'],
+            ['@{-1}', '@'],
+            ['working..référence'],
+            ['working...référence'],
+            ['référence~1', 'référence'],
         ):
             with self.subTest(comparison=comparison):
                 manifest = self.manifest()
                 for key in ('original_diff', 'current_diff'):
                     manifest['groups'][0][key] = [
-                        'git', 'diff', *comparison, '--', *manifest['round_scope'],
+                        'git',
+                        'diff',
+                        *comparison,
+                        '--',
+                        *manifest['round_scope'],
                     ]
                 self.assertIn('1500', self.validate(manifest, expected=2)['error'])
 
@@ -502,17 +647,30 @@ class ReviewManifestTests(unittest.TestCase):
         self.git('commit', '-qm', 'Separator filename baseline')
         self.write('--', lines(1601))
         manifest = self.manifest(
-            original_scope=['--', 'src/beta.py'], round_scope=['--', 'src/beta.py'],
+            original_scope=['--', 'src/beta.py'],
+            round_scope=['--', 'src/beta.py'],
             groups=[self.group('g1', ['--', 'src/beta.py'])],
         )
         self.assertIn('1500', self.validate(manifest, expected=2)['error'])
-        manifest['groups'] = [self.group('g1', ['--']), self.group('g2', ['src/beta.py'])]
+        manifest['groups'] = [
+            self.group('g1', ['--']),
+            self.group('g2', ['src/beta.py']),
+        ]
         self.assertTrue(self.validate(manifest)['valid'])
-        packet = json.loads(self.cli(
-            'render', '--manifest', self.manifest_path, '--group', 'g1',
-        ).stdout)
+        packet = json.loads(
+            self.cli(
+                'render',
+                '--manifest',
+                self.manifest_path,
+                '--group',
+                'g1',
+            ).stdout
+        )
         result = subprocess.run(
-            packet['current_diff'], cwd=self.repo, capture_output=True, text=True,
+            packet['current_diff'],
+            cwd=self.repo,
+            capture_output=True,
+            text=True,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('+line 1600', result.stdout)
@@ -541,20 +699,30 @@ class ReviewManifestTests(unittest.TestCase):
         self.git('config', 'color.ui', 'always')
         self.git('config', 'diff.relative', 'true')
         manifest = self.manifest(
-            original_scope=[path], round_scope=[path],
+            original_scope=[path],
+            round_scope=[path],
             groups=[self.group('g1', [path])],
         )
         self.validate(manifest)
-        packet = json.loads(self.cli(
-            'render', '--manifest', self.manifest_path, '--group', 'g1',
-        ).stdout)
+        packet = json.loads(
+            self.cli(
+                'render',
+                '--manifest',
+                self.manifest_path,
+                '--group',
+                'g1',
+            ).stdout
+        )
         for key, expected, absent in (
             ('original_diff', '+historical literal', '+current literal'),
             ('current_diff', '+current literal', '+historical literal'),
         ):
             with self.subTest(key=key):
                 result = subprocess.run(
-                    packet[key], cwd=self.repo, capture_output=True, text=True,
+                    packet[key],
+                    cwd=self.repo,
+                    capture_output=True,
+                    text=True,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(expected, result.stdout)
@@ -573,15 +741,19 @@ class ReviewManifestTests(unittest.TestCase):
         )
         result = self.validate(manifest, expected=2)
         self.assertIn('1500', result['error'])
-        manifest['groups'] = [self.group('g1', ['src/alpha.py', 'src/beta.py']),
-                              self.group('g2', ['docs/big.md'])]
+        manifest['groups'] = [
+            self.group('g1', ['src/alpha.py', 'src/beta.py']),
+            self.group('g2', ['docs/big.md']),
+        ]
         self.assertEqual(self.validate(manifest)['valid'], True)
 
     def test_added_path_with_reason(self):
         self.write('src/gamma.py', lines(2))
         manifest = self.manifest(
             round_scope=['src/alpha.py', 'src/beta.py', 'src/gamma.py'],
-            added_paths=[{'path': 'src/gamma.py', 'reason': 'fix required another path'}],
+            added_paths=[
+                {'path': 'src/gamma.py', 'reason': 'fix required another path'}
+            ],
             groups=[self.group('g1', ['src/alpha.py', 'src/beta.py', 'src/gamma.py'])],
         )
         self.assertEqual(self.validate(manifest)['valid'], True)
@@ -610,10 +782,14 @@ class ReviewManifestTests(unittest.TestCase):
             original_scope=['src/alpha.py', 'src/beta.py', 'docs/new file.md'],
             round_scope=['src/alpha.py', 'src/beta.py', 'docs/new file.md'],
             scoped_untracked=['docs/new file.md'],
-            groups=[self.group('g1', ['src/alpha.py', 'src/beta.py']),
-                    self.group('g2', ['docs/new file.md'])],
-            acceptance=[self.criterion('A1'),
-                        self.criterion('A2', group=None, evidence=['round 1 reviewer g1: met'])],
+            groups=[
+                self.group('g1', ['src/alpha.py', 'src/beta.py']),
+                self.group('g2', ['docs/new file.md']),
+            ],
+            acceptance=[
+                self.criterion('A1'),
+                self.criterion('A2', group=None, evidence=['round 1 reviewer g1: met']),
+            ],
         )
         self.validate(manifest)
         first = self.cli('render', '--manifest', self.manifest_path, '--group', 'g1')
@@ -621,37 +797,75 @@ class ReviewManifestTests(unittest.TestCase):
         self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
         self.assertEqual(first.stdout, second.stdout)
         packet = json.loads(first.stdout)
-        self.assertEqual(set(packet), {
-            'group_id', 'manifest_path', 'round_kind', 'assigned_paths',
-            'original_diff', 'current_diff', 'scoped_untracked', 'constraints',
-            'criteria', 'carried_evidence',
-        })
+        self.assertEqual(
+            set(packet),
+            {
+                'group_id',
+                'manifest_path',
+                'round_kind',
+                'assigned_paths',
+                'original_diff',
+                'current_diff',
+                'scoped_untracked',
+                'constraints',
+                'criteria',
+                'carried_evidence',
+            },
+        )
         self.assertEqual(packet['group_id'], 'g1')
         self.assertEqual(packet['manifest_path'], str(self.manifest_path))
         self.assertEqual(packet['assigned_paths'], ['src/alpha.py', 'src/beta.py'])
-        self.assertEqual(packet['current_diff'], [
-            'git', '--no-pager', '--literal-pathspecs', 'diff',
-            '--no-ext-diff', '--no-textconv', '--no-color', '--no-relative',
-            '--find-renames=50%', '--diff-algorithm=myers', '--indent-heuristic',
-            '--ignore-submodules=none', '-l0', 'HEAD', '--', 'src/alpha.py', 'src/beta.py',
-        ])
+        self.assertEqual(
+            packet['current_diff'],
+            [
+                'git',
+                '--no-pager',
+                '--literal-pathspecs',
+                'diff',
+                '--no-ext-diff',
+                '--no-textconv',
+                '--no-color',
+                '--no-relative',
+                '--find-renames=50%',
+                '--diff-algorithm=myers',
+                '--indent-heuristic',
+                '--ignore-submodules=none',
+                '-l0',
+                'HEAD',
+                '--',
+                'src/alpha.py',
+                'src/beta.py',
+            ],
+        )
         self.assertEqual(packet['scoped_untracked'], [])
         self.assertEqual(packet['constraints'], ['constraints/limits.md'])
         self.assertEqual([criterion['id'] for criterion in packet['criteria']], ['A1'])
-        self.assertEqual([criterion['id'] for criterion in packet['carried_evidence']], ['A2'])
-        untracked = self.cli('render', '--manifest', self.manifest_path, '--group', 'g2')
-        self.assertEqual(json.loads(untracked.stdout)['scoped_untracked'], ['docs/new file.md'])
+        self.assertEqual(
+            [criterion['id'] for criterion in packet['carried_evidence']], ['A2']
+        )
+        untracked = self.cli(
+            'render', '--manifest', self.manifest_path, '--group', 'g2'
+        )
+        self.assertEqual(
+            json.loads(untracked.stdout)['scoped_untracked'], ['docs/new file.md']
+        )
 
     def test_context_pack_validates_and_renders(self):
         pack = str((self.directory / 'g1 pack.txt').resolve())
-        manifest = self.manifest(groups=[self.group('g1', ['src/alpha.py', 'src/beta.py'], pack=pack)])
+        manifest = self.manifest(
+            groups=[self.group('g1', ['src/alpha.py', 'src/beta.py'], pack=pack)]
+        )
         self.assertEqual(self.validate(manifest)['valid'], True)
         result = self.cli('render', '--manifest', self.manifest_path, '--group', 'g1')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(json.loads(result.stdout)['context_pack'], pack)
 
     def test_relative_context_pack_is_rejected(self):
-        manifest = self.manifest(groups=[self.group('g1', ['src/alpha.py', 'src/beta.py'], pack='packs/g1.txt')])
+        manifest = self.manifest(
+            groups=[
+                self.group('g1', ['src/alpha.py', 'src/beta.py'], pack='packs/g1.txt')
+            ]
+        )
         result = self.validate(manifest, expected=2)
         self.assertIn('context_pack', result['error'])
 
@@ -670,68 +884,107 @@ class ReviewManifestTests(unittest.TestCase):
     def test_init_output_validates_for_every_round_kind(self):
         for kind, criterion in (
             ('initial-correctness', self.criterion_input('A1', group='g1')),
-            ('targeted-correctness', self.criterion_input('A1', paths=['src/alpha.py'])),
-            ('post-exit-correctness', self.criterion_input('A1', paths=['src/beta.py'])),
-            ('final-style', self.criterion_input('A1', evidence=['round 1 reviewer g1: met'])),
+            (
+                'targeted-correctness',
+                self.criterion_input('A1', paths=['src/alpha.py']),
+            ),
+            (
+                'post-exit-correctness',
+                self.criterion_input('A1', paths=['src/beta.py']),
+            ),
+            (
+                'final-style',
+                self.criterion_input('A1', evidence=['round 1 reviewer g1: met']),
+            ),
         ):
             with self.subTest(kind=kind):
                 manifest = self.init(
-                    '--scope-from', json.dumps(['src/alpha.py', 'src/beta.py']),
-                    '--round-kind', kind,
-                    '--group', 'g1=src/alpha.py,src/beta.py',
-                    '--constraints', json.dumps(['constraints/limits.md']),
-                    '--acceptance', json.dumps([criterion]),
+                    '--scope-from',
+                    json.dumps(['src/alpha.py', 'src/beta.py']),
+                    '--round-kind',
+                    kind,
+                    '--group',
+                    'g1=src/alpha.py,src/beta.py',
+                    '--constraints',
+                    json.dumps(['constraints/limits.md']),
+                    '--acceptance',
+                    json.dumps([criterion]),
                 )
                 self.assertEqual(self.validate(manifest)['valid'], True)
 
     def test_init_synthesizes_baseline_diffs_per_group(self):
         manifest = self.init(
-            '--scope-from', json.dumps(['src/alpha.py', 'src/beta.py']),
-            '--round-kind', 'targeted-correctness',
-            '--group', 'g1=src/alpha.py',
-            '--group', 'g2=src/beta.py',
+            '--scope-from',
+            json.dumps(['src/alpha.py', 'src/beta.py']),
+            '--round-kind',
+            'targeted-correctness',
+            '--group',
+            'g1=src/alpha.py',
+            '--group',
+            'g2=src/beta.py',
         )
-        self.assertEqual({group['id']: group['paths'] for group in manifest['groups']},
-                         {'g1': ['src/alpha.py'], 'g2': ['src/beta.py']})
+        self.assertEqual(
+            {group['id']: group['paths'] for group in manifest['groups']},
+            {'g1': ['src/alpha.py'], 'g2': ['src/beta.py']},
+        )
         for group in manifest['groups']:
             for key in ('original_diff', 'current_diff'):
-                self.assertEqual(group[key], ['git', 'diff', 'HEAD', '--', *group['paths']])
+                self.assertEqual(
+                    group[key], ['git', 'diff', 'HEAD', '--', *group['paths']]
+                )
         self.assertEqual(self.validate(manifest)['valid'], True)
         self.git('add', '.')
         self.git('commit', '-qm', 'Baseline point')
         self.write('src/alpha.py', lines(6))
         manifest = self.init(
-            '--scope-from', json.dumps(['src/alpha.py', 'src/beta.py']),
-            '--round-kind', 'targeted-correctness',
-            '--group', 'g1=src/alpha.py,src/beta.py',
-            '--baseline', 'HEAD~1',
+            '--scope-from',
+            json.dumps(['src/alpha.py', 'src/beta.py']),
+            '--round-kind',
+            'targeted-correctness',
+            '--group',
+            'g1=src/alpha.py,src/beta.py',
+            '--baseline',
+            'HEAD~1',
         )
         for group in manifest['groups']:
             for key in ('original_diff', 'current_diff'):
-                self.assertEqual(group[key], ['git', 'diff', 'HEAD~1', '--', *group['paths']])
+                self.assertEqual(
+                    group[key], ['git', 'diff', 'HEAD~1', '--', *group['paths']]
+                )
         self.assertEqual(self.validate(manifest)['valid'], True)
 
     def test_init_carries_added_paths_into_the_round_scope(self):
         self.write('src/gamma.py', lines(2))
         manifest = self.init(
-            '--scope-from', json.dumps(['src/alpha.py', 'src/beta.py']),
-            '--round-kind', 'targeted-correctness',
-            '--added', json.dumps({'src/gamma.py': 'fix required another path'}),
-            '--group', 'g1=src/alpha.py,src/beta.py,src/gamma.py',
+            '--scope-from',
+            json.dumps(['src/alpha.py', 'src/beta.py']),
+            '--round-kind',
+            'targeted-correctness',
+            '--added',
+            json.dumps({'src/gamma.py': 'fix required another path'}),
+            '--group',
+            'g1=src/alpha.py,src/beta.py,src/gamma.py',
         )
-        self.assertEqual(manifest['added_paths'],
-                         [{'path': 'src/gamma.py', 'reason': 'fix required another path'}])
-        self.assertEqual(manifest['round_scope'],
-                         ['src/alpha.py', 'src/beta.py', 'src/gamma.py'])
+        self.assertEqual(
+            manifest['added_paths'],
+            [{'path': 'src/gamma.py', 'reason': 'fix required another path'}],
+        )
+        self.assertEqual(
+            manifest['round_scope'], ['src/alpha.py', 'src/beta.py', 'src/gamma.py']
+        )
         self.assertIn('src/gamma.py', manifest['scoped_untracked'])
         self.assertEqual(self.validate(manifest)['valid'], True)
 
     def test_init_refuses_an_added_path_already_in_scope(self):
         result = self.init(
-            '--scope-from', json.dumps(['src/alpha.py']),
-            '--round-kind', 'initial-correctness',
-            '--group', 'g1=src/alpha.py',
-            '--added', json.dumps({'src/alpha.py': 'fix required another path'}),
+            '--scope-from',
+            json.dumps(['src/alpha.py']),
+            '--round-kind',
+            'initial-correctness',
+            '--group',
+            'g1=src/alpha.py',
+            '--added',
+            json.dumps({'src/alpha.py': 'fix required another path'}),
             expected=2,
         )
         self.assertIn('already in original scope', result['error'])
@@ -741,32 +994,47 @@ class ReviewManifestTests(unittest.TestCase):
         self.write('ignored/note.md', lines(10))
         self.write('docs/new file.md', lines(5))
         manifest = self.init(
-            '--scope-from', json.dumps(
-                ['src/alpha.py', 'src/beta.py', 'docs/new file.md', 'ignored/note.md']),
-            '--round-kind', 'initial-correctness',
+            '--scope-from',
+            json.dumps(
+                ['src/alpha.py', 'src/beta.py', 'docs/new file.md', 'ignored/note.md']
+            ),
+            '--round-kind',
+            'initial-correctness',
             '--auto-groups',
         )
         self.assertEqual(manifest['scoped_untracked'], ['docs/new file.md'])
         self.assertEqual(self.validate(manifest)['valid'], True)
 
-    def test_init_accepts_an_untracked_directory_symlink_as_a_zero_line_scope_path(self):
+    def test_init_accepts_an_untracked_directory_symlink_as_a_zero_line_scope_path(
+        self,
+    ):
         os.symlink('src', self.repo / 'skills-link')
         manifest = self.init(
-            '--scope-from', json.dumps(['src/alpha.py', 'src/beta.py', 'skills-link']),
-            '--round-kind', 'initial-correctness',
-            '--group', 'g1=src/alpha.py,src/beta.py,skills-link',
+            '--scope-from',
+            json.dumps(['src/alpha.py', 'src/beta.py', 'skills-link']),
+            '--round-kind',
+            'initial-correctness',
+            '--group',
+            'g1=src/alpha.py,src/beta.py,skills-link',
         )
         self.assertEqual(manifest['scoped_untracked'], ['skills-link'])
-        self.assertEqual(manifest['round_scope'], ['skills-link', 'src/alpha.py', 'src/beta.py'])
-        self.assertEqual(manifest['groups'][0]['paths'],
-                         ['src/alpha.py', 'src/beta.py', 'skills-link'])
+        self.assertEqual(
+            manifest['round_scope'], ['skills-link', 'src/alpha.py', 'src/beta.py']
+        )
+        self.assertEqual(
+            manifest['groups'][0]['paths'],
+            ['src/alpha.py', 'src/beta.py', 'skills-link'],
+        )
         self.assertEqual(self.validate(manifest)['valid'], True)
 
     def test_init_refuses_a_scope_path_present_nowhere_in_the_repository(self):
         result = self.init(
-            '--scope-from', json.dumps(['src/alpha.py', 'src/typo.py']),
-            '--round-kind', 'initial-correctness',
-            '--group', 'g1=src/alpha.py,src/typo.py',
+            '--scope-from',
+            json.dumps(['src/alpha.py', 'src/typo.py']),
+            '--round-kind',
+            'initial-correctness',
+            '--group',
+            'g1=src/alpha.py,src/typo.py',
             expected=2,
         )
         self.assertIn('does not exist', result['error'])
@@ -775,13 +1043,19 @@ class ReviewManifestTests(unittest.TestCase):
     def test_init_allows_a_scope_path_tracked_at_head_but_deleted_in_the_worktree(self):
         self.git('rm', '-qf', 'src/beta.py')
         manifest = self.init(
-            '--scope-from', json.dumps(['src/alpha.py', 'src/beta.py']),
-            '--round-kind', 'initial-correctness',
-            '--group', 'g1=src/alpha.py',
-            '--group', 'g2=src/beta.py',
+            '--scope-from',
+            json.dumps(['src/alpha.py', 'src/beta.py']),
+            '--round-kind',
+            'initial-correctness',
+            '--group',
+            'g1=src/alpha.py',
+            '--group',
+            'g2=src/beta.py',
         )
-        self.assertEqual([group['paths'] for group in manifest['groups']],
-                         [['src/alpha.py'], ['src/beta.py']])
+        self.assertEqual(
+            [group['paths'] for group in manifest['groups']],
+            [['src/alpha.py'], ['src/beta.py']],
+        )
         self.assertEqual(self.validate(manifest)['valid'], True)
 
     def test_init_on_an_unborn_branch_resolves_scope_paths_from_the_index(self):
@@ -791,11 +1065,16 @@ class ReviewManifestTests(unittest.TestCase):
         self.git('add', '.')
         empty_tree = self.empty_tree()
         manifest = self.init(
-            '--scope-from', json.dumps(['src/alpha.py', 'src/beta.py']),
-            '--round-kind', 'initial-correctness',
-            '--group', 'g1=src/alpha.py',
-            '--group', 'g2=src/beta.py',
-            '--baseline', empty_tree,
+            '--scope-from',
+            json.dumps(['src/alpha.py', 'src/beta.py']),
+            '--round-kind',
+            'initial-correctness',
+            '--group',
+            'g1=src/alpha.py',
+            '--group',
+            'g2=src/beta.py',
+            '--baseline',
+            empty_tree,
         )
         self.assertEqual(self.validate(manifest)['valid'], True)
 
@@ -805,31 +1084,50 @@ class ReviewManifestTests(unittest.TestCase):
         self.write('src/service_test.py', lines(12))
         self.write('tests/test_parser.py', lines(10))
         self.write('docs/guide.md', lines(5))
-        scope = ['docs/guide.md', 'src/alpha.py', 'src/beta.py', 'src/parser.py',
-                 'src/service.py', 'src/service_test.py', 'tests/test_parser.py']
+        scope = [
+            'docs/guide.md',
+            'src/alpha.py',
+            'src/beta.py',
+            'src/parser.py',
+            'src/service.py',
+            'src/service_test.py',
+            'tests/test_parser.py',
+        ]
         manifest = self.init(
-            '--scope-from', json.dumps(scope),
-            '--round-kind', 'initial-correctness',
+            '--scope-from',
+            json.dumps(scope),
+            '--round-kind',
+            'initial-correctness',
             '--auto-groups',
-            '--acceptance', json.dumps([
-                self.criterion_input('A1', paths=['src/alpha.py', 'src/beta.py']),
-                self.criterion_input('A2', paths=['tests/test_parser.py']),
-            ]),
+            '--acceptance',
+            json.dumps(
+                [
+                    self.criterion_input('A1', paths=['src/alpha.py', 'src/beta.py']),
+                    self.criterion_input('A2', paths=['tests/test_parser.py']),
+                ]
+            ),
         )
         assigned = [path for group in manifest['groups'] for path in group['paths']]
         self.assertEqual(sorted(assigned), sorted(scope))
         self.assertEqual(len(assigned), len(set(assigned)))
-        owners = {path: group['id'] for group in manifest['groups'] for path in group['paths']}
+        owners = {
+            path: group['id'] for group in manifest['groups'] for path in group['paths']
+        }
         self.assertEqual(owners['src/parser.py'], owners['tests/test_parser.py'])
         self.assertEqual(owners['src/service.py'], owners['src/service_test.py'])
         self.assertEqual(owners['src/alpha.py'], owners['src/beta.py'])
         self.assertNotEqual(owners['src/alpha.py'], owners['docs/guide.md'])
         self.assertTrue(all(len(group['paths']) <= 12 for group in manifest['groups']))
-        self.assertEqual(manifest['scoped_untracked'], sorted(
-            path for path in scope if path not in ('src/alpha.py', 'src/beta.py')))
+        self.assertEqual(
+            manifest['scoped_untracked'],
+            sorted(
+                path for path in scope if path not in ('src/alpha.py', 'src/beta.py')
+            ),
+        )
         self.assertEqual(
             [criterion['group'] for criterion in manifest['acceptance']],
-            [owners['src/alpha.py'], owners['tests/test_parser.py']])
+            [owners['src/alpha.py'], owners['tests/test_parser.py']],
+        )
         self.assertEqual(self.validate(manifest)['valid'], True)
 
     def test_auto_groups_respect_line_limits(self):
@@ -838,14 +1136,18 @@ class ReviewManifestTests(unittest.TestCase):
         self.write('src/mid.py', lines(400))
         self.write('src/small.py', lines(200))
         manifest = self.init(
-            '--scope-from', json.dumps(
-                ['src/big.py', 'src/huge.py', 'src/mid.py', 'src/small.py']),
-            '--round-kind', 'initial-correctness',
+            '--scope-from',
+            json.dumps(['src/big.py', 'src/huge.py', 'src/mid.py', 'src/small.py']),
+            '--round-kind',
+            'initial-correctness',
             '--auto-groups',
-            '--acceptance', json.dumps([self.criterion_input('A1', paths=['src/small.py'])]),
+            '--acceptance',
+            json.dumps([self.criterion_input('A1', paths=['src/small.py'])]),
         )
-        self.assertEqual(sorted(sorted(group['paths']) for group in manifest['groups']), [
-            ['src/big.py'], ['src/huge.py'], ['src/mid.py', 'src/small.py']])
+        self.assertEqual(
+            sorted(sorted(group['paths']) for group in manifest['groups']),
+            [['src/big.py'], ['src/huge.py'], ['src/mid.py', 'src/small.py']],
+        )
         self.assertEqual(self.validate(manifest)['valid'], True)
 
     def test_auto_groups_respect_the_file_limit(self):
@@ -853,39 +1155,56 @@ class ReviewManifestTests(unittest.TestCase):
         for path in paths:
             self.write(path, 'content\n')
         manifest = self.init(
-            '--scope-from', json.dumps(paths),
-            '--round-kind', 'initial-correctness',
+            '--scope-from',
+            json.dumps(paths),
+            '--round-kind',
+            'initial-correctness',
             '--auto-groups',
-            '--acceptance', json.dumps([self.criterion_input('A1', paths=['src/module 0.py'])]),
+            '--acceptance',
+            json.dumps([self.criterion_input('A1', paths=['src/module 0.py'])]),
         )
-        self.assertEqual(sorted(len(group['paths']) for group in manifest['groups']), [1, 12])
+        self.assertEqual(
+            sorted(len(group['paths']) for group in manifest['groups']), [1, 12]
+        )
         self.assertEqual(self.validate(manifest)['valid'], True)
 
     def test_init_refuses_a_path_assigned_to_two_groups(self):
         result = self.init(
-            '--scope-from', json.dumps(['src/alpha.py', 'src/beta.py']),
-            '--round-kind', 'initial-correctness',
-            '--group', 'g1=src/alpha.py',
-            '--group', 'g2=src/alpha.py,src/beta.py',
+            '--scope-from',
+            json.dumps(['src/alpha.py', 'src/beta.py']),
+            '--round-kind',
+            'initial-correctness',
+            '--group',
+            'g1=src/alpha.py',
+            '--group',
+            'g2=src/alpha.py,src/beta.py',
             expected=2,
         )
         self.assertIn('more than one group', result['error'])
 
     def test_init_accepts_spaces_around_group_path_parts(self):
         manifest = self.init(
-            '--scope-from', json.dumps(['src/alpha.py', 'src/beta.py']),
-            '--round-kind', 'initial-correctness',
-            '--group', 'g1=src/alpha.py, src/beta.py',
+            '--scope-from',
+            json.dumps(['src/alpha.py', 'src/beta.py']),
+            '--round-kind',
+            'initial-correctness',
+            '--group',
+            'g1=src/alpha.py, src/beta.py',
         )
-        self.assertEqual([group['paths'] for group in manifest['groups']],
-                         [['src/alpha.py', 'src/beta.py']])
+        self.assertEqual(
+            [group['paths'] for group in manifest['groups']],
+            [['src/alpha.py', 'src/beta.py']],
+        )
         self.assertEqual(self.validate(manifest)['valid'], True)
 
     def test_init_refuses_an_empty_group_path_part(self):
         result = self.init(
-            '--scope-from', json.dumps(['src/alpha.py']),
-            '--round-kind', 'initial-correctness',
-            '--group', 'g1=src/alpha.py,',
+            '--scope-from',
+            json.dumps(['src/alpha.py']),
+            '--round-kind',
+            'initial-correctness',
+            '--group',
+            'g1=src/alpha.py,',
             expected=2,
         )
         self.assertIn('--group', result['error'])
@@ -895,9 +1214,12 @@ class ReviewManifestTests(unittest.TestCase):
         self.write('src/alpha.py', lines(1200))
         self.write('src/beta.py', lines(400))
         result = self.init(
-            '--scope-from', json.dumps(['src/alpha.py', 'src/beta.py']),
-            '--round-kind', 'initial-correctness',
-            '--group', 'g1=src/alpha.py,src/beta.py',
+            '--scope-from',
+            json.dumps(['src/alpha.py', 'src/beta.py']),
+            '--round-kind',
+            'initial-correctness',
+            '--group',
+            'g1=src/alpha.py,src/beta.py',
             expected=2,
         )
         self.assertIn('1500', result['error'])
@@ -905,28 +1227,40 @@ class ReviewManifestTests(unittest.TestCase):
     def test_init_refuses_acceptance_round_kind_mismatches(self):
         carried = self.criterion_input('A1', evidence=['round 1 reviewer g1: met'])
         result = self.init(
-            '--scope-from', json.dumps(['src/alpha.py', 'src/beta.py']),
-            '--round-kind', 'initial-correctness',
-            '--group', 'g1=src/alpha.py,src/beta.py',
-            '--acceptance', json.dumps([carried]),
+            '--scope-from',
+            json.dumps(['src/alpha.py', 'src/beta.py']),
+            '--round-kind',
+            'initial-correctness',
+            '--group',
+            'g1=src/alpha.py,src/beta.py',
+            '--acceptance',
+            json.dumps([carried]),
             expected=2,
         )
         self.assertIn('initial correctness', result['error'])
         result = self.init(
-            '--scope-from', json.dumps(['src/alpha.py', 'src/beta.py']),
-            '--round-kind', 'final-style',
-            '--group', 'g1=src/alpha.py,src/beta.py',
-            '--acceptance', json.dumps([self.criterion_input('A1', group='g1')]),
+            '--scope-from',
+            json.dumps(['src/alpha.py', 'src/beta.py']),
+            '--round-kind',
+            'final-style',
+            '--group',
+            'g1=src/alpha.py,src/beta.py',
+            '--acceptance',
+            json.dumps([self.criterion_input('A1', group='g1')]),
             expected=2,
         )
         self.assertIn('final style', result['error'])
 
     def test_init_refuses_a_criterion_naming_an_unknown_group(self):
         result = self.init(
-            '--scope-from', json.dumps(['src/alpha.py', 'src/beta.py']),
-            '--round-kind', 'initial-correctness',
-            '--group', 'g1=src/alpha.py,src/beta.py',
-            '--acceptance', json.dumps([self.criterion_input('A1', group='g2')]),
+            '--scope-from',
+            json.dumps(['src/alpha.py', 'src/beta.py']),
+            '--round-kind',
+            'initial-correctness',
+            '--group',
+            'g1=src/alpha.py,src/beta.py',
+            '--acceptance',
+            json.dumps([self.criterion_input('A1', group='g2')]),
             expected=2,
         )
         self.assertIn('unknown owning group', result['error'])
@@ -934,11 +1268,15 @@ class ReviewManifestTests(unittest.TestCase):
     def test_init_refuses_criterion_paths_spanning_groups(self):
         self.write('docs/new file.md', lines(5))
         result = self.init(
-            '--scope-from', json.dumps(['src/alpha.py', 'src/beta.py', 'docs/new file.md']),
-            '--round-kind', 'initial-correctness',
+            '--scope-from',
+            json.dumps(['src/alpha.py', 'src/beta.py', 'docs/new file.md']),
+            '--round-kind',
+            'initial-correctness',
             '--auto-groups',
-            '--acceptance', json.dumps([
-                self.criterion_input('A1', paths=['src/alpha.py', 'docs/new file.md'])]),
+            '--acceptance',
+            json.dumps(
+                [self.criterion_input('A1', paths=['src/alpha.py', 'docs/new file.md'])]
+            ),
             expected=2,
         )
         self.assertIn('more than one group', result['error'])
@@ -946,17 +1284,24 @@ class ReviewManifestTests(unittest.TestCase):
     def test_init_exclude_keeps_the_lockfile_in_original_scope_only(self):
         self.write('composer.lock', lines(2))
         manifest = self.init(
-            '--scope-from', json.dumps(['src/alpha.py', 'src/beta.py', 'composer.lock']),
-            '--round-kind', 'initial-correctness',
-            '--exclude', json.dumps(['composer.lock']),
-            '--group', 'g1=src/alpha.py,src/beta.py',
+            '--scope-from',
+            json.dumps(['src/alpha.py', 'src/beta.py', 'composer.lock']),
+            '--round-kind',
+            'initial-correctness',
+            '--exclude',
+            json.dumps(['composer.lock']),
+            '--group',
+            'g1=src/alpha.py,src/beta.py',
         )
-        self.assertEqual(manifest['original_scope'],
-                         ['composer.lock', 'src/alpha.py', 'src/beta.py'])
+        self.assertEqual(
+            manifest['original_scope'], ['composer.lock', 'src/alpha.py', 'src/beta.py']
+        )
         self.assertEqual(manifest['excluded'], ['composer.lock'])
         self.assertEqual(manifest['round_scope'], ['src/alpha.py', 'src/beta.py'])
-        self.assertEqual([group['paths'] for group in manifest['groups']],
-                         [['src/alpha.py', 'src/beta.py']])
+        self.assertEqual(
+            [group['paths'] for group in manifest['groups']],
+            [['src/alpha.py', 'src/beta.py']],
+        )
         self.assertEqual(self.validate(manifest)['valid'], True)
 
     def test_validate_rejects_an_excluded_path_in_the_round_scope(self):
@@ -980,9 +1325,12 @@ class ReviewManifestTests(unittest.TestCase):
     def test_init_exclude_drops_an_untracked_generated_path(self):
         self.write('pnpm-lock.yaml', lines(2))
         manifest = self.init(
-            '--scope-from', json.dumps(['src/alpha.py', 'src/beta.py', 'pnpm-lock.yaml']),
-            '--round-kind', 'initial-correctness',
-            '--exclude', json.dumps(['pnpm-lock.yaml']),
+            '--scope-from',
+            json.dumps(['src/alpha.py', 'src/beta.py', 'pnpm-lock.yaml']),
+            '--round-kind',
+            'initial-correctness',
+            '--exclude',
+            json.dumps(['pnpm-lock.yaml']),
             '--auto-groups',
         )
         self.assertEqual(manifest['excluded'], ['pnpm-lock.yaml'])
@@ -992,10 +1340,14 @@ class ReviewManifestTests(unittest.TestCase):
 
     def test_init_refuses_an_excluded_path_outside_the_scope(self):
         result = self.init(
-            '--scope-from', json.dumps(['src/alpha.py', 'src/beta.py']),
-            '--round-kind', 'initial-correctness',
-            '--exclude', json.dumps(['composer.lock']),
-            '--group', 'g1=src/alpha.py,src/beta.py',
+            '--scope-from',
+            json.dumps(['src/alpha.py', 'src/beta.py']),
+            '--round-kind',
+            'initial-correctness',
+            '--exclude',
+            json.dumps(['composer.lock']),
+            '--group',
+            'g1=src/alpha.py,src/beta.py',
             expected=2,
         )
         self.assertIn('--scope-from', result['error'])
@@ -1003,11 +1355,16 @@ class ReviewManifestTests(unittest.TestCase):
     def test_init_refuses_an_excluded_added_path(self):
         self.write('src/gamma.py', lines(2))
         result = self.init(
-            '--scope-from', json.dumps(['src/alpha.py', 'src/beta.py']),
-            '--round-kind', 'initial-correctness',
-            '--added', json.dumps({'src/gamma.py': 'fix required another path'}),
-            '--exclude', json.dumps(['src/gamma.py']),
-            '--group', 'g1=src/alpha.py,src/beta.py',
+            '--scope-from',
+            json.dumps(['src/alpha.py', 'src/beta.py']),
+            '--round-kind',
+            'initial-correctness',
+            '--added',
+            json.dumps({'src/gamma.py': 'fix required another path'}),
+            '--exclude',
+            json.dumps(['src/gamma.py']),
+            '--group',
+            'g1=src/alpha.py,src/beta.py',
             expected=2,
         )
         self.assertIn('added', result['error'])
@@ -1015,9 +1372,12 @@ class ReviewManifestTests(unittest.TestCase):
     def test_init_refuses_exclusions_that_empty_the_scope(self):
         self.write('composer.lock', lines(2))
         result = self.init(
-            '--scope-from', json.dumps(['composer.lock']),
-            '--round-kind', 'initial-correctness',
-            '--exclude', json.dumps(['composer.lock']),
+            '--scope-from',
+            json.dumps(['composer.lock']),
+            '--round-kind',
+            'initial-correctness',
+            '--exclude',
+            json.dumps(['composer.lock']),
             '--auto-groups',
             expected=2,
         )
@@ -1025,8 +1385,10 @@ class ReviewManifestTests(unittest.TestCase):
 
     def test_init_distinguishes_an_empty_scope_from_exclusions_emptying_it(self):
         result = self.init(
-            '--scope-from', json.dumps([]),
-            '--round-kind', 'initial-correctness',
+            '--scope-from',
+            json.dumps([]),
+            '--round-kind',
+            'initial-correctness',
             '--auto-groups',
             expected=2,
         )
@@ -1034,9 +1396,12 @@ class ReviewManifestTests(unittest.TestCase):
         self.assertNotIn('exclusions', result['error'])
         self.write('composer.lock', lines(2))
         result = self.init(
-            '--scope-from', json.dumps(['composer.lock']),
-            '--round-kind', 'initial-correctness',
-            '--exclude', json.dumps(['composer.lock']),
+            '--scope-from',
+            json.dumps(['composer.lock']),
+            '--round-kind',
+            'initial-correctness',
+            '--exclude',
+            json.dumps(['composer.lock']),
             '--auto-groups',
             expected=2,
         )
@@ -1057,37 +1422,57 @@ class ReviewManifestTests(unittest.TestCase):
         constraints.write_text(constraints_json + '\n')
         acceptance.write_text(acceptance_json + '\n')
         inline = self.init(
-            '--scope-from', scope_json,
-            '--added', added_json,
-            '--constraints', constraints_json,
-            '--acceptance', acceptance_json,
-            '--round-kind', 'initial-correctness',
-            '--group', 'g1=src/alpha.py,src/beta.py,src/gamma.py',
+            '--scope-from',
+            scope_json,
+            '--added',
+            added_json,
+            '--constraints',
+            constraints_json,
+            '--acceptance',
+            acceptance_json,
+            '--round-kind',
+            'initial-correctness',
+            '--group',
+            'g1=src/alpha.py,src/beta.py,src/gamma.py',
         )
         from_files = self.init(
-            '--scope-from', f'@{scope}',
-            '--added', f'@{added}',
-            '--constraints', f'@{constraints}',
-            '--acceptance', f'@{acceptance}',
-            '--round-kind', 'initial-correctness',
-            '--group', 'g1=src/alpha.py,src/beta.py,src/gamma.py',
+            '--scope-from',
+            f'@{scope}',
+            '--added',
+            f'@{added}',
+            '--constraints',
+            f'@{constraints}',
+            '--acceptance',
+            f'@{acceptance}',
+            '--round-kind',
+            'initial-correctness',
+            '--group',
+            'g1=src/alpha.py,src/beta.py,src/gamma.py',
         )
-        self.assertEqual({key: value for key, value in from_files.items() if key != 'run'},
-                         {key: value for key, value in inline.items() if key != 'run'})
+        self.assertEqual(
+            {key: value for key, value in from_files.items() if key != 'run'},
+            {key: value for key, value in inline.items() if key != 'run'},
+        )
 
     def test_init_file_inputs_share_the_inline_validation(self):
         scope = self.directory / 'scope input.json'
         scope.write_text(json.dumps(['src/../alpha.py']))
         from_file = self.init(
-            '--scope-from', f'@{scope}',
-            '--round-kind', 'initial-correctness',
-            '--group', 'g1=src/alpha.py',
+            '--scope-from',
+            f'@{scope}',
+            '--round-kind',
+            'initial-correctness',
+            '--group',
+            'g1=src/alpha.py',
             expected=2,
         )
         inline = self.init(
-            '--scope-from', json.dumps(['src/../alpha.py']),
-            '--round-kind', 'initial-correctness',
-            '--group', 'g1=src/alpha.py',
+            '--scope-from',
+            json.dumps(['src/../alpha.py']),
+            '--round-kind',
+            'initial-correctness',
+            '--group',
+            'g1=src/alpha.py',
             expected=2,
         )
         self.assertEqual(from_file['error'], inline['error'])
@@ -1095,9 +1480,12 @@ class ReviewManifestTests(unittest.TestCase):
     def test_init_rejects_an_unreadable_file_input(self):
         missing = self.directory / 'missing input.json'
         result = self.init(
-            '--scope-from', f'@{missing}',
-            '--round-kind', 'initial-correctness',
-            '--group', 'g1=src/alpha.py',
+            '--scope-from',
+            f'@{missing}',
+            '--round-kind',
+            'initial-correctness',
+            '--group',
+            'g1=src/alpha.py',
             expected=2,
         )
         self.assertIn('--scope-from', result['error'])
@@ -1107,10 +1495,14 @@ class ReviewManifestTests(unittest.TestCase):
         binary = self.directory / 'added binary.json'
         binary.write_bytes(b'\xff\xfe[')
         result = self.init(
-            '--scope-from', json.dumps(['src/alpha.py']),
-            '--added', f'@{binary}',
-            '--round-kind', 'initial-correctness',
-            '--group', 'g1=src/alpha.py',
+            '--scope-from',
+            json.dumps(['src/alpha.py']),
+            '--added',
+            f'@{binary}',
+            '--round-kind',
+            'initial-correctness',
+            '--group',
+            'g1=src/alpha.py',
             expected=2,
         )
         self.assertIn('--added', result['error'])
@@ -1120,10 +1512,14 @@ class ReviewManifestTests(unittest.TestCase):
         broken = self.directory / 'broken input.json'
         broken.write_text('not json')
         result = self.init(
-            '--scope-from', json.dumps(['src/alpha.py']),
-            '--added', f'@{broken}',
-            '--round-kind', 'initial-correctness',
-            '--group', 'g1=src/alpha.py',
+            '--scope-from',
+            json.dumps(['src/alpha.py']),
+            '--added',
+            f'@{broken}',
+            '--round-kind',
+            'initial-correctness',
+            '--group',
+            'g1=src/alpha.py',
             expected=2,
         )
         self.assertIn('--added', result['error'])
@@ -1143,24 +1539,33 @@ class ReviewManifestTests(unittest.TestCase):
         for kind in ('targeted-correctness', 'post-exit-correctness', 'final-style'):
             with self.subTest(kind=kind):
                 manifest = self.init(
-                    '--scope-from', json.dumps(['src/alpha.py', 'src/beta.py', 'docs/extra.md']),
-                    '--added', json.dumps({'src/gamma.py': 'fix required another path'}),
-                    '--round-kind', kind,
-                    '--group', 'g1=src/alpha.py,src/gamma.py',
+                    '--scope-from',
+                    json.dumps(['src/alpha.py', 'src/beta.py', 'docs/extra.md']),
+                    '--added',
+                    json.dumps({'src/gamma.py': 'fix required another path'}),
+                    '--round-kind',
+                    kind,
+                    '--group',
+                    'g1=src/alpha.py,src/gamma.py',
                 )
                 self.assertEqual(
                     manifest['original_scope'],
                     ['docs/extra.md', 'src/alpha.py', 'src/beta.py'],
                 )
-                self.assertEqual(manifest['round_scope'], ['src/alpha.py', 'src/gamma.py'])
+                self.assertEqual(
+                    manifest['round_scope'], ['src/alpha.py', 'src/gamma.py']
+                )
                 self.assertEqual(manifest['scoped_untracked'], ['src/gamma.py'])
                 self.assertEqual(self.validate(manifest)['valid'], True)
 
     def test_init_initial_round_refuses_implicit_group_narrowing(self):
         result = self.init(
-            '--scope-from', json.dumps(['src/alpha.py', 'src/beta.py']),
-            '--round-kind', 'initial-correctness',
-            '--group', 'g1=src/alpha.py',
+            '--scope-from',
+            json.dumps(['src/alpha.py', 'src/beta.py']),
+            '--round-kind',
+            'initial-correctness',
+            '--group',
+            'g1=src/alpha.py',
             expected=2,
         )
         self.assertIn('src/beta.py', result['error'])
@@ -1168,27 +1573,38 @@ class ReviewManifestTests(unittest.TestCase):
     def test_init_followup_preserves_group_validation_errors(self):
         self.write('composer.lock', lines(2))
         out_of_scope = self.init(
-            '--scope-from', json.dumps(['src/alpha.py', 'src/beta.py']),
-            '--round-kind', 'targeted-correctness',
-            '--group', 'g1=src/alpha.py,src/typo.py',
+            '--scope-from',
+            json.dumps(['src/alpha.py', 'src/beta.py']),
+            '--round-kind',
+            'targeted-correctness',
+            '--group',
+            'g1=src/alpha.py,src/typo.py',
             expected=2,
         )
         self.assertIn('assigned paths outside the round scope', out_of_scope['error'])
         self.assertIn('src/typo.py', out_of_scope['error'])
         excluded_group = self.init(
-            '--scope-from', json.dumps(['src/alpha.py', 'src/beta.py', 'composer.lock']),
-            '--exclude', json.dumps(['composer.lock']),
-            '--round-kind', 'targeted-correctness',
-            '--group', 'g1=src/alpha.py,composer.lock',
+            '--scope-from',
+            json.dumps(['src/alpha.py', 'src/beta.py', 'composer.lock']),
+            '--exclude',
+            json.dumps(['composer.lock']),
+            '--round-kind',
+            'targeted-correctness',
+            '--group',
+            'g1=src/alpha.py,composer.lock',
             expected=2,
         )
         self.assertIn('assigned paths outside the round scope', excluded_group['error'])
         self.assertIn('composer.lock', excluded_group['error'])
         duplicate = self.init(
-            '--scope-from', json.dumps(['src/alpha.py', 'src/beta.py']),
-            '--round-kind', 'targeted-correctness',
-            '--group', 'g1=src/alpha.py',
-            '--group', 'g2=src/alpha.py',
+            '--scope-from',
+            json.dumps(['src/alpha.py', 'src/beta.py']),
+            '--round-kind',
+            'targeted-correctness',
+            '--group',
+            'g1=src/alpha.py',
+            '--group',
+            'g2=src/alpha.py',
             expected=2,
         )
         self.assertIn('more than one group', duplicate['error'])
@@ -1199,26 +1615,36 @@ class ReviewManifestTests(unittest.TestCase):
         round_scope_json = json.dumps(['src/alpha.py'])
         round_scope_file.write_text(round_scope_json + '\n')
         inline = self.init(
-            '--scope-from', json.dumps(['src/alpha.py', 'src/beta.py', 'docs/extra.md']),
-            '--round-kind', 'targeted-correctness',
-            '--round-scope', round_scope_json,
+            '--scope-from',
+            json.dumps(['src/alpha.py', 'src/beta.py', 'docs/extra.md']),
+            '--round-kind',
+            'targeted-correctness',
+            '--round-scope',
+            round_scope_json,
             '--auto-groups',
         )
         from_file = self.init(
-            '--scope-from', json.dumps(['src/alpha.py', 'src/beta.py', 'docs/extra.md']),
-            '--round-kind', 'targeted-correctness',
-            '--round-scope', f'@{round_scope_file}',
+            '--scope-from',
+            json.dumps(['src/alpha.py', 'src/beta.py', 'docs/extra.md']),
+            '--round-kind',
+            'targeted-correctness',
+            '--round-scope',
+            f'@{round_scope_file}',
             '--auto-groups',
         )
-        self.assertEqual({key: value for key, value in from_file.items() if key != 'run'},
-                         {key: value for key, value in inline.items() if key != 'run'})
+        self.assertEqual(
+            {key: value for key, value in from_file.items() if key != 'run'},
+            {key: value for key, value in inline.items() if key != 'run'},
+        )
         self.assertEqual(
             inline['original_scope'],
             ['docs/extra.md', 'src/alpha.py', 'src/beta.py'],
         )
         self.assertEqual(inline['round_scope'], ['src/alpha.py'])
         self.assertEqual(inline['scoped_untracked'], [])
-        self.assertEqual([group['paths'] for group in inline['groups']], [['src/alpha.py']])
+        self.assertEqual(
+            [group['paths'] for group in inline['groups']], [['src/alpha.py']]
+        )
         self.assertEqual(self.validate(inline)['valid'], True)
 
     def test_init_round_scope_validation_errors(self):
@@ -1227,9 +1653,12 @@ class ReviewManifestTests(unittest.TestCase):
             (
                 'initial round rejected',
                 [
-                    '--scope-from', json.dumps(['src/alpha.py', 'src/beta.py']),
-                    '--round-kind', 'initial-correctness',
-                    '--round-scope', json.dumps(['src/alpha.py']),
+                    '--scope-from',
+                    json.dumps(['src/alpha.py', 'src/beta.py']),
+                    '--round-kind',
+                    'initial-correctness',
+                    '--round-scope',
+                    json.dumps(['src/alpha.py']),
                     '--auto-groups',
                 ],
                 'initial correctness round cannot narrow --round-scope',
@@ -1237,9 +1666,12 @@ class ReviewManifestTests(unittest.TestCase):
             (
                 'empty round scope rejected',
                 [
-                    '--scope-from', json.dumps(['src/alpha.py', 'src/beta.py']),
-                    '--round-kind', 'targeted-correctness',
-                    '--round-scope', json.dumps([]),
+                    '--scope-from',
+                    json.dumps(['src/alpha.py', 'src/beta.py']),
+                    '--round-kind',
+                    'targeted-correctness',
+                    '--round-scope',
+                    json.dumps([]),
                     '--auto-groups',
                 ],
                 'empty round scope',
@@ -1247,10 +1679,14 @@ class ReviewManifestTests(unittest.TestCase):
             (
                 'excluded path in round scope rejected',
                 [
-                    '--scope-from', json.dumps(['src/alpha.py', 'src/beta.py', 'composer.lock']),
-                    '--exclude', json.dumps(['composer.lock']),
-                    '--round-kind', 'targeted-correctness',
-                    '--round-scope', json.dumps(['src/alpha.py', 'composer.lock']),
+                    '--scope-from',
+                    json.dumps(['src/alpha.py', 'src/beta.py', 'composer.lock']),
+                    '--exclude',
+                    json.dumps(['composer.lock']),
+                    '--round-kind',
+                    'targeted-correctness',
+                    '--round-scope',
+                    json.dumps(['src/alpha.py', 'composer.lock']),
                     '--auto-groups',
                 ],
                 'excluded path inside --round-scope',
@@ -1258,9 +1694,12 @@ class ReviewManifestTests(unittest.TestCase):
             (
                 'out of scope path rejected',
                 [
-                    '--scope-from', json.dumps(['src/alpha.py', 'src/beta.py']),
-                    '--round-kind', 'targeted-correctness',
-                    '--round-scope', json.dumps(['src/alpha.py', 'src/typo.py']),
+                    '--scope-from',
+                    json.dumps(['src/alpha.py', 'src/beta.py']),
+                    '--round-kind',
+                    'targeted-correctness',
+                    '--round-scope',
+                    json.dumps(['src/alpha.py', 'src/typo.py']),
                     '--auto-groups',
                 ],
                 'outside eligible scope',
@@ -1268,9 +1707,12 @@ class ReviewManifestTests(unittest.TestCase):
             (
                 'invalid path rejected',
                 [
-                    '--scope-from', json.dumps(['src/alpha.py', 'src/beta.py']),
-                    '--round-kind', 'targeted-correctness',
-                    '--round-scope', json.dumps(['../outside.py']),
+                    '--scope-from',
+                    json.dumps(['src/alpha.py', 'src/beta.py']),
+                    '--round-kind',
+                    'targeted-correctness',
+                    '--round-scope',
+                    json.dumps(['../outside.py']),
                     '--auto-groups',
                 ],
                 'invalid --round-scope',
@@ -1278,10 +1720,14 @@ class ReviewManifestTests(unittest.TestCase):
             (
                 'explicit group missing round-scope path rejected',
                 [
-                    '--scope-from', json.dumps(['src/alpha.py', 'src/beta.py']),
-                    '--round-kind', 'targeted-correctness',
-                    '--round-scope', json.dumps(['src/alpha.py', 'src/beta.py']),
-                    '--group', 'g1=src/alpha.py',
+                    '--scope-from',
+                    json.dumps(['src/alpha.py', 'src/beta.py']),
+                    '--round-kind',
+                    'targeted-correctness',
+                    '--round-scope',
+                    json.dumps(['src/alpha.py', 'src/beta.py']),
+                    '--group',
+                    'g1=src/alpha.py',
                 ],
                 'scoped paths without a group assignment',
             ),
@@ -1305,13 +1751,20 @@ class ReviewManifestTests(unittest.TestCase):
             },
         ]
         manifest = self.init(
-            '--scope-from', json.dumps(['src/alpha.py', 'src/beta.py']),
-            '--round-kind', 'targeted-correctness',
-            '--group', 'g1=src/alpha.py',
-            '--acceptance', json.dumps(stored),
+            '--scope-from',
+            json.dumps(['src/alpha.py', 'src/beta.py']),
+            '--round-kind',
+            'targeted-correctness',
+            '--group',
+            'g1=src/alpha.py',
+            '--acceptance',
+            json.dumps(stored),
         )
         self.assertEqual(
-            [(entry['id'], entry['group'], entry['evidence']) for entry in manifest['acceptance']],
+            [
+                (entry['id'], entry['group'], entry['evidence'])
+                for entry in manifest['acceptance']
+            ],
             [
                 ('A1', 'g1', []),
                 ('A2', None, ['round 1 reviewer g1: met']),
@@ -1323,23 +1776,244 @@ class ReviewManifestTests(unittest.TestCase):
     def test_init_rejects_criteria_with_zero_or_multiple_active_bindings(self):
         cases = (
             ('no binding', self.criterion_input('A1')),
-            ('group and evidence', self.criterion('A1', group='g1', evidence=['round 1: met'])),
-            ('group and paths', self.criterion_input('A1', group='g1', paths=['src/alpha.py'])),
+            (
+                'group and evidence',
+                self.criterion('A1', group='g1', evidence=['round 1: met']),
+            ),
+            (
+                'group and paths',
+                self.criterion_input('A1', group='g1', paths=['src/alpha.py']),
+            ),
             (
                 'paths and evidence',
-                self.criterion_input('A1', paths=['src/alpha.py'], evidence=['round 1: met']),
+                self.criterion_input(
+                    'A1', paths=['src/alpha.py'], evidence=['round 1: met']
+                ),
             ),
         )
         for name, entry in cases:
             with self.subTest(name=name):
                 result = self.init(
-                    '--scope-from', json.dumps(['src/alpha.py', 'src/beta.py']),
-                    '--round-kind', 'targeted-correctness',
-                    '--group', 'g1=src/alpha.py',
-                    '--acceptance', json.dumps([entry]),
+                    '--scope-from',
+                    json.dumps(['src/alpha.py', 'src/beta.py']),
+                    '--round-kind',
+                    'targeted-correctness',
+                    '--group',
+                    'g1=src/alpha.py',
+                    '--acceptance',
+                    json.dumps([entry]),
                     expected=2,
                 )
-                self.assertIn('expected one of group, paths, or evidence', result['error'])
+                self.assertIn(
+                    'expected one of group, paths, or evidence', result['error']
+                )
+
+    def test_auto_groups_pair_pure_rename_across_directories_with_small_edit(self):
+        old, new = 'src/renamed_from.py', 'moved/renamed_to.py'
+        self.write(old, lines(1400))
+        self.git('add', '.')
+        self.git('commit', '-qm', 'Pure rename baseline')
+        (self.repo / 'moved').mkdir()
+        self.git('mv', old, new)
+        self.write('src/alpha.py', lines(200))
+        manifest = self.init(
+            '--scope-from',
+            json.dumps([old, new, 'src/alpha.py']),
+            '--round-kind',
+            'initial-correctness',
+            '--auto-groups',
+        )
+        owners = {
+            path: group['id'] for group in manifest['groups'] for path in group['paths']
+        }
+        self.assertEqual(owners[old], owners[new])
+        self.assertNotEqual(owners[old], owners['src/alpha.py'])
+        self.assertEqual(self.validate(manifest)['valid'], True)
+
+    def test_current_baseline_and_cached_set_distinct_original_and_current_diffs(self):
+        self.git('add', 'src/alpha.py', 'src/beta.py')
+        self.git('commit', '-qm', 'Second baseline')
+        self.write('src/alpha.py', lines(8))
+        self.git('add', 'src/alpha.py')
+        self.write('src/alpha.py', lines(12))
+
+        by_head = self.init(
+            '--scope-from',
+            json.dumps(['src/alpha.py', 'src/beta.py']),
+            '--round-kind',
+            'targeted-correctness',
+            '--baseline',
+            'HEAD~1',
+            '--current-baseline',
+            'HEAD',
+            '--group',
+            'g1=src/alpha.py,src/beta.py',
+        )
+        self.assertEqual(
+            by_head['groups'][0]['original_diff'],
+            ['git', 'diff', 'HEAD~1', '--', 'src/alpha.py', 'src/beta.py'],
+        )
+        self.assertEqual(
+            by_head['groups'][0]['current_diff'],
+            ['git', 'diff', 'HEAD', '--', 'src/alpha.py', 'src/beta.py'],
+        )
+        self.assertTrue(self.validate(by_head)['valid'])
+
+        cached = self.init(
+            '--scope-from',
+            json.dumps(['src/alpha.py', 'src/beta.py']),
+            '--round-kind',
+            'targeted-correctness',
+            '--baseline',
+            'HEAD~1',
+            '--current-baseline=--cached',
+            '--group',
+            'g1=src/alpha.py,src/beta.py',
+        )
+        self.assertEqual(
+            cached['groups'][0]['current_diff'],
+            ['git', 'diff', '--cached', '--', 'src/alpha.py', 'src/beta.py'],
+        )
+        self.assertTrue(self.validate(cached)['valid'])
+
+    def test_init_context_pack_attaches_and_validates(self):
+        pack = str((self.directory / 'pack.txt').resolve())
+        manifest = self.init(
+            '--scope-from',
+            json.dumps(['src/alpha.py', 'src/beta.py']),
+            '--round-kind',
+            'initial-correctness',
+            '--group',
+            'g1=src/alpha.py,src/beta.py',
+            '--context-pack',
+            f'g1={pack}',
+        )
+        self.assertEqual(manifest['groups'][0]['context_pack'], pack)
+        self.assertTrue(self.validate(manifest)['valid'])
+        packet = json.loads(
+            self.cli('render', '--manifest', self.manifest_path, '--group', 'g1').stdout
+        )
+        self.assertEqual(packet['context_pack'], pack)
+
+        for spec, fragment in (
+            ('g1', 'invalid --context-pack'),
+            ('g2=/abs/pack.txt', 'unknown group'),
+            ('g1=relative.txt', 'context_pack'),
+        ):
+            with self.subTest(spec=spec):
+                result = self.init(
+                    '--scope-from',
+                    json.dumps(['src/alpha.py']),
+                    '--round-kind',
+                    'initial-correctness',
+                    '--group',
+                    'g1=src/alpha.py',
+                    '--context-pack',
+                    spec,
+                    expected=2,
+                )
+                self.assertIn(fragment, result['error'])
+
+        dup = self.init(
+            '--scope-from',
+            json.dumps(['src/alpha.py']),
+            '--round-kind',
+            'initial-correctness',
+            '--group',
+            'g1=src/alpha.py',
+            '--context-pack',
+            f'g1={pack}',
+            '--context-pack',
+            f'g1={pack}',
+            expected=2,
+        )
+        self.assertIn('duplicate --context-pack', dup['error'])
+
+    def test_auto_groups_rejects_ambiguous_test_pairing(self):
+        self.write('pkg_a/foo.py', 'a = 1\n')
+        self.write('pkg_b/foo.py', 'b = 2\n')
+        self.write('tests/test_foo.py', 'assert True\n')
+        result = self.init(
+            '--scope-from',
+            json.dumps(['pkg_a/foo.py', 'pkg_b/foo.py', 'tests/test_foo.py']),
+            '--round-kind',
+            'initial-correctness',
+            '--auto-groups',
+            expected=2,
+        )
+        self.assertIn('multiple implementation files', result['error'])
+
+    def test_group_and_auto_groups_are_mutually_exclusive(self):
+        both = self.init(
+            '--scope-from',
+            json.dumps(['src/alpha.py', 'src/beta.py']),
+            '--round-kind',
+            'initial-correctness',
+            '--group',
+            'g1=src/alpha.py,src/beta.py',
+            '--auto-groups',
+            expected=2,
+        )
+        self.assertIn('not both', both['error'])
+        neither = self.init(
+            '--scope-from',
+            json.dumps(['src/alpha.py']),
+            '--round-kind',
+            'initial-correctness',
+            expected=2,
+        )
+        self.assertIn(
+            'expected --group specifications or --auto-groups', neither['error']
+        )
+
+    def test_duplicate_entries_and_invalid_run_ids_are_rejected(self):
+        for field, value, fragment in (
+            (
+                'original_scope',
+                ['src/alpha.py', 'src/alpha.py', 'src/beta.py'],
+                'duplicate paths',
+            ),
+            (
+                'round_scope',
+                ['src/alpha.py', 'src/alpha.py', 'src/beta.py'],
+                'duplicate paths',
+            ),
+            (
+                'constraints',
+                ['constraints/limits.md', 'constraints/limits.md'],
+                'duplicate paths',
+            ),
+            (
+                'added_paths',
+                [
+                    {'path': 'src/gamma.py', 'reason': 'r1'},
+                    {'path': 'src/gamma.py', 'reason': 'r2'},
+                ],
+                'duplicate added path',
+            ),
+            (
+                'groups',
+                [self.group('g1', ['src/alpha.py']), self.group('g1', ['src/beta.py'])],
+                'duplicate group id',
+            ),
+            (
+                'acceptance',
+                [self.criterion('A1'), self.criterion('A1')],
+                'duplicate criterion id',
+            ),
+        ):
+            with self.subTest(field=field):
+                if field == 'added_paths':
+                    self.write('src/gamma.py', 'x = 1\n')
+                manifest = self.manifest(**{field: value})
+                self.assertIn(fragment, self.validate(manifest, expected=2)['error'])
+
+        for bad_run in ('', 123, 'bad\x00run', None):
+            with self.subTest(run=bad_run):
+                manifest = self.manifest(run=bad_run)
+                self.assertIn(
+                    'invalid run id', self.validate(manifest, expected=2)['error']
+                )
 
 
 if __name__ == '__main__':

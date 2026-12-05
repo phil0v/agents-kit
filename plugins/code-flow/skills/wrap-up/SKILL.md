@@ -8,9 +8,9 @@ argument-hint: "[<scope>] [--gate] [--no-commit]"
 
 ## Package resources
 
-1. Resolve the package root from the absolute filesystem path used to load this `SKILL.md`: the file is under `skills/<skill>/SKILL.md`, so the package root is two directories above its containing skill directory. Resolve symlinks first.
+1. Resolve this package root from the absolute filesystem path used to load this `SKILL.md`: the file is under `skills/<skill>/SKILL.md`, so the package root is two directories above its containing skill directory. Resolve symlinks first. Keep that root separate from the target repository and its working directory. If the loader provides only a resource URI, use its package-location metadata. If that location is unavailable, block before you use this skill or its references.
 2. Read `<package>/references/dispatch.md`. Follow its `## Package resources` section for resource locations, load-once, and compaction. If supplied, use `references already loaded in this conversation, unchanged since load: <paths>` instead of reading those references again.
-3. Resolve roles for the active harness with `<package>/scripts/role-profile.py` as specified in [Effective profiles](../../references/dispatch.md#effective-profiles). Complete [Capability preflight](../../references/dispatch.md#capability-preflight) before any edits, including the style gate.
+3. Resolve roles for the active harness with `<package>/scripts/role-profile.py` as specified in `Effective profiles` in `<package>/references/dispatch.md`. Complete `Capability preflight` in `<package>/references/dispatch.md` before any edits, including the style gate.
 
 ## Coordination and authorization
 
@@ -28,21 +28,21 @@ Accept an optional scope, `--gate`, and `--no-commit`. Record commit authorizati
 
 1. Use the named plan, branch, commit, range, or paths. Without a named scope, use the current task's changed files, or uncommitted work if there is no active task. If the tree is clean and no change is identifiable, ask for scope and stop.
 2. Inspect staged, unstaged, and untracked work with `git status --porcelain`. Preserve unrelated changes. Generate the scoped file list from that output by script, not by hand.
-3. Resolve exact diff commands before dispatch. Keep them throughout review.
+3. Resolve exact diff commands and `review-manifest.py init` baselines before dispatch. Keep them throughout review.
 
-   | Scope | Diff |
+   | Scope | Diff and manifest baseline |
    | --- | --- |
-   | Uncommitted work | `git diff --find-renames HEAD -- <paths>` |
-   | Single commit | Only the diff the commit introduced, with rename detection |
-   | Branch | `git diff --find-renames <merge-base>..HEAD -- <paths>` with the resolved comparison branch |
-   | Range | `git diff --find-renames <range> -- <paths>` with the supplied endpoints, not the worktree diff |
+   | Uncommitted work | `git diff --find-renames HEAD -- <paths>` (`--baseline HEAD`) |
+   | Unborn branch (no commits) | `git diff --find-renames --cached -- <paths>` plus scoped untracked files (`--baseline=--cached`) |
+   | Single commit | Only the diff the commit introduced, with rename detection (`--baseline <commit>~1..<commit>`; add `--current-baseline <commit>~1` on post-fix rounds) |
+   | Branch | `git diff --find-renames <merge-base>..HEAD -- <paths>` (`--baseline <merge-base>..HEAD`; add `--current-baseline <merge-base>` on post-fix rounds) |
+   | Range | `git diff --find-renames <start>..<end> -- <paths>` (`--baseline <start>..<end>`; add `--current-baseline <start>` on post-fix rounds) |
 
 4. Inspect both paths for each rename and the deletion side for each removal. Read scoped untracked files separately.
-   - On a branch with no commits, inspect staged additions and scoped untracked files.
    - Stop if you cannot resolve the repository, scope, or comparison. Report what is missing.
 5. For a named committed change:
    - Record initial local diffs before editing. Use existing local edits and later commits only as context.
-   - Give each inspector the original scoped diff and this run's edits as separate evidence. Identify the edits by comparing current and initial local diffs.
+   - Give each inspector the original scoped diff (`--baseline`) and a `current_diff` (`--current-baseline`) that includes this run's uncommitted `worker` fixes on Round 2+ manifests, without editing manifest JSON by hand.
    - Check diff coverage for every scoped path. Read untracked paths and paths with no diff content separately.
    - Verify fixes against current files, not only the original commit diff.
    - Preserve unrelated edits. Stop and report overlap that prevents a safe scoped fix.
@@ -65,7 +65,7 @@ On approval, run the normal gate and worker fix loop, then continue from fix del
 
 ### Dispatch each round
 
-Follow Run step 1 in `closeout.md` for manifest contents and the single-group no-manifest exception. Apply the dispatch prompt requirements in [Review-round manifests](../../references/dispatch.md#review-round-manifests) to every review dispatch, including inline rounds. Follow its cleanup rules when you use a manifest.
+Follow `Run` step 1 in `<package>/references/closeout.md` for manifest contents (`--exclude` for generated and terminal-evidence paths, `--context-pack <group_id>=<path>` after generating packs over existing regular files) and the single-group no-manifest exception. Apply the dispatch prompt requirements in `Review-round manifests` in `<package>/references/dispatch.md` to every review dispatch, including inline rounds. Follow its cleanup rules when you use a manifest.
 
 1. For a manifest round, after `review-manifest.py init`, diff `round_scope` against the generated scoped file list. Confirm that each staged or untracked task-owned path belongs to one group, subject to the exclusions in Inspection groups and gates. Then validate with `<package>/scripts/review-manifest.py` before dispatch.
 2. If you cite the plan baseline, identify its digest as the `plan.py` normalized digest, verified with `plan.py validate`, not the file's `shasum`.
@@ -73,7 +73,7 @@ Follow Run step 1 in `closeout.md` for manifest contents and the single-group no
 
 ## Readiness
 
-Before readiness or commit, require complete file coverage and acceptance verification under `closeout.md`. Report a gap that qualifies for the final-style exception in Run step 4 as a limitation. A final-round dispatch that cannot start or returns no result still blocks the run. Stop for unresolved or declined Critical or Major findings or unresolved or declined code-design findings from the final style pass.
+Before readiness or commit, require complete file coverage and acceptance verification under `<package>/references/closeout.md`. Report a gap that qualifies for the final-style exception in `Run` step 4 as a limitation. A final-round dispatch that cannot start or returns no result still blocks the run. Stop for unresolved or declined Critical or Major findings or unresolved or declined code-design findings.
 
 Require passing available relevant checks on the final scoped changes. Follow Execution and Reuse within a run in `<package>/references/checks.md`. Report missing test tools as a limitation, not a pass. Missing required evidence blocks readiness and commit. Passing checks do not replace review or acceptance evidence.
 

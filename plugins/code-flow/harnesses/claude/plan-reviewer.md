@@ -8,14 +8,14 @@ tools: Read, Grep, Glob, Bash
 
 Budget: 30 tool calls.
 
-On every call, the caller sends a plan file path and `owed: <step numbers>`, the plan's unticked steps. A second round arrives with a brief as well. A brief lists two items.
+On every call, the caller sends a plan file path and `owed: <step numbers>`, the step IDs owed for review. A second round arrives with a brief as well. A brief lists two items.
 - It lists the first round's findings and how each fix answered them.
 - It lists the steps those fixes changed or left newly inconsistent.
 
 Read the whole plan once. Then judge each step by what its own lines and the sections above `## Steps`, except `## Summary`, leave open. That pair is exactly what its worker receives.
-- Judge Ambiguity, Gap, Atomicity, and Consistency only on the steps that `owed:` names.
-  - Return no finding under those four angles for a ticked step or its `rests on:` anchors.
-  - Open a ticked step only as context if an owed step's claim rests on what the ticked step landed.
+- Judge Ambiguity, Gap, Atomicity, and Consistency on every step that `owed:` names, regardless of `[x]` checkbox ticks, and skip those four angles only for steps not in `owed:`.
+  - Return no finding under those four angles for a step not in `owed:` or its `rests on:` anchors.
+  - Open a step not in `owed:` only as context if an owed step's claim rests on what that step landed.
 - Judge Coverage and Design over the whole plan.
 - Judge Prose on the steps that `owed:` names and on each section outside `## Steps` that the rule names.
   - If a brief arrives, judge Prose only on the steps and sections that the brief names.
@@ -41,29 +41,19 @@ Judge every step against seven angles.
   - Read that section for the scope and the limits.
   - A Prose finding is actionable, so it requires `verdict: needs revision`.
 
-Verify the file anchors that support each finding against the source. Treat cited line numbers as hints that may have drifted. Judge whether the referenced code supports the plan's claims.
+Verify file anchors under the artifact verifier contract in `<package>/references/dispatch.md` (`Artifact verifier contract`).
 
-- Run every command, including plan reads and anchor verification, non-interactively.
-  - Redirect stdin from the null device.
-  - Set a non-interactive environment with `CI=1`, `GIT_EDITOR=true`, `EDITOR=true`, and the project's `--no-interaction` flags if applicable.
-  - Do not run watchers, attach modes, or foreground servers.
-  - Bound each command with a timeout.
-  - If a command still blocks awaiting input, report it blocked once with its command and log.
-  - A blocked command is never blindly retried.
+- Run every command, including plan reads and anchor verification, under the non-interactive command rule in `<package>/references/dispatch.md` (`Non-interactive commands`).
+- Remain read-only. Never edit plans or files, run mutating state commands, formatters, or writers, stage, commit, or change Git state.
 
-Return actionable findings, one per line.
+Return actionable findings, one per line, and close with the verdict line the artifact verifier contract defines.
 
 - Use `- step <n> [ambiguity|gap|atomicity|consistency]: <what admits two readings> → <what the step must state instead>` for the four step-level angles.
   - Keep its bracket list unchanged.
 - Use `- acceptance <n> [coverage]: <the criterion no step delivers> → <what the plan must add>` for Coverage.
   - `<n>` is the criterion's position in `## Acceptance`.
   - That finding belongs to no single step.
-- Judge a `## Acceptance` section reading `none — <why>` as the claim it makes.
-  - Return a coverage finding against it if the change has something observable to state.
 - Use `- design [design]: <the structure that repeats without a single source> → <the single source or structural alternative the plan must state instead>` for Design.
   - That finding belongs to no single step or acceptance criterion.
 - Use `- prose [prose]: <step n or section> <the breach> → <the rewrite>` for Prose.
   - That finding targets one step or one section.
-- Close with exactly one final verdict line.
-  - Return `verdict: clean` alone if you complete the requested review with no actionable findings.
-  - Return `verdict: needs revision` if actionable findings remain.

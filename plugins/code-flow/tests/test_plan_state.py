@@ -12,10 +12,15 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _support import ROOT, RUN_STATE_SCRIPT as SCRIPT, load_plan_module, load_run_state_module
+from _support import (
+    ROOT,
+    RUN_STATE_SCRIPT as SCRIPT,
+    load_plan_module,
+    load_script_module,
+)
 
 
-run_state = load_run_state_module()
+run_state = load_script_module(SCRIPT, "run_state_script")
 plan = load_plan_module()
 
 APP_PY = 'def greet():\n    return "hello"\n'
@@ -59,7 +64,11 @@ class RunStateTestBase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        git_root = patch.object(run_state.plan_module, "git_toplevel", side_effect=lambda directory: directory)
+        git_root = patch.object(
+            run_state.plan_module,
+            "git_toplevel",
+            side_effect=lambda directory: directory,
+        )
         git_root.start()
         self.addCleanup(git_root.stop)
         self.repo = Path(self.tmp.name) / "repo"
@@ -67,7 +76,10 @@ class RunStateTestBase(unittest.TestCase):
         (self.repo / "src" / "app.py").write_text(APP_PY, encoding="utf-8")
         (self.repo / "plans").mkdir()
         self.plan = self.repo / "plans" / "greeting.md"
-        self.plan.write_text(fixture_plan(self.DEFAULT_STEP_IDS, self.DEFAULT_STEP_DEPENDENCIES), encoding="utf-8")
+        self.plan.write_text(
+            fixture_plan(self.DEFAULT_STEP_IDS, self.DEFAULT_STEP_DEPENDENCIES),
+            encoding="utf-8",
+        )
         self.state_root = Path(self.tmp.name) / "codex-home" / "planning-state"
         self.head = "1" * 40
         kwargs = {"step_ids": self.DEFAULT_STEP_IDS}
@@ -94,7 +106,11 @@ class RunStateTestBase(unittest.TestCase):
         return request
 
     def call(self, command, request=None, state_root=None):
-        return run_state.run(command, request if request is not None else self.identity_request(), state_root or self.state_root)
+        return run_state.run(
+            command,
+            request if request is not None else self.identity_request(),
+            state_root or self.state_root,
+        )
 
     def mutate(self, command, **overrides):
         request = self.identity_request(expected_revision=self.revision, **overrides)
@@ -113,7 +129,9 @@ class RunStateTestBase(unittest.TestCase):
 
     def assert_close_needs_revalidation(self, owner):
         self.assertEqual(
-            self.error_code("close", owner=owner, result="ready", checks=[passing_check()]),
+            self.error_code(
+                "close", owner=owner, result="ready", checks=[passing_check()]
+            ),
             "needs_revalidation",
         )
 
@@ -133,8 +151,12 @@ class RunStateTestBase(unittest.TestCase):
             if step["status"] == "pending":
                 self.start_step(owner, step_id)
                 self.mutate(
-                    "record", owner=owner, step=step_id, handback="verified remaining implementation",
-                    checks=[passing_check()], hashes={"src/app.py": self.app_hash()},
+                    "record",
+                    owner=owner,
+                    step=step_id,
+                    handback="verified remaining implementation",
+                    checks=[passing_check()],
+                    hashes={"src/app.py": self.app_hash()},
                 )
 
     def app_hash(self):
@@ -145,12 +167,22 @@ class RunStateTests(RunStateTestBase):
     def test_openspec_repo_refused_with_stable_code(self):
         (self.repo / "openspec").mkdir()
         for command, extra in (("show", {}), ("claim", {}), ("close", {"owner": "o"})):
-            code, payload = self.call(command, self.identity_request(expected_revision=self.revision, **extra))
+            code, payload = self.call(
+                command, self.identity_request(expected_revision=self.revision, **extra)
+            )
             self.assertEqual(code, 1, command)
             self.assertEqual(payload["error"]["code"], "openspec_project", command)
-            self.assertIn(str(ROOT / "skills" / "spec-flow" / "SKILL.md"), payload["error"]["message"])
-            self.assertIn("plugins/code-flow/skills/spec-flow/SKILL.md", payload["error"]["message"])
-            self.assertIn(str((self.repo / "openspec").resolve()), payload["error"]["message"])
+            self.assertIn(
+                str(ROOT / "skills" / "spec-flow" / "SKILL.md"),
+                payload["error"]["message"],
+            )
+            self.assertIn(
+                "plugins/code-flow/skills/spec-flow/SKILL.md",
+                payload["error"]["message"],
+            )
+            self.assertIn(
+                str((self.repo / "openspec").resolve()), payload["error"]["message"]
+            )
 
     def test_openspec_repo_refuses_init(self):
         (self.repo / "openspec").mkdir()
@@ -225,7 +257,9 @@ class RunStateTests(RunStateTestBase):
         self.assertEqual(payload["error"]["code"], "identity_mismatch")
 
     def test_missing_state_is_reported(self):
-        code, payload = self.call("show", state_root=Path(self.tmp.name) / "empty" / "planning-state")
+        code, payload = self.call(
+            "show", state_root=Path(self.tmp.name) / "empty" / "planning-state"
+        )
         self.assertEqual(code, 1)
         self.assertEqual(payload["error"]["code"], "state_missing")
 
@@ -260,7 +294,9 @@ class RunStateTests(RunStateTestBase):
 
     def test_leftover_temporary_write_is_ignored(self):
         key = run_state.state_key(self.identity_request()["identity"])
-        (self.state_root / f"{key}.json.tmp.123").write_text("garbage", encoding="utf-8")
+        (self.state_root / f"{key}.json.tmp.123").write_text(
+            "garbage", encoding="utf-8"
+        )
         code, state = self.call("show")
         self.assertEqual(code, 0)
         self.assertEqual(state["revision"], 0)
@@ -268,7 +304,10 @@ class RunStateTests(RunStateTestBase):
         leftovers = [name for name in os.listdir(self.state_root) if ".tmp." in name]
         self.assertEqual(leftovers, [f"{key}.json.tmp.123"])
         state_path = self.state_root / f"{key}.json"
-        self.assertEqual(json.loads(state_path.read_text(encoding="utf-8"))["review"]["result"], "clean")
+        self.assertEqual(
+            json.loads(state_path.read_text(encoding="utf-8"))["review"]["result"],
+            "clean",
+        )
 
     def test_lock_file_survives_replacement(self):
         key = run_state.state_key(self.identity_request()["identity"])
@@ -297,14 +336,17 @@ class RunStateTests(RunStateTestBase):
             events.append(("replace", (st.st_dev, st.st_ino), Path(dst)))
             return real_replace(src, dst)
 
-        with patch.object(run_state.os, "fsync", side_effect=tracked_fsync), patch.object(
-            run_state.os, "replace", side_effect=tracked_replace
+        with (
+            patch.object(run_state.os, "fsync", side_effect=tracked_fsync),
+            patch.object(run_state.os, "replace", side_effect=tracked_replace),
         ):
             action()
 
         state_path = state_root / f"{key}.json"
         dir_stat = os.stat(state_root)
-        self.assertEqual([kind for kind, _, _ in events], ["fsync_file", "replace", "fsync_dir"])
+        self.assertEqual(
+            [kind for kind, _, _ in events], ["fsync_file", "replace", "fsync_dir"]
+        )
         self.assertEqual(events[0][1], events[1][1])
         self.assertGreater(events[0][2], 0)
         self.assertEqual(events[0][2], state_path.stat().st_size)
@@ -321,7 +363,11 @@ class RunStateTests(RunStateTestBase):
             fresh_root,
             key,
             lambda: self.assertEqual(
-                self.call("init", self.identity_request(step_ids=[1, 2]), state_root=fresh_root)[0],
+                self.call(
+                    "init",
+                    self.identity_request(step_ids=[1, 2]),
+                    state_root=fresh_root,
+                )[0],
                 0,
             ),
         )
@@ -348,12 +394,18 @@ class RunStateTests(RunStateTestBase):
         self.assertEqual(len(failed_fds), 1)
         with self.assertRaises(OSError):
             os.fstat(failed_fds[0])
-        self.assertEqual([name for name in os.listdir(self.state_root) if ".tmp." in name], [])
+        self.assertEqual(
+            [name for name in os.listdir(self.state_root) if ".tmp." in name], []
+        )
         self.assertEqual(state_path.read_text(encoding="utf-8"), before_text)
 
     def test_state_key_separates_worktree_and_plan_unambiguously(self):
-        left = run_state.state_key({"worktree_root": "/repo", "plan_realpath": "/repo/plans/a.md"})
-        right = run_state.state_key({"worktree_root": "/repo/r", "plan_realpath": "/plans/a.md"})
+        left = run_state.state_key(
+            {"worktree_root": "/repo", "plan_realpath": "/repo/plans/a.md"}
+        )
+        right = run_state.state_key(
+            {"worktree_root": "/repo/r", "plan_realpath": "/plans/a.md"}
+        )
         self.assertNotEqual(left, right)
 
     def test_review_and_accept_track_digests(self):
@@ -376,11 +428,22 @@ class RunStateTests(RunStateTestBase):
         self.assertEqual(len(state["review"]["receipts"]), 2)
 
     def test_stale_revision_is_rejected_after_lock(self):
-        self.assertEqual(self.error_code("review", digest="d" * 64, result="clean", expected_revision=99), "stale_state")
+        self.assertEqual(
+            self.error_code(
+                "review", digest="d" * 64, result="clean", expected_revision=99
+            ),
+            "stale_state",
+        )
 
     def _record_check_kind(self, owner, kind):
         self.start_step(owner, 1)
-        self.mutate("recover", owner=owner, step=1, outcome="pending", evidence={"changed_files": [], "checks": []})
+        self.mutate(
+            "recover",
+            owner=owner,
+            step=1,
+            outcome="pending",
+            evidence={"changed_files": [], "checks": []},
+        )
         self.mutate("start", owner=owner, step=1)
         self.mutate(
             "record",
@@ -407,7 +470,9 @@ class RunStateTests(RunStateTestBase):
         )
         code, state = self.call("show")
         self.assertEqual(state["steps"]["1"]["status"], "blocked")
-        self.assertEqual(state["steps"]["1"]["evidence"][-1]["checks"][0]["status"], "failed")
+        self.assertEqual(
+            state["steps"]["1"]["evidence"][-1]["checks"][0]["status"], "failed"
+        )
 
     def test_start_refused_for_non_pending_step(self):
         owner = self.claim_owner()
@@ -422,7 +487,9 @@ class RunStateTests(RunStateTestBase):
             checks=[{"command": "pytest", "exit_status": 1, "kind": "auto"}],
             hashes={"src/app.py": self.app_hash()},
         )
-        self.assertEqual(self.error_code("start", owner=owner, step=1), "step_not_pending")
+        self.assertEqual(
+            self.error_code("start", owner=owner, step=1), "step_not_pending"
+        )
         self.assertEqual(
             self.error_code(
                 "record",
@@ -435,12 +502,6 @@ class RunStateTests(RunStateTestBase):
             ),
             "step_not_running",
         )
-        code, payload = self.call(
-            "start",
-            self.identity_request(expected_revision=self.revision, owner=owner, step=1),
-        )
-        self.assertEqual(code, 1)
-        self.assertEqual(payload["error"]["code"], "step_not_pending")
 
     def test_manual_check_never_marks_done(self):
         owner = self.claim_owner()
@@ -455,7 +516,9 @@ class RunStateTests(RunStateTestBase):
         self._record_check_kind(owner, "planned")
         code, state = self.call("show")
         self.assertEqual(state["steps"]["1"]["status"], "needs-manual-check")
-        self.assertEqual(state["steps"]["1"]["evidence"][-1]["checks"][0]["status"], "gap")
+        self.assertEqual(
+            state["steps"]["1"]["evidence"][-1]["checks"][0]["status"], "gap"
+        )
 
     def test_passing_checks_mark_done_and_checkpoint(self):
         owner = self.claim_owner()
@@ -473,7 +536,9 @@ class RunStateTests(RunStateTestBase):
         code, state = self.call("show")
         self.assertEqual(state["steps"]["1"]["status"], "done")
         self.assertEqual(state["checkpoints"][-1]["changed_files"], ["src/app.py"])
-        self.assertEqual(state["checkpoints"][-1]["hashes"], {"src/app.py": self.app_hash()})
+        self.assertEqual(
+            state["checkpoints"][-1]["hashes"], {"src/app.py": self.app_hash()}
+        )
 
     def test_record_rejects_incomplete_check_evidence(self):
         owner = self.claim_owner()
@@ -599,7 +664,9 @@ class RunStateTests(RunStateTestBase):
         owner = self.claim_owner()
         self.accept_plan()
         self.start_step(owner, 1)
-        self.assertEqual(self.error_code("start", owner=owner, step=2), "step_already_running")
+        self.assertEqual(
+            self.error_code("start", owner=owner, step=2), "step_already_running"
+        )
 
     def test_claim_refuses_while_owner_active(self):
         self.claim_owner()
@@ -615,7 +682,9 @@ class RunStateTests(RunStateTestBase):
 
     def test_wrong_owner_token_is_refused(self):
         owner = self.claim_owner()
-        self.assertEqual(self.error_code("start", owner="not-" + owner, step=1), "owner_mismatch")
+        self.assertEqual(
+            self.error_code("start", owner="not-" + owner, step=1), "owner_mismatch"
+        )
 
     def test_release_then_reclaim_by_new_session(self):
         owner = self.claim_owner()
@@ -629,12 +698,18 @@ class RunStateTests(RunStateTestBase):
         owner = self.claim_owner()
         self.accept_plan()
         self.mutate("release", owner=owner, reason="stop")
-        self.assertEqual(self.error_code("start", owner=owner, step=1), "owner_mismatch")
         self.assertEqual(
-            self.error_code("record", owner=owner, step=1, handback="x", changed_files=[], checks=[]),
+            self.error_code("start", owner=owner, step=1), "owner_mismatch"
+        )
+        self.assertEqual(
+            self.error_code(
+                "record", owner=owner, step=1, handback="x", changed_files=[], checks=[]
+            ),
             "owner_mismatch",
         )
-        self.assertEqual(self.error_code("block", owner=owner, step=1), "owner_mismatch")
+        self.assertEqual(
+            self.error_code("block", owner=owner, step=1), "owner_mismatch"
+        )
         self.assertEqual(
             self.error_code(
                 "amend",
@@ -650,7 +725,10 @@ class RunStateTests(RunStateTestBase):
         owner = self.claim_owner()
         self.accept_plan()
         self.start_step(owner, 1)
-        self.assertEqual(self.error_code("takeover", previous_owner=owner), "recovery_question_required")
+        self.assertEqual(
+            self.error_code("takeover", previous_owner=owner),
+            "recovery_question_required",
+        )
         code, state = self.call("show")
         self.assertEqual(state["revision"], self.revision)
         self.assertEqual(state["ownership"]["owner"], owner)
@@ -675,17 +753,32 @@ class RunStateTests(RunStateTestBase):
 
     def test_takeover_with_ended_session_result(self):
         owner = self.claim_owner()
-        replacement = self.mutate("takeover", previous_owner=owner, evidence={"ended_session": True})["owner"]
+        replacement = self.mutate(
+            "takeover", previous_owner=owner, evidence={"ended_session": True}
+        )["owner"]
         self.assertNotEqual(replacement, owner)
 
     def test_takeover_with_unknown_previous_owner_is_refused(self):
         owner = self.claim_owner()
-        self.assertEqual(self.error_code("takeover", previous_owner="not-" + owner, evidence={"ended_session": True}), "owner_mismatch")
+        self.assertEqual(
+            self.error_code(
+                "takeover",
+                previous_owner="not-" + owner,
+                evidence={"ended_session": True},
+            ),
+            "owner_mismatch",
+        )
 
     def test_recover_requires_running_step(self):
         owner = self.claim_owner()
         self.assertEqual(
-            self.error_code("recover", owner=owner, step=1, outcome="pending", evidence={"changed_files": [], "checks": []}),
+            self.error_code(
+                "recover",
+                owner=owner,
+                step=1,
+                outcome="pending",
+                evidence={"changed_files": [], "checks": []},
+            ),
             "step_not_running",
         )
 
@@ -747,10 +840,18 @@ class RunStateTests(RunStateTestBase):
         self.assertEqual(state["checkpoints"][-1]["changed_files"], ["src/app.py"])
 
         self.start_step(owner, 2)
-        self.mutate("recover", owner=owner, step=2, outcome="pending", evidence={"changed_files": ["src/app.py"], "checks": []})
+        self.mutate(
+            "recover",
+            owner=owner,
+            step=2,
+            outcome="pending",
+            evidence={"changed_files": ["src/app.py"], "checks": []},
+        )
         code, state = self.call("show")
         self.assertEqual(state["steps"]["2"]["status"], "pending")
-        self.assertEqual(state["steps"]["2"]["evidence"][-1]["status"], "interrupted-partial")
+        self.assertEqual(
+            state["steps"]["2"]["evidence"][-1]["status"], "interrupted-partial"
+        )
 
         self.mutate("start", owner=owner, step=2)
         self.mutate(
@@ -758,7 +859,11 @@ class RunStateTests(RunStateTestBase):
             owner=owner,
             step=2,
             outcome="blocked",
-            evidence={"changed_files": ["src/app.py"], "checks": [], "reason": "tooling unavailable"},
+            evidence={
+                "changed_files": ["src/app.py"],
+                "checks": [],
+                "reason": "tooling unavailable",
+            },
         )
         code, state = self.call("show")
         self.assertEqual(state["steps"]["2"]["status"], "blocked")
@@ -850,12 +955,16 @@ class RunStateTests(RunStateTestBase):
             step=1,
             handback="verified by inspection",
             changed_files=["src/app.py"],
-            checks=[{"command": "none", "kind": "exempt", "reason": "manual verification"}],
+            checks=[
+                {"command": "none", "kind": "exempt", "reason": "manual verification"}
+            ],
             hashes={"src/app.py": self.app_hash()},
         )
         code, state = self.call("show")
         self.assertEqual(state["steps"]["1"]["status"], "done")
-        self.assertEqual(state["steps"]["1"]["evidence"][-1]["checks"][0]["status"], "passed")
+        self.assertEqual(
+            state["steps"]["1"]["evidence"][-1]["checks"][0]["status"], "passed"
+        )
 
     def test_concurrent_init_only_one_wins(self):
         subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
@@ -864,6 +973,7 @@ class RunStateTests(RunStateTestBase):
         other_plan.write_text(fixture_plan([1]), encoding="utf-8")
         request = self.identity_request(step_ids=[1])
         request["identity"]["plan_realpath"] = str(other_plan.resolve())
+        payload_text = json.dumps(request)
         processes = [
             subprocess.Popen(
                 [sys.executable, str(SCRIPT), "--state-root", str(fresh_root), "init"],
@@ -874,14 +984,26 @@ class RunStateTests(RunStateTestBase):
             )
             for _ in range(2)
         ]
-        results = [process.communicate(json.dumps(request)) for process in processes]
-        exit_codes = [0 if "revision" in json.loads(stdout or stderr) else 1 for stdout, stderr in results]
-        self.assertEqual(sorted(exit_codes), [0, 1])
-        loser = next(json.loads(stdout or stderr) for stdout, stderr in results if "error" in json.loads(stdout or stderr))
+        for process in processes:
+            process.stdin.write(payload_text)
+            process.stdin.close()
+        results = []
+        for process in processes:
+            with process:
+                stdout = process.stdout.read()
+                stderr = process.stderr.read()
+                process.wait(timeout=10)
+            results.append((stdout, stderr))
+        self.assertEqual(sorted(p.returncode for p in processes), [0, 1])
+        parsed = [json.loads(stdout or stderr) for stdout, stderr in results]
+        self.assertEqual(sum("revision" in payload for payload in parsed), 1)
+        loser = next(payload for payload in parsed if "error" in payload)
         self.assertEqual(loser["error"]["code"], "state_exists")
 
     def test_concurrent_init_same_plan_two_worktrees_writes_one_state_file(self):
-        fresh_root = Path(self.tmp.name) / "codex-home" / "planning-state-concurrent-worktrees"
+        fresh_root = (
+            Path(self.tmp.name) / "codex-home" / "planning-state-concurrent-worktrees"
+        )
         shared_plan = self.repo / "plans" / "concurrent-worktrees.md"
         shared_plan.write_text(fixture_plan([1]), encoding="utf-8")
         requests = []
@@ -914,9 +1036,19 @@ class RunStateTests(RunStateTestBase):
             return result
 
         results = [None, None]
-        with patch.object(run_state, "_find_conflicting_identity", side_effect=synchronized_scan):
-            t1 = threading.Thread(target=lambda: results.__setitem__(0, run_state.run("init", requests[0], fresh_root)))
-            t2 = threading.Thread(target=lambda: results.__setitem__(1, run_state.run("init", requests[1], fresh_root)))
+        with patch.object(
+            run_state, "_find_conflicting_identity", side_effect=synchronized_scan
+        ):
+            t1 = threading.Thread(
+                target=lambda: results.__setitem__(
+                    0, run_state.run("init", requests[0], fresh_root)
+                )
+            )
+            t2 = threading.Thread(
+                target=lambda: results.__setitem__(
+                    1, run_state.run("init", requests[1], fresh_root)
+                )
+            )
             t1.start()
             self.assertTrue(first_scanned.wait(timeout=2.0))
             t2.start()
@@ -935,7 +1067,9 @@ class RunStateTests(RunStateTestBase):
         self.accept_plan()
         code, payload = self.call(
             "start",
-            self.identity_request(expected_revision=self.revision, owner=owner, step=99),
+            self.identity_request(
+                expected_revision=self.revision, owner=owner, step=99
+            ),
         )
         self.assertEqual(code, 1)
         self.assertEqual(payload["error"]["code"], "unknown_step")
@@ -949,7 +1083,9 @@ class RunStateTests(RunStateTestBase):
 
         code, payload = self.call(
             "start",
-            self.identity_request(expected_revision=self.revision, owner=owner, step=None),
+            self.identity_request(
+                expected_revision=self.revision, owner=owner, step=None
+            ),
         )
         self.assertEqual(code, 2)
         self.assertEqual(payload["error"]["code"], "usage")
@@ -957,12 +1093,19 @@ class RunStateTests(RunStateTestBase):
     def test_start_after_accept_without_review_returns_review_missing(self):
         owner = self.claim_owner()
         self.mutate("accept", digest="d" * 64, criteria=["A1"])
-        self.assertEqual(self.error_code("start", owner=owner, step=1), "review_missing")
+        self.assertEqual(
+            self.error_code("start", owner=owner, step=1), "review_missing"
+        )
 
     def test_documented_sequence_init_review_accept_claim_start_record(self):
         digest = "d" * 64
         self.mutate("review", digest=digest, result="clean")
-        self.mutate("accept", digest=digest, criteria=["A1", "A2"], criterion_text={"A1": "greets", "A2": "exits"})
+        self.mutate(
+            "accept",
+            digest=digest,
+            criteria=["A1", "A2"],
+            criterion_text={"A1": "greets", "A2": "exits"},
+        )
         owner = self.claim_owner()
         self.mutate("start", owner=owner, step=1)
         self.mutate(
@@ -983,10 +1126,14 @@ class RunStateTests(RunStateTestBase):
 
     def test_start_requires_accepted_review_and_clean_verdict(self):
         owner = self.claim_owner()
-        self.assertEqual(self.error_code("start", owner=owner, step=1), "not_authorized")
+        self.assertEqual(
+            self.error_code("start", owner=owner, step=1), "not_authorized"
+        )
 
         self.mutate("review", digest="d" * 64, result="clean")
-        self.assertEqual(self.error_code("start", owner=owner, step=1), "not_authorized")
+        self.assertEqual(
+            self.error_code("start", owner=owner, step=1), "not_authorized"
+        )
 
         self.mutate("accept", digest="d" * 64, criteria=["A1"])
         self.start_step(owner, 1)
@@ -996,7 +1143,9 @@ class RunStateTests(RunStateTestBase):
         self.assertEqual(self.error_code("start", owner=owner, step=1), "review_stale")
 
         self.mutate("review", digest="d" * 64, result="issues")
-        self.assertEqual(self.error_code("start", owner=owner, step=1), "review_unclean")
+        self.assertEqual(
+            self.error_code("start", owner=owner, step=1), "review_unclean"
+        )
 
     def test_done_requires_hashes(self):
         owner = self.claim_owner()
@@ -1045,7 +1194,9 @@ class RunStateTests(RunStateTestBase):
         )
         code, state = self.call("show")
         self.assertEqual(state["steps"]["1"]["status"], "done")
-        self.assertEqual(state["steps"]["1"]["evidence"][-1]["checks"][0]["status"], "passed")
+        self.assertEqual(
+            state["steps"]["1"]["evidence"][-1]["checks"][0]["status"], "passed"
+        )
 
     def test_plan_file_drift_uses_digest_not_bytes(self):
         owner = self.claim_owner()
@@ -1066,9 +1217,14 @@ class RunStateTests(RunStateTestBase):
         plan_digest = plan.plan_digest(parsed)
         before = self.plan.read_bytes()
         text = before.decode("utf-8")
-        self.plan.write_text(text.replace("1. [ ] Verify step 1", "1. [x] Verify step 1"), encoding="utf-8")
+        self.plan.write_text(
+            text.replace("1. [ ] Verify step 1", "1. [x] Verify step 1"),
+            encoding="utf-8",
+        )
         self.assertNotEqual(self.plan.read_bytes(), before)
-        self.assertEqual(plan.plan_digest(plan.parse_plan(str(self.plan.resolve()))), plan_digest)
+        self.assertEqual(
+            plan.plan_digest(plan.parse_plan(str(self.plan.resolve()))), plan_digest
+        )
         self.mutate(
             "release",
             owner=owner,
@@ -1078,7 +1234,9 @@ class RunStateTests(RunStateTestBase):
         code, state = self.call("show")
         self.assertEqual(state["close_out"]["status"], "pending")
         text = self.plan.read_text(encoding="utf-8")
-        self.plan.write_text(text.replace("# Greeting", "# Greeting changed"), encoding="utf-8")
+        self.plan.write_text(
+            text.replace("# Greeting", "# Greeting changed"), encoding="utf-8"
+        )
         owner2 = self.mutate("claim")["owner"]
         self.assertEqual(
             self.error_code(
@@ -1103,7 +1261,9 @@ class RunStateTests(RunStateTestBase):
         )
         code, state = self.call("show")
         self.assertEqual(state["close_out"]["status"], "ready")
-        self.assertEqual(state["close_out"]["final_hashes"], {"src/app.py": self.app_hash()})
+        self.assertEqual(
+            state["close_out"]["final_hashes"], {"src/app.py": self.app_hash()}
+        )
 
         self.mutate(
             "close",
@@ -1118,7 +1278,9 @@ class RunStateTests(RunStateTestBase):
     def test_close_ready_rejects_incomplete_execution_without_writing(self):
         owner = self.claim_owner()
         request = {
-            "owner": owner, "result": "ready", "checks": [passing_check()],
+            "owner": owner,
+            "result": "ready",
+            "checks": [passing_check()],
             "hashes": {"src/app.py": self.app_hash()},
         }
 
@@ -1139,18 +1301,32 @@ class RunStateTests(RunStateTestBase):
         assert_rejected("steps_incomplete")
         self.start_step(owner, 1)
         assert_rejected("steps_incomplete")
-        self.mutate("record", owner=owner, step=1, handback="verified greeting",
-                    checks=[passing_check()], hashes={"src/app.py": self.app_hash()})
+        self.mutate(
+            "record",
+            owner=owner,
+            step=1,
+            handback="verified greeting",
+            checks=[passing_check()],
+            hashes={"src/app.py": self.app_hash()},
+        )
         assert_rejected("steps_incomplete")
         self.complete_pending_steps(owner)
         assert_rejected("missing_hashes", hashes={})
         assert_rejected("missing_hashes", hashes={"src/app.py": ""})
         assert_rejected("missing_hashes", hashes={"": self.app_hash()})
-        self.mutate("amend", owner=owner, prior_digest="d" * 64,
-                    replacement_digest="f" * 64, affected_steps=[],
-                    new_criteria=["A1", "A2"], decision="propose additional acceptance")
+        self.mutate(
+            "amend",
+            owner=owner,
+            prior_digest="d" * 64,
+            replacement_digest="f" * 64,
+            affected_steps=[],
+            new_criteria=["A1", "A2"],
+            decision="propose additional acceptance",
+        )
         assert_rejected("authorization_pending")
-        self.mutate("close", owner=owner, result="blocked", reason="authorization required")
+        self.mutate(
+            "close", owner=owner, result="blocked", reason="authorization required"
+        )
         self.assertEqual(self.call("show")[1]["close_out"]["status"], "blocked")
 
     def test_close_ready_rejects_blocked_and_manual_steps(self):
@@ -1163,12 +1339,24 @@ class RunStateTests(RunStateTestBase):
         ):
             with self.subTest(checks=checks):
                 self.start_step(owner, 1)
-                self.mutate("record", owner=owner, step=1, handback="verification incomplete", checks=checks)
+                self.mutate(
+                    "record",
+                    owner=owner,
+                    step=1,
+                    handback="verification incomplete",
+                    checks=checks,
+                )
                 before = self.call("show")[1]
-                self.assertEqual(self.error_code(
-                    "close", owner=owner, result="ready", checks=[passing_check()],
-                    hashes={"src/app.py": self.app_hash()},
-                ), "steps_incomplete")
+                self.assertEqual(
+                    self.error_code(
+                        "close",
+                        owner=owner,
+                        result="ready",
+                        checks=[passing_check()],
+                        hashes={"src/app.py": self.app_hash()},
+                    ),
+                    "steps_incomplete",
+                )
                 self.assertEqual(self.call("show")[1], before)
                 self.mutate("recover", owner=owner, step=1, outcome="pending")
 
@@ -1177,14 +1365,27 @@ class RunStateTests(RunStateTestBase):
         self.accept_plan()
         self.start_step(owner, 1)
         check = passing_check() | {"timed_out": True}
-        self.mutate("record", owner=owner, step=1, handback="verification timed out", checks=[check])
+        self.mutate(
+            "record",
+            owner=owner,
+            step=1,
+            handback="verification timed out",
+            checks=[check],
+        )
         state = self.call("show")[1]
         self.assertEqual(state["steps"]["1"]["status"], "blocked")
-        self.assertEqual(state["steps"]["1"]["evidence"][-1]["checks"][0]["status"], "failed")
+        self.assertEqual(
+            state["steps"]["1"]["evidence"][-1]["checks"][0]["status"], "failed"
+        )
         self.mutate("recover", owner=owner, step=1, outcome="pending")
         self.complete_pending_steps(owner)
-        self.mutate("close", owner=owner, result="ready", checks=[check],
-                    hashes={"src/app.py": self.app_hash()})
+        self.mutate(
+            "close",
+            owner=owner,
+            result="ready",
+            checks=[check],
+            hashes={"src/app.py": self.app_hash()},
+        )
         closed = self.call("show")[1]
         self.assertEqual(closed["close_out"]["status"], "blocked")
         self.assertEqual(closed["close_out"]["checks"][0]["status"], "failed")
@@ -1196,8 +1397,12 @@ class RunStateTests(RunStateTestBase):
         for step in (1, 2):
             self.start_step(owner, step)
             self.mutate(
-                "record", owner=owner, step=step, handback="verified greeting",
-                changed_files=["src/app.py"], checks=[passing_check()],
+                "record",
+                owner=owner,
+                step=step,
+                handback="verified greeting",
+                changed_files=["src/app.py"],
+                checks=[passing_check()],
                 hashes={"src/app.py": self.app_hash()},
             )
         _, before = self.call("show")
@@ -1210,13 +1415,25 @@ class RunStateTests(RunStateTestBase):
         archive = self.repo / receipt["archive_path"]
         archive.parent.mkdir()
         self.plan.rename(archive)
-        self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(), receipt["sha256"])
-        self.assertEqual(plan.plan_digest(plan.parse_plan(str(archive))), receipt["plan_digest"])
+        self.assertEqual(
+            hashlib.sha256(archive.read_bytes()).hexdigest(), receipt["sha256"]
+        )
+        self.assertEqual(
+            plan.plan_digest(plan.parse_plan(str(archive))), receipt["plan_digest"]
+        )
 
         self.mutate(
-            "close", owner=owner, result="ready",
-            checks=[passing_check(), passing_check("verify archive") | {"archive": receipt}],
-            hashes={receipt["archive_path"]: receipt["sha256"], "src/app.py": self.app_hash()},
+            "close",
+            owner=owner,
+            result="ready",
+            checks=[
+                passing_check(),
+                passing_check("verify archive") | {"archive": receipt},
+            ],
+            hashes={
+                receipt["archive_path"]: receipt["sha256"],
+                "src/app.py": self.app_hash(),
+            },
         )
 
         code, state = self.call("show")
@@ -1227,7 +1444,10 @@ class RunStateTests(RunStateTestBase):
         self.assertEqual(state["review"], before["review"])
         self.assertEqual(state["close_out"]["status"], "ready")
         self.assertEqual(state["close_out"]["checks"][-1]["archive"], receipt)
-        self.assertEqual(state["close_out"]["final_hashes"][receipt["archive_path"]], receipt["sha256"])
+        self.assertEqual(
+            state["close_out"]["final_hashes"][receipt["archive_path"]],
+            receipt["sha256"],
+        )
         archived_identity = self.identity_request()
         archived_identity["identity"]["plan_realpath"] = str(archive)
         code, payload = self.call("show", archived_identity)
@@ -1260,14 +1480,24 @@ class RunStateTests(RunStateTestBase):
         )
 
         verified_hash = self.app_hash()
-        (self.repo / "src" / "app.py").write_text(APP_PY + "\n# sneaky\n", encoding="utf-8")
+        (self.repo / "src" / "app.py").write_text(
+            APP_PY + "\n# sneaky\n", encoding="utf-8"
+        )
         self.assertEqual(
-            self.error_code("release", owner=owner, reason="stop", watched_files={"src/app.py": verified_hash}),
+            self.error_code(
+                "release",
+                owner=owner,
+                reason="stop",
+                watched_files={"src/app.py": verified_hash},
+            ),
             "unexplained_drift",
         )
         code, state = self.call("show")
         self.assertEqual(state["close_out"]["status"], "blocked")
-        self.assertEqual(state["steps"]["1"]["evidence"][-1]["flags"], ["needs_revalidation"])
+        self.assertEqual(state["close_out"]["final_hashes"], {})
+        self.assertEqual(
+            state["steps"]["1"]["evidence"][-1]["flags"], ["needs_revalidation"]
+        )
 
     def test_authorized_edit_advances_checkpoint_without_drift(self):
         owner = self.claim_owner()
@@ -1283,7 +1513,9 @@ class RunStateTests(RunStateTestBase):
             hashes={"src/app.py": self.app_hash()},
         )
         original_hash = self.app_hash()
-        (self.repo / "src" / "app.py").write_text(APP_PY + "\n# authorized\n", encoding="utf-8")
+        (self.repo / "src" / "app.py").write_text(
+            APP_PY + "\n# authorized\n", encoding="utf-8"
+        )
         edited_hash = self.app_hash()
         self.assertNotEqual(edited_hash, original_hash)
 
@@ -1304,7 +1536,9 @@ class RunStateTests(RunStateTestBase):
         )
         code, state = self.call("show")
         self.assertEqual(state["checkpoints"][-1]["hashes"]["src/app.py"], edited_hash)
-        self.assertNotIn("needs_revalidation", state["steps"]["2"]["evidence"][-1].get("flags", []))
+        self.assertNotIn(
+            "needs_revalidation", state["steps"]["2"]["evidence"][-1].get("flags", [])
+        )
 
         self.mutate(
             "release",
@@ -1314,7 +1548,9 @@ class RunStateTests(RunStateTestBase):
         )
         code, state = self.call("show")
         self.assertEqual(state["close_out"]["status"], "pending")
-        self.assertNotIn("needs_revalidation", state["steps"]["2"]["evidence"][-1].get("flags", []))
+        self.assertNotIn(
+            "needs_revalidation", state["steps"]["2"]["evidence"][-1].get("flags", [])
+        )
 
     def test_amend_replaces_accepted_digest_and_resets_closeout(self):
         owner = self.claim_owner()
@@ -1361,49 +1597,21 @@ class RunStateTests(RunStateTestBase):
     def test_branch_change_stops_for_reconciliation(self):
         request = self.identity_request(expected_revision=self.revision)
         request["identity"]["branch"] = "feature"
-        code, payload = self.call("review", {**request, "digest": "d" * 64, "result": "clean"})
+        code, payload = self.call(
+            "review", {**request, "digest": "d" * 64, "result": "clean"}
+        )
         self.assertEqual(code, 1)
         self.assertEqual(payload["error"]["code"], "branch_changed")
 
     def test_head_change_stops_for_reconciliation(self):
         request = self.identity_request(expected_revision=self.revision)
         request["identity"]["head"] = "0" * 40
-        code, payload = self.call("review", {**request, "digest": "d" * 64, "result": "clean"})
+        code, payload = self.call(
+            "review", {**request, "digest": "d" * 64, "result": "clean"}
+        )
         self.assertEqual(code, 1)
         self.assertEqual(payload["error"]["code"], "head_changed")
         self.assertEqual(payload["error"]["prior_head"], self.head)
-
-    def test_close_out_invalidated_by_drift_after_ready(self):
-        owner = self.claim_owner()
-        self.accept_plan()
-        self.start_step(owner, 1)
-        self.mutate(
-            "record",
-            owner=owner,
-            step=1,
-            handback="changed greet",
-            changed_files=["src/app.py"],
-            checks=[passing_check()],
-            hashes={"src/app.py": self.app_hash()},
-        )
-        self.complete_pending_steps(owner)
-        self.mutate(
-            "close",
-            owner=owner,
-            result="ready",
-            checks=[passing_check("python3 -m unittest discover -s tests -v")],
-            hashes={"src/app.py": self.app_hash()},
-        )
-        verified_hash = self.app_hash()
-        (self.repo / "src" / "app.py").write_text(APP_PY + "\n# drift\n", encoding="utf-8")
-        self.assertEqual(
-            self.error_code("release", owner=owner, reason="stop", watched_files={"src/app.py": verified_hash}),
-            "unexplained_drift",
-        )
-        code, state = self.call("show")
-        self.assertEqual(state["close_out"]["status"], "blocked")
-        self.assertEqual(state["close_out"]["final_hashes"], {})
-        self.assertEqual(state["steps"]["1"]["evidence"][-1]["flags"], ["needs_revalidation"])
 
     def test_close_out_invalidated_by_amendment_after_ready(self):
         owner = self.claim_owner()
@@ -1454,7 +1662,9 @@ class RunStateTests(RunStateTestBase):
             hashes={"src/app.py": self.app_hash()},
         )
         first_checkpoint = self.app_hash()
-        (self.repo / "src" / "app.py").write_text(APP_PY.replace('def greet():', 'def hello():'), encoding="utf-8")
+        (self.repo / "src" / "app.py").write_text(
+            APP_PY.replace('def greet():', 'def hello():'), encoding="utf-8"
+        )
         self.start_step(owner, 2)
         self.mutate(
             "record",
@@ -1468,7 +1678,9 @@ class RunStateTests(RunStateTestBase):
         code, state = self.call("show")
         self.assertEqual(state["steps"]["1"]["status"], "done")
         self.assertEqual(state["steps"]["1"]["evidence"][-1]["status"], "done")
-        self.assertEqual(state["checkpoints"][0]["hashes"]["src/app.py"], first_checkpoint)
+        self.assertEqual(
+            state["checkpoints"][0]["hashes"]["src/app.py"], first_checkpoint
+        )
         self.assertEqual(state["steps"]["2"]["status"], "done")
 
     def test_external_edit_after_checkpoint_requires_revalidation(self):
@@ -1487,47 +1699,85 @@ class RunStateTests(RunStateTestBase):
             hashes={"src/app.py": self.app_hash()},
         )
         verified_hash = self.app_hash()
-        (self.repo / "src" / "app.py").write_text(APP_PY + "\n# external\n", encoding="utf-8")
+        (self.repo / "src" / "app.py").write_text(
+            APP_PY + "\n# external\n", encoding="utf-8"
+        )
         self.assertEqual(
-            self.error_code("start", owner=owner, step=2, watched_files={"src/app.py": verified_hash}),
+            self.error_code(
+                "start",
+                owner=owner,
+                step=2,
+                watched_files={"src/app.py": verified_hash},
+            ),
             "unexplained_drift",
         )
         code, state = self.call("show")
         self.assertEqual(state["close_out"]["status"], "blocked")
-        self.assertEqual(state["steps"]["1"]["evidence"][-1]["flags"], ["needs_revalidation"])
+        self.assertEqual(state["close_out"]["final_hashes"], {})
+        self.assertEqual(
+            state["steps"]["1"]["evidence"][-1]["flags"], ["needs_revalidation"]
+        )
 
     def test_watched_file_drift_can_be_revalidated_before_close(self):
         owner = self.claim_owner()
         self.accept_plan()
         self.start_step(owner, 1)
         self.mutate(
-            "record", owner=owner, step=1, handback="verified greeting",
-            checks=[passing_check()], hashes={"src/app.py": self.app_hash()},
+            "record",
+            owner=owner,
+            step=1,
+            handback="verified greeting",
+            checks=[passing_check()],
+            hashes={"src/app.py": self.app_hash()},
         )
         verified_hash = self.app_hash()
-        (self.repo / "src" / "app.py").write_text(APP_PY + "\n# external\n", encoding="utf-8")
+        (self.repo / "src" / "app.py").write_text(
+            APP_PY + "\n# external\n", encoding="utf-8"
+        )
         self.assertEqual(
-            self.error_code("start", owner=owner, step=2, watched_files={"src/app.py": verified_hash}),
+            self.error_code(
+                "start",
+                owner=owner,
+                step=2,
+                watched_files={"src/app.py": verified_hash},
+            ),
             "unexplained_drift",
         )
         drifted = self.call("show")[1]
         self.revision = drifted["revision"]
 
         self.mutate(
-            "recover", owner=owner, step=1, outcome="done",
-            evidence={"checks": [passing_check()], "hashes": {"src/app.py": self.app_hash()}},
+            "recover",
+            owner=owner,
+            step=1,
+            outcome="done",
+            evidence={
+                "checks": [passing_check()],
+                "hashes": {"src/app.py": self.app_hash()},
+            },
         )
 
         self.assertEqual(drifted["steps"]["1"]["status"], "needs-manual-check")
         self.assertEqual(drifted["pending_revalidation"], ["1"])
         revalidated = self.call("show")[1]
         self.assertEqual(revalidated["pending_revalidation"], [])
-        self.assertEqual(revalidated["steps"]["1"]["evidence"][0]["flags"], ["needs_revalidation"])
-        self.assertEqual(revalidated["checkpoints"][0]["hashes"]["src/app.py"], verified_hash)
-        self.assertEqual(revalidated["checkpoints"][-1]["hashes"]["src/app.py"], self.app_hash())
+        self.assertEqual(
+            revalidated["steps"]["1"]["evidence"][0]["flags"], ["needs_revalidation"]
+        )
+        self.assertEqual(
+            revalidated["checkpoints"][0]["hashes"]["src/app.py"], verified_hash
+        )
+        self.assertEqual(
+            revalidated["checkpoints"][-1]["hashes"]["src/app.py"], self.app_hash()
+        )
         self.complete_pending_steps(owner)
-        self.mutate("close", owner=owner, result="ready", checks=[passing_check()],
-                    hashes={"src/app.py": self.app_hash()})
+        self.mutate(
+            "close",
+            owner=owner,
+            result="ready",
+            checks=[passing_check()],
+            hashes={"src/app.py": self.app_hash()},
+        )
         self.assertEqual(self.call("show")[1]["close_out"]["status"], "ready")
 
     def unlink_watched_app_after_record(self):
@@ -1535,8 +1785,12 @@ class RunStateTests(RunStateTestBase):
         self.accept_plan()
         self.start_step(owner, 1)
         self.mutate(
-            "record", owner=owner, step=1, handback="verified greeting",
-            checks=[passing_check()], hashes={"src/app.py": self.app_hash()},
+            "record",
+            owner=owner,
+            step=1,
+            handback="verified greeting",
+            checks=[passing_check()],
+            hashes={"src/app.py": self.app_hash()},
         )
         verified_hash = self.app_hash()
         (self.repo / "src" / "app.py").unlink()
@@ -1544,20 +1798,32 @@ class RunStateTests(RunStateTestBase):
 
     def test_missing_watched_path_with_indeterminable_head_state_is_drift(self):
         owner, watched = self.unlink_watched_app_after_record()
-        self.assertEqual(self.error_code("start", owner=owner, step=2, watched_files=watched), "unexplained_drift")
+        self.assertEqual(
+            self.error_code("start", owner=owner, step=2, watched_files=watched),
+            "unexplained_drift",
+        )
 
     def test_missing_watched_path_with_failed_git_launch_is_drift(self):
         owner, watched = self.unlink_watched_app_after_record()
-        with patch.object(run_state.subprocess, "run", side_effect=OSError("git unavailable")):
-            self.assertEqual(self.error_code("start", owner=owner, step=2, watched_files=watched), "unexplained_drift")
+        with patch.object(
+            run_state.subprocess, "run", side_effect=OSError("git unavailable")
+        ):
+            self.assertEqual(
+                self.error_code("start", owner=owner, step=2, watched_files=watched),
+                "unexplained_drift",
+            )
 
     def watched_directory_symlink_after_record(self):
         owner = self.claim_owner()
         self.accept_plan()
         self.start_step(owner, 1)
         self.mutate(
-            "record", owner=owner, step=1, handback="verified greeting",
-            checks=[passing_check()], hashes={"src/app.py": self.app_hash()},
+            "record",
+            owner=owner,
+            step=1,
+            handback="verified greeting",
+            checks=[passing_check()],
+            hashes={"src/app.py": self.app_hash()},
         )
         (self.repo / "plugins/code-flow/skills/spec-new").mkdir(parents=True)
         (self.repo / "skills").mkdir()
@@ -1567,7 +1833,9 @@ class RunStateTests(RunStateTestBase):
 
     def test_watched_directory_symlink_untouched_has_no_drift(self):
         owner, _, link_digest = self.watched_directory_symlink_after_record()
-        self.mutate("start", owner=owner, step=2, watched_files={"skills/spec-new": link_digest})
+        self.mutate(
+            "start", owner=owner, step=2, watched_files={"skills/spec-new": link_digest}
+        )
         code, state = self.call("show")
         self.assertEqual(state["steps"]["2"]["status"], "running")
         self.assertEqual(state["close_out"]["status"], "pending")
@@ -1578,7 +1846,12 @@ class RunStateTests(RunStateTestBase):
         link.unlink()
         os.symlink("../plugins/code-flow/skills/other", link)
         self.assertEqual(
-            self.error_code("start", owner=owner, step=2, watched_files={"skills/spec-new": link_digest}),
+            self.error_code(
+                "start",
+                owner=owner,
+                step=2,
+                watched_files={"skills/spec-new": link_digest},
+            ),
             "unexplained_drift",
         )
 
@@ -1586,14 +1859,23 @@ class RunStateTests(RunStateTestBase):
         owner, link, link_digest = self.watched_directory_symlink_after_record()
         link.unlink()
         self.assertEqual(
-            self.error_code("start", owner=owner, step=2, watched_files={"skills/spec-new": link_digest}),
+            self.error_code(
+                "start",
+                owner=owner,
+                step=2,
+                watched_files={"skills/spec-new": link_digest},
+            ),
             "unexplained_drift",
         )
 
     def test_watched_real_directory_reports_usage_without_traceback(self):
         owner, _, _ = self.watched_directory_symlink_after_record()
         request = self.identity_request(
-            expected_revision=self.revision, owner=owner, step=2, watched_files={"src": "0" * 64})
+            expected_revision=self.revision,
+            owner=owner,
+            step=2,
+            watched_files={"src": "0" * 64},
+        )
         code, payload = self.call("start", request)
         self.assertEqual(code, 2, payload)
         self.assertEqual(payload["error"]["code"], "usage")
@@ -1603,8 +1885,12 @@ class RunStateTests(RunStateTestBase):
         self.accept_plan()
         self.start_step(owner, 1)
         self.mutate(
-            "record", owner=owner, step=1, handback="verified greeting",
-            checks=[passing_check()], hashes={"src/app.py": self.app_hash()},
+            "record",
+            owner=owner,
+            step=1,
+            handback="verified greeting",
+            checks=[passing_check()],
+            hashes={"src/app.py": self.app_hash()},
         )
         legacy = self.call("show")[1]
         del legacy["pending_revalidation"]
@@ -1620,18 +1906,31 @@ class RunStateTests(RunStateTestBase):
         self.assertEqual(migrated["steps"]["1"]["status"], "needs-manual-check")
 
         self.mutate(
-            "recover", owner=owner, step=1, outcome="done",
-            evidence={"checks": [passing_check()], "hashes": {"src/app.py": self.app_hash()}},
+            "recover",
+            owner=owner,
+            step=1,
+            outcome="done",
+            evidence={
+                "checks": [passing_check()],
+                "hashes": {"src/app.py": self.app_hash()},
+            },
         )
 
         recovered = self.call("show")[1]
         self.assertEqual(recovered["pending_revalidation"], [])
         self.assertEqual(recovered["steps"]["1"]["status"], "done")
-        self.assertEqual(recovered["steps"]["1"]["evidence"][0], legacy["steps"]["1"]["evidence"][0])
+        self.assertEqual(
+            recovered["steps"]["1"]["evidence"][0], legacy["steps"]["1"]["evidence"][0]
+        )
         self.assertEqual(recovered["steps"]["1"]["evidence"][-1]["flags"], [])
         self.complete_pending_steps(owner)
-        self.mutate("close", owner=owner, result="ready", checks=[passing_check()],
-                    hashes={"src/app.py": self.app_hash()})
+        self.mutate(
+            "close",
+            owner=owner,
+            result="ready",
+            checks=[passing_check()],
+            hashes={"src/app.py": self.app_hash()},
+        )
         self.assertEqual(self.call("show")[1]["close_out"]["status"], "ready")
 
 
@@ -1641,44 +1940,76 @@ class RunStateValidationTests(RunStateTestBase):
         cases = (
             ({"step_ids": [1]}, "step_graph_mismatch"),
             ({"step_ids": [1, 2], "step_dependencies": {}}, "step_graph_mismatch"),
-            ({"step_ids": [1, 2], "step_dependencies": {"2": [1]}}, "step_graph_mismatch"),
-            ({"step_ids": [1, 2], "step_dependencies": {"1": [], "2": []}}, "step_graph_mismatch"),
+            (
+                {"step_ids": [1, 2], "step_dependencies": {"2": [1]}},
+                "step_graph_mismatch",
+            ),
+            (
+                {"step_ids": [1, 2], "step_dependencies": {"1": [], "2": []}},
+                "step_graph_mismatch",
+            ),
             ({"step_ids": [1, 1, 2]}, "step_graph_mismatch"),
             ({"step_ids": [1, 2, 3]}, "step_graph_mismatch"),
-            ({"step_ids": [1, 2], "step_dependencies": {"2": [1], "3": []}}, "step_graph_mismatch"),
-            ({"step_ids": [1, 2], "step_dependencies": {"2": [1, 1]}}, "step_graph_mismatch"),
-            ({"step_ids": [1, 2], "step_dependencies": {"2": [9]}}, "unknown_dependency"),
+            (
+                {"step_ids": [1, 2], "step_dependencies": {"2": [1], "3": []}},
+                "step_graph_mismatch",
+            ),
+            (
+                {"step_ids": [1, 2], "step_dependencies": {"2": [1, 1]}},
+                "step_graph_mismatch",
+            ),
+            (
+                {"step_ids": [1, 2], "step_dependencies": {"2": [9]}},
+                "unknown_dependency",
+            ),
             ({"step_ids": [1, 2], "step_dependencies": {"2": [2]}}, "self_dependency"),
-            ({"step_ids": [1, 2], "step_dependencies": {"1": [2], "2": [1]}}, "cyclic_dependency"),
+            (
+                {"step_ids": [1, 2], "step_dependencies": {"1": [2], "2": [1]}},
+                "cyclic_dependency",
+            ),
         )
         for fields, expected_error in cases:
             with self.subTest(fields=fields):
                 fresh_root = self.state_root / "fresh"
-                code, payload = self.call("init", self.identity_request() | fields, state_root=fresh_root)
+                code, payload = self.call(
+                    "init", self.identity_request() | fields, state_root=fresh_root
+                )
                 self.assertEqual((code, payload["error"]["code"]), (1, expected_error))
                 self.assertEqual(list(fresh_root.glob("*.json")), [])
 
     def test_init_derives_complete_graph_when_fields_are_omitted(self):
         self.plan.write_text(fixture_plan([1, 2], {2: [1]}), encoding="utf-8")
-        for index, fields in enumerate(({}, {"step_ids": [2, 1]}, {"step_dependencies": {"1": [], "2": [1]}})):
+        for index, fields in enumerate(
+            ({}, {"step_ids": [2, 1]}, {"step_dependencies": {"1": [], "2": [1]}})
+        ):
             with self.subTest(fields=fields):
                 fresh_root = self.state_root / f"derived-{index}"
                 request = self.identity_request() | fields
                 code, initialized = self.call("init", request, state_root=fresh_root)
                 self.assertEqual(code, 0, initialized)
-                code, state = self.call("show", self.identity_request(), state_root=fresh_root)
+                code, state = self.call(
+                    "show", self.identity_request(), state_root=fresh_root
+                )
                 self.assertEqual(code, 0, state)
-                self.assertEqual(state["steps"], {
-                    "1": {"status": "pending", "evidence": [], "depends_on": []},
-                    "2": {"status": "pending", "evidence": [], "depends_on": ["1"]},
-                })
+                self.assertEqual(
+                    state["steps"],
+                    {
+                        "1": {"status": "pending", "evidence": [], "depends_on": []},
+                        "2": {"status": "pending", "evidence": [], "depends_on": ["1"]},
+                    },
+                )
 
     def test_legacy_invalid_readiness_is_downgraded_without_read_only_writes(self):
         owner = self.claim_owner()
         self.accept_plan()
         self.complete_pending_steps(owner)
-        self.mutate("close", owner=owner, result="ready", checks=[passing_check()],
-                    hashes={"src/app.py": self.app_hash()})
+        self.mutate(
+            "close",
+            owner=owner,
+            result="ready",
+            checks=[passing_check()],
+            hashes={"src/app.py": self.app_hash()},
+        )
         self.mutate("release", owner=owner)
         original = self.call("show")[1]
         state_path = next(self.state_root.glob("*.json"))
@@ -1686,24 +2017,59 @@ class RunStateValidationTests(RunStateTestBase):
             (("steps", "2", "status"), "pending", "steps_incomplete"),
             (("accepted_digest",), None, "not_authorized"),
             (("accepted_digest",), "e" * 64, "review_stale"),
-            (("review",), {"digest": None, "result": None, "receipts": []}, "review_missing"),
-            (("review",), {
-                "digest": "d" * 64, "result": "needs revision",
-                "receipts": [{"digest": "d" * 64, "result": "needs revision"}],
-            }, "review_unclean"),
-            (("pending_proposal",), {
-                "prior_digest": "d" * 64, "replacement_digest": "e" * 64,
-                "prior_criteria": ["A1"], "new_criteria": ["A1", "A2"],
-                "prior_criterion_text": {}, "criterion_text": {},
-                "affected_steps": [], "invalidated": [], "decision": None,
-                "step_ids": None, "step_dependencies": {},
-            }, "authorization_pending"),
+            (
+                ("review",),
+                {"digest": None, "result": None, "receipts": []},
+                "review_missing",
+            ),
+            (
+                ("review",),
+                {
+                    "digest": "d" * 64,
+                    "result": "needs revision",
+                    "receipts": [{"digest": "d" * 64, "result": "needs revision"}],
+                },
+                "review_unclean",
+            ),
+            (
+                ("pending_proposal",),
+                {
+                    "prior_digest": "d" * 64,
+                    "replacement_digest": "e" * 64,
+                    "prior_criteria": ["A1"],
+                    "new_criteria": ["A1", "A2"],
+                    "prior_criterion_text": {},
+                    "criterion_text": {},
+                    "affected_steps": [],
+                    "invalidated": [],
+                    "decision": None,
+                    "step_ids": None,
+                    "step_dependencies": {},
+                },
+                "authorization_pending",
+            ),
             (("pending_revalidation",), ["1"], "needs_revalidation"),
             (("close_out", "checks"), [], "checks_incomplete"),
-            (("close_out", "checks"), [{"kind": "auto", "exit_status": 1, "status": "failed"}], "checks_incomplete"),
-            (("close_out", "checks"), [passing_check() | {"exit_status": 1, "status": "passed"}], "checks_incomplete"),
-            (("close_out", "checks"), [passing_check() | {"kind": "manual", "status": "passed"}], "checks_incomplete"),
-            (("close_out", "checks"), [passing_check() | {"timed_out": True, "status": "passed"}], "checks_incomplete"),
+            (
+                ("close_out", "checks"),
+                [{"kind": "auto", "exit_status": 1, "status": "failed"}],
+                "checks_incomplete",
+            ),
+            (
+                ("close_out", "checks"),
+                [passing_check() | {"exit_status": 1, "status": "passed"}],
+                "checks_incomplete",
+            ),
+            (
+                ("close_out", "checks"),
+                [passing_check() | {"kind": "manual", "status": "passed"}],
+                "checks_incomplete",
+            ),
+            (
+                ("close_out", "checks"),
+                [passing_check() | {"timed_out": True, "status": "passed"}],
+                "checks_incomplete",
+            ),
             (("close_out", "final_hashes"), {}, "missing_hashes"),
             (("close_out", "final_hashes"), {"src/app.py": ""}, "missing_hashes"),
         )
@@ -1722,9 +2088,19 @@ class RunStateValidationTests(RunStateTestBase):
                 self.assertEqual(loaded["close_out"]["status"], "blocked")
                 self.assertIn(error, loaded["close_out"]["reason"])
                 self.assertEqual(loaded["close_out"]["final_hashes"], {})
-                for field in ("revision", "steps", "review", "checkpoints", "ownership", "amendments", "identity_history"):
+                for field in (
+                    "revision",
+                    "steps",
+                    "review",
+                    "checkpoints",
+                    "ownership",
+                    "amendments",
+                    "identity_history",
+                ):
                     self.assertEqual(loaded[field], state[field])
-                self.assertEqual(loaded["close_out"]["checks"], state["close_out"]["checks"])
+                self.assertEqual(
+                    loaded["close_out"]["checks"], state["close_out"]["checks"]
+                )
                 self.assertEqual(state_path.read_bytes(), before)
                 resumed_owner = self.claim_owner()
                 persisted = json.loads(state_path.read_text(encoding="utf-8"))
@@ -1736,18 +2112,29 @@ class RunStateValidationTests(RunStateTestBase):
         owner = self.claim_owner()
         self.accept_plan()
         self.complete_pending_steps(owner)
-        self.mutate("close", owner=owner, result="ready", checks=[passing_check()],
-                    hashes={"src/app.py": self.app_hash()})
+        self.mutate(
+            "close",
+            owner=owner,
+            result="ready",
+            checks=[passing_check()],
+            hashes={"src/app.py": self.app_hash()},
+        )
         state_path = next(self.state_root.glob("*.json"))
         state = self.call("show")[1]
         state["review"]["receipts"] = []
         state_path.write_text(json.dumps(state), encoding="utf-8")
         before = state_path.read_bytes()
         for command in ("show", "claim", "close"):
-            code, payload = self.call(command, self.identity_request(
-                expected_revision=self.revision, owner=owner, result="ready",
-                checks=[passing_check()], hashes={"src/app.py": self.app_hash()},
-            ))
+            code, payload = self.call(
+                command,
+                self.identity_request(
+                    expected_revision=self.revision,
+                    owner=owner,
+                    result="ready",
+                    checks=[passing_check()],
+                    hashes={"src/app.py": self.app_hash()},
+                ),
+            )
             self.assertEqual((code, payload["error"]["code"]), (2, "corrupt_state"))
             self.assertEqual(state_path.read_bytes(), before)
 
@@ -1755,8 +2142,13 @@ class RunStateValidationTests(RunStateTestBase):
         owner = self.claim_owner()
         self.accept_plan()
         self.complete_pending_steps(owner)
-        self.mutate("close", owner=owner, result="ready", checks=[passing_check()],
-                    hashes={"src/app.py": self.app_hash()})
+        self.mutate(
+            "close",
+            owner=owner,
+            result="ready",
+            checks=[passing_check()],
+            hashes={"src/app.py": self.app_hash()},
+        )
         state_path = next(self.state_root.glob("*.json"))
         legacy = self.call("show")[1]
         del legacy["pending_revalidation"]
@@ -1797,13 +2189,40 @@ class RunStateValidationTests(RunStateTestBase):
             ("release", {"owner": "owner", "watched_files": [1]}),
             ("start", {"owner": "owner", "step": {}}),
             ("record", {"owner": "owner", "step": 1, "handback": [1]}),
-            ("record", {"owner": "owner", "step": 1, "handback": "done", "checks": [1]}),
+            (
+                "record",
+                {"owner": "owner", "step": 1, "handback": "done", "checks": [1]},
+            ),
             ("block", {"owner": [], "step": 1}),
             ("takeover", {"previous_owner": "owner", "evidence": []}),
             ("recover", {"owner": "owner", "step": 1, "outcome": [], "evidence": {}}),
-            ("recover", {"owner": "owner", "step": 1, "outcome": "done", "evidence": {"checks": [1]}}),
-            ("recover", {"owner": "owner", "step": 1, "outcome": "done", "evidence": {"hashes": []}}),
-            ("amend", {"owner": "owner", "prior_digest": "d", "replacement_digest": "e", "affected_steps": {}}),
+            (
+                "recover",
+                {
+                    "owner": "owner",
+                    "step": 1,
+                    "outcome": "done",
+                    "evidence": {"checks": [1]},
+                },
+            ),
+            (
+                "recover",
+                {
+                    "owner": "owner",
+                    "step": 1,
+                    "outcome": "done",
+                    "evidence": {"hashes": []},
+                },
+            ),
+            (
+                "amend",
+                {
+                    "owner": "owner",
+                    "prior_digest": "d",
+                    "replacement_digest": "e",
+                    "affected_steps": {},
+                },
+            ),
             ("close", {"owner": "owner", "result": [], "checks": []}),
             ("close", {"owner": "owner", "checks": [{"argv": [1]}]}),
             ("close", {"owner": "owner", "checks": [{"exit_status": False}]}),
@@ -1812,16 +2231,23 @@ class RunStateValidationTests(RunStateTestBase):
         )
         for command, fields in cases:
             with self.subTest(command=command, fields=fields):
-                code, payload = self.call(command, self.identity_request(expected_revision=self.revision) | fields)
+                code, payload = self.call(
+                    command,
+                    self.identity_request(expected_revision=self.revision) | fields,
+                )
                 self.assertEqual(code, 2, payload)
                 self.assertEqual(payload["error"]["code"], "usage")
                 self.assertEqual(state_path.read_bytes(), before)
         fresh_root = self.state_root / "fresh"
-        code, payload = self.call("init", self.identity_request() | {"step_ids": None}, state_root=fresh_root)
+        code, payload = self.call(
+            "init", self.identity_request() | {"step_ids": None}, state_root=fresh_root
+        )
         self.assertEqual((code, payload["error"]["code"]), (2, "usage"))
         self.assertFalse(fresh_root.exists())
 
-    def test_malformed_versioned_nested_state_returns_corrupt_state_without_writes(self):
+    def test_malformed_versioned_nested_state_returns_corrupt_state_without_writes(
+        self,
+    ):
         state_path = next(self.state_root.glob("*.json"))
         original = self.call("show")[1]
         cases = (
@@ -1853,10 +2279,16 @@ class RunStateValidationTests(RunStateTestBase):
             (("pending_revalidation",), {}),
             (("pending_proposal",), []),
             (("pending_proposal",), {"replacement_digest": "e"}),
-            (("pending_proposal",), {
-                "prior_digest": "d", "replacement_digest": "e", "decision": None,
-                "affected_steps": [1], "step_dependencies": [1],
-            }),
+            (
+                ("pending_proposal",),
+                {
+                    "prior_digest": "d",
+                    "replacement_digest": "e",
+                    "decision": None,
+                    "affected_steps": [1],
+                    "step_dependencies": [1],
+                },
+            ),
         )
         for path, value in cases:
             with self.subTest(path=path, value=value):
@@ -1868,22 +2300,32 @@ class RunStateValidationTests(RunStateTestBase):
                 state_path.write_text(json.dumps(state), encoding="utf-8")
                 before = state_path.read_bytes()
                 for command in ("show", "claim"):
-                    code, payload = self.call(command, self.identity_request(expected_revision=self.revision))
+                    code, payload = self.call(
+                        command, self.identity_request(expected_revision=self.revision)
+                    )
                     self.assertEqual(code, 2, payload)
                     self.assertEqual(payload["error"]["code"], "corrupt_state")
                     self.assertEqual(state_path.read_bytes(), before)
 
     def test_malformed_nested_history_cannot_authorize_close_or_mutate_state(self):
         owner = self.claim_owner()
-        request = self.identity_request(expected_revision=self.revision, owner=owner, prior_head=self.head)
+        request = self.identity_request(
+            expected_revision=self.revision, owner=owner, prior_head=self.head
+        )
         request["identity"]["head"] = "a" * 40
         code, reconciled = self.call("reconcile-head", request)
         self.assertEqual(code, 0, reconciled)
         self.revision = reconciled["revision"]
         self.head = request["identity"]["head"]
         self.accept_plan()
-        self.mutate("amend", owner=owner, prior_digest="d" * 64,
-                    replacement_digest="e" * 64, affected_steps=[], decision="clarify implementation")
+        self.mutate(
+            "amend",
+            owner=owner,
+            prior_digest="d" * 64,
+            replacement_digest="e" * 64,
+            affected_steps=[],
+            decision="clarify implementation",
+        )
         self.mutate("review", digest="e" * 64, result="clean")
         self.complete_pending_steps(owner)
         original = self.call("show")[1]
@@ -1894,7 +2336,10 @@ class RunStateValidationTests(RunStateTestBase):
             (("review", "receipts"), [{"digest": "e" * 64, "result": []}]),
             (("review", "receipts"), [{}, {"digest": "e" * 64, "result": "clean"}]),
             (("review", "receipts"), [{"digest": "d" * 64, "result": "clean"}]),
-            (("review", "receipts"), [{"digest": "e" * 64, "result": "needs revision"}]),
+            (
+                ("review", "receipts"),
+                [{"digest": "e" * 64, "result": "needs revision"}],
+            ),
             (("review", "digest"), None),
             (("review", "result"), None),
             (("ownership", "history"), [{}]),
@@ -1935,11 +2380,19 @@ class RunStateValidationTests(RunStateTestBase):
                 state_path.write_text(json.dumps(state), encoding="utf-8")
                 before = state_path.read_bytes()
                 for command in ("show", "claim", "close"):
-                    code, payload = self.call(command, self.identity_request(
-                        expected_revision=self.revision, owner=owner, result="ready",
-                        checks=[passing_check()], hashes={"src/app.py": self.app_hash()},
-                    ))
-                    self.assertEqual((code, payload["error"]["code"]), (2, "corrupt_state"))
+                    code, payload = self.call(
+                        command,
+                        self.identity_request(
+                            expected_revision=self.revision,
+                            owner=owner,
+                            result="ready",
+                            checks=[passing_check()],
+                            hashes={"src/app.py": self.app_hash()},
+                        ),
+                    )
+                    self.assertEqual(
+                        (code, payload["error"]["code"]), (2, "corrupt_state")
+                    )
                     self.assertEqual(state_path.read_bytes(), before)
 
 
@@ -1959,22 +2412,36 @@ class RunStateHeadReconciliationTests(RunStateTestBase):
         self.accept_plan()
         self.start_step(owner, 1)
         self.mutate(
-            "record", owner=owner, step=1, handback="verified greeting",
-            checks=[passing_check()], changed_files=["src/app.py"],
+            "record",
+            owner=owner,
+            step=1,
+            handback="verified greeting",
+            checks=[passing_check()],
+            changed_files=["src/app.py"],
             hashes={"src/app.py": self.app_hash()},
         )
         self.mutate(
-            "amend", owner=owner, prior_digest="d" * 64,
-            replacement_digest="e" * 64, affected_steps=[2],
+            "amend",
+            owner=owner,
+            prior_digest="d" * 64,
+            replacement_digest="e" * 64,
+            affected_steps=[2],
             decision="clarify remaining implementation",
         )
         self.mutate(
-            "amend", owner=owner, prior_digest="e" * 64,
-            replacement_digest="f" * 64, affected_steps=[2],
-            new_criteria=["A1", "A2"], decision="propose added behavior",
+            "amend",
+            owner=owner,
+            prior_digest="e" * 64,
+            replacement_digest="f" * 64,
+            affected_steps=[2],
+            new_criteria=["A1", "A2"],
+            decision="propose added behavior",
         )
         self.mutate(
-            "close", owner=owner, result="blocked", checks=[passing_check()],
+            "close",
+            owner=owner,
+            result="blocked",
+            checks=[passing_check()],
             hashes={"src/app.py": self.app_hash()},
         )
         before = self.call("show")[1]
@@ -1994,17 +2461,28 @@ class RunStateHeadReconciliationTests(RunStateTestBase):
         expected["pending_revalidation"] = ["1"]
         expected["close_out"]["status"] = "blocked"
         expected["close_out"]["final_hashes"] = {}
-        expected.setdefault("identity_history", []).append({
-            "kind": "reconcile-head", "prior_head": self.head,
-            "head": "a" * 40, "revision": self.revision + 1, "owner": owner,
-        })
+        expected.setdefault("identity_history", []).append(
+            {
+                "kind": "reconcile-head",
+                "prior_head": self.head,
+                "head": "a" * 40,
+                "revision": self.revision + 1,
+                "owner": owner,
+            }
+        )
         self.assertEqual(after, expected)
         self.assertEqual(self.call("show")[1]["error"]["code"], "head_changed")
-        code, payload = self.call("close", {
-            "identity": request["identity"], "expected_revision": after["revision"],
-            "owner": owner, "result": "ready", "checks": [passing_check()],
-            "hashes": {"src/app.py": self.app_hash()},
-        })
+        code, payload = self.call(
+            "close",
+            {
+                "identity": request["identity"],
+                "expected_revision": after["revision"],
+                "owner": owner,
+                "result": "ready",
+                "checks": [passing_check()],
+                "hashes": {"src/app.py": self.app_hash()},
+            },
+        )
         self.assertEqual(code, 1, payload)
         self.assertEqual(payload["error"]["code"], "needs_revalidation")
         self.assertEqual(self.call("show", {"identity": request["identity"]})[1], after)
@@ -2014,8 +2492,12 @@ class RunStateHeadReconciliationTests(RunStateTestBase):
         self.accept_plan()
         self.start_step(owner, 1)
         self.mutate(
-            "record", owner=owner, step=1, handback="verified greeting",
-            checks=[passing_check()], changed_files=["src/app.py"],
+            "record",
+            owner=owner,
+            step=1,
+            handback="verified greeting",
+            checks=[passing_check()],
+            changed_files=["src/app.py"],
             hashes={"src/app.py": self.app_hash()},
         )
         checkpoint = self.call("show")[1]["checkpoints"][0]
@@ -2026,7 +2508,10 @@ class RunStateHeadReconciliationTests(RunStateTestBase):
         self.head = request["identity"]["head"]
 
         self.mutate(
-            "recover", owner=owner, step=1, outcome="done",
+            "recover",
+            owner=owner,
+            step=1,
+            outcome="done",
             evidence={
                 "checks": [passing_check("verify greeting on reconciled HEAD")],
                 "changed_files": ["src/app.py"],
@@ -2035,7 +2520,9 @@ class RunStateHeadReconciliationTests(RunStateTestBase):
         )
         revalidated = self.call("show")[1]
         self.assertEqual(revalidated["steps"]["1"]["status"], "done")
-        self.assertEqual(revalidated["steps"]["1"]["evidence"][0]["flags"], ["needs_revalidation"])
+        self.assertEqual(
+            revalidated["steps"]["1"]["evidence"][0]["flags"], ["needs_revalidation"]
+        )
         self.assertEqual(revalidated["steps"]["1"]["evidence"][-1]["flags"], [])
         self.assertEqual(revalidated["pending_revalidation"], [])
         self.assertEqual(revalidated["checkpoints"][0], checkpoint)
@@ -2045,7 +2532,10 @@ class RunStateHeadReconciliationTests(RunStateTestBase):
         self.complete_pending_steps(owner)
         revalidated = self.call("show")[1]
         self.mutate(
-            "close", owner=owner, result="ready", checks=[passing_check()],
+            "close",
+            owner=owner,
+            result="ready",
+            checks=[passing_check()],
             hashes={"src/app.py": self.app_hash()},
         )
 
@@ -2060,7 +2550,9 @@ class RunStateHeadReconciliationTests(RunStateTestBase):
         self.mutate("recover", owner=owner, step=1, outcome=outcome)
 
         state = self.call("show")[1]
-        self.assertEqual(state["steps"]["1"]["evidence"][-1]["flags"], ["needs_revalidation"])
+        self.assertEqual(
+            state["steps"]["1"]["evidence"][-1]["flags"], ["needs_revalidation"]
+        )
         self.assert_close_needs_revalidation(owner)
 
     def test_recover_pending_keeps_revalidation_required(self):
@@ -2081,8 +2573,12 @@ class RunStateHeadReconciliationTests(RunStateTestBase):
         self.accept_plan()
         self.start_step(owner, 1)
         self.mutate(
-            "record", owner=owner, step=1, handback="verified greeting",
-            checks=[passing_check()], hashes={"src/app.py": self.app_hash()},
+            "record",
+            owner=owner,
+            step=1,
+            handback="verified greeting",
+            checks=[passing_check()],
+            hashes={"src/app.py": self.app_hash()},
         )
         request = self.reconcile_request(owner)
         code, payload = self.call("reconcile-head", request)
@@ -2096,8 +2592,11 @@ class RunStateHeadReconciliationTests(RunStateTestBase):
         flagged_evidence = self.call("show")[1]["steps"]["1"]["evidence"]
 
         self.mutate(
-            "amend", owner=owner, prior_digest="d" * 64,
-            replacement_digest="e" * 64, affected_steps=[1],
+            "amend",
+            owner=owner,
+            prior_digest="d" * 64,
+            replacement_digest="e" * 64,
+            affected_steps=[1],
             decision="clarify implementation without changing acceptance",
         )
 
@@ -2108,7 +2607,10 @@ class RunStateHeadReconciliationTests(RunStateTestBase):
         self.mutate("review", digest="e" * 64, result="clean")
         self.start_step(owner, 1)
         self.mutate(
-            "record", owner=owner, step=1, handback="revalidation failed",
+            "record",
+            owner=owner,
+            step=1,
+            handback="revalidation failed",
             checks=[{"command": "verify greeting", "exit_status": 1, "kind": "auto"}],
         )
         self.assertEqual(self.call("show")[1]["pending_revalidation"], ["1"])
@@ -2116,22 +2618,36 @@ class RunStateHeadReconciliationTests(RunStateTestBase):
         self.mutate("recover", owner=owner, step=1, outcome="pending")
         self.start_step(owner, 1)
         self.mutate(
-            "record", owner=owner, step=1, handback="revalidated greeting",
-            checks=[passing_check()], hashes={"src/app.py": self.app_hash()},
+            "record",
+            owner=owner,
+            step=1,
+            handback="revalidated greeting",
+            checks=[passing_check()],
+            hashes={"src/app.py": self.app_hash()},
         )
         revalidated = self.call("show")[1]
         self.assertEqual(revalidated["pending_revalidation"], [])
-        self.assertEqual(revalidated["steps"]["1"]["evidence"][0]["flags"], ["needs_revalidation"])
+        self.assertEqual(
+            revalidated["steps"]["1"]["evidence"][0]["flags"], ["needs_revalidation"]
+        )
         self.complete_pending_steps(owner)
-        self.mutate("close", owner=owner, result="ready", checks=[passing_check()],
-                    hashes={"src/app.py": self.app_hash()})
+        self.mutate(
+            "close",
+            owner=owner,
+            result="ready",
+            checks=[passing_check()],
+            hashes={"src/app.py": self.app_hash()},
+        )
         self.assertEqual(self.call("show")[1]["close_out"]["status"], "ready")
 
     def test_recover_without_verified_done_keeps_durable_obligation(self):
         owner = self.reconcile_completed_step()
         self.assertEqual(
             self.error_code(
-                "recover", owner=owner, step=1, outcome="done",
+                "recover",
+                owner=owner,
+                step=1,
+                outcome="done",
                 evidence={"checks": [passing_check()]},
             ),
             "missing_hashes",
@@ -2153,8 +2669,14 @@ class RunStateHeadReconciliationTests(RunStateTestBase):
     def test_legacy_revalidated_history_does_not_restore_obligation(self):
         owner = self.reconcile_completed_step()
         self.mutate(
-            "recover", owner=owner, step=1, outcome="done",
-            evidence={"checks": [passing_check()], "hashes": {"src/app.py": self.app_hash()}},
+            "recover",
+            owner=owner,
+            step=1,
+            outcome="done",
+            evidence={
+                "checks": [passing_check()],
+                "hashes": {"src/app.py": self.app_hash()},
+            },
         )
         self.complete_pending_steps(owner)
         state = self.call("show")[1]
@@ -2163,8 +2685,13 @@ class RunStateHeadReconciliationTests(RunStateTestBase):
         state_path = self.state_root / f"{key}.json"
         state_path.write_text(json.dumps(state), encoding="utf-8")
 
-        self.mutate("close", owner=owner, result="ready", checks=[passing_check()],
-                    hashes={"src/app.py": self.app_hash()})
+        self.mutate(
+            "close",
+            owner=owner,
+            result="ready",
+            checks=[passing_check()],
+            hashes={"src/app.py": self.app_hash()},
+        )
 
         closed = self.call("show")[1]
         self.assertEqual(closed["pending_revalidation"], [])
@@ -2179,8 +2706,11 @@ class RunStateHeadReconciliationTests(RunStateTestBase):
         state_path.write_text(json.dumps(state), encoding="utf-8")
 
         self.mutate(
-            "amend", owner=owner, prior_digest="d" * 64,
-            replacement_digest="e" * 64, affected_steps=[1],
+            "amend",
+            owner=owner,
+            prior_digest="d" * 64,
+            replacement_digest="e" * 64,
+            affected_steps=[1],
             decision="clarify implementation without changing acceptance",
         )
 
@@ -2300,7 +2830,9 @@ class RunStateDependencyTests(RunStateTestBase):
     def test_dependency_readiness_blocks_start(self):
         owner = self.mutate("claim")["owner"]
         self.accept_plan()
-        self.assertEqual(self.error_code("start", owner=owner, step=2), "dependency_not_done")
+        self.assertEqual(
+            self.error_code("start", owner=owner, step=2), "dependency_not_done"
+        )
 
     def test_dependency_done_allows_start(self):
         owner = self.mutate("claim")["owner"]
@@ -2313,7 +2845,11 @@ class RunStateDependencyTests(RunStateTestBase):
             handback="changed greet",
             changed_files=["src/app.py"],
             checks=[passing_check()],
-            hashes={"src/app.py": hashlib.sha256((self.repo / "src" / "app.py").read_bytes()).hexdigest()},
+            hashes={
+                "src/app.py": hashlib.sha256(
+                    (self.repo / "src" / "app.py").read_bytes()
+                ).hexdigest()
+            },
         )
         self.mutate("start", owner=owner, step=2)
         code, state = self.call("show")
@@ -2323,7 +2859,9 @@ class RunStateDependencyTests(RunStateTestBase):
         owner = self.mutate("claim")["owner"]
         self.accept_plan()
         self.mutate("start", owner=owner, step=1)
-        self.assertEqual(self.error_code("start", owner=owner, step=1), "step_not_pending")
+        self.assertEqual(
+            self.error_code("start", owner=owner, step=1), "step_not_pending"
+        )
 
 
 class RunStateAmendmentTests(RunStateTestBase):
@@ -2528,10 +3066,13 @@ class RunStateAmendmentTests(RunStateTestBase):
         )
 
     def test_amend_appends_new_step_ids(self):
+        digest = "d" * 64
+        self.mutate("review", digest=digest, result="clean")
+        self.mutate("accept", digest=digest, criteria=["A1"])
         new_digest = "e" * 64
         self.mutate(
             "amend",
-            prior_digest=None,
+            prior_digest=digest,
             replacement_digest=new_digest,
             affected_steps=[],
             step_ids=[1, 2, 3, 4],
@@ -2549,8 +3090,15 @@ class RunStateAmendmentTests(RunStateTestBase):
             prior_digest=None,
             replacement_digest=new_digest,
             affected_steps=[4],
+            new_criteria=["A1"],
             step_ids=[1, 2, 3, 4],
             step_dependencies={4: [1]},
+        )
+        self.mutate(
+            "amend",
+            prior_digest=None,
+            replacement_digest=new_digest,
+            authorization="approve",
         )
         code, state = self.call("show")
         self.assertEqual(set(state["steps"].keys()), {"1", "2", "3", "4"})
@@ -2595,10 +3143,13 @@ class RunStateAmendmentTests(RunStateTestBase):
         self.assertEqual(state["steps"]["1"]["status"], "running")
 
     def test_amend_creates_new_step_omitted_from_dependency_map(self):
+        digest = "d" * 64
+        self.mutate("review", digest=digest, result="clean")
+        self.mutate("accept", digest=digest, criteria=["A1"])
         new_digest = "e" * 64
         self.mutate(
             "amend",
-            prior_digest=None,
+            prior_digest=digest,
             replacement_digest=new_digest,
             affected_steps=[],
             step_ids=[1, 2, 3, 4],
@@ -2629,7 +3180,9 @@ class RunStateAmendmentTests(RunStateTestBase):
         self.assertEqual(state["accepted_digest"], digest)
         self.assertEqual(state["accepted_criteria"], ["A1"])
         self.assertEqual(state["pending_proposal"]["replacement_digest"], new_digest)
-        self.assertEqual(self.error_code("start", owner=owner, step=2), "authorization_pending")
+        self.assertEqual(
+            self.error_code("start", owner=owner, step=2), "authorization_pending"
+        )
 
     def test_rejected_amendment_leaves_baseline_and_history(self):
         owner = self.claim_owner()
@@ -2711,7 +3264,12 @@ class RunStateAmendmentTests(RunStateTestBase):
         owner = self.claim_owner()
         digest = "d" * 64
         self.mutate("review", digest=digest, result="clean")
-        self.mutate("accept", digest=digest, criteria=["A1"], criterion_text={"A1": "original requirement"})
+        self.mutate(
+            "accept",
+            digest=digest,
+            criteria=["A1"],
+            criterion_text={"A1": "original requirement"},
+        )
         new_digest = "e" * 64
         self.mutate(
             "amend",
@@ -2725,11 +3283,20 @@ class RunStateAmendmentTests(RunStateTestBase):
         code, state = self.call("show")
         self.assertEqual(state["accepted_digest"], digest)
         self.assertEqual(state["accepted_criteria"], ["A1"])
-        self.assertEqual(state["accepted_criterion_text"], {"A1": "original requirement"})
+        self.assertEqual(
+            state["accepted_criterion_text"], {"A1": "original requirement"}
+        )
         self.assertEqual(state["pending_proposal"]["replacement_digest"], new_digest)
-        self.assertEqual(state["pending_proposal"]["prior_criterion_text"], {"A1": "original requirement"})
-        self.assertEqual(state["pending_proposal"]["criterion_text"], {"A1": "reworded requirement"})
-        self.assertEqual(self.error_code("start", owner=owner, step=2), "authorization_pending")
+        self.assertEqual(
+            state["pending_proposal"]["prior_criterion_text"],
+            {"A1": "original requirement"},
+        )
+        self.assertEqual(
+            state["pending_proposal"]["criterion_text"], {"A1": "reworded requirement"}
+        )
+        self.assertEqual(
+            self.error_code("start", owner=owner, step=2), "authorization_pending"
+        )
 
     def test_unknown_criterion_text_treated_as_unchanged(self):
         self.claim_owner()
@@ -2750,13 +3317,20 @@ class RunStateAmendmentTests(RunStateTestBase):
         self.assertEqual(state["accepted_digest"], new_digest)
         self.assertEqual(state["pending_proposal"], None)
         self.assertEqual(state["accepted_criterion_text"], {})
-        self.assertEqual(state["amendments"][-1]["criterion_text"], {"A1": "reworded requirement"})
+        self.assertEqual(
+            state["amendments"][-1]["criterion_text"], {"A1": "reworded requirement"}
+        )
 
     def test_criterion_text_carried_through_approved_amendment(self):
         self.claim_owner()
         digest = "d" * 64
         self.mutate("review", digest=digest, result="clean")
-        self.mutate("accept", digest=digest, criteria=["A1", "A2"], criterion_text={"A1": "first", "A2": "second"})
+        self.mutate(
+            "accept",
+            digest=digest,
+            criteria=["A1", "A2"],
+            criterion_text={"A1": "first", "A2": "second"},
+        )
         new_digest = "e" * 64
         self.mutate(
             "amend",
@@ -2777,14 +3351,169 @@ class RunStateAmendmentTests(RunStateTestBase):
         code, state = self.call("show")
         self.assertEqual(state["accepted_digest"], new_digest)
         self.assertEqual(state["accepted_criteria"], ["A1", "A2", "A3"])
-        self.assertEqual(state["accepted_criterion_text"], {"A1": "first", "A2": "second reworded", "A3": "third"})
+        self.assertEqual(
+            state["accepted_criterion_text"],
+            {"A1": "first", "A2": "second reworded", "A3": "third"},
+        )
         self.assertIsNone(state["pending_proposal"])
         amendment = state["amendments"][-1]
         self.assertEqual(amendment["prior_criteria"], ["A1", "A2"])
-        self.assertEqual(amendment["prior_criterion_text"], {"A1": "first", "A2": "second"})
+        self.assertEqual(
+            amendment["prior_criterion_text"], {"A1": "first", "A2": "second"}
+        )
         self.assertEqual(amendment["new_criteria"], ["A1", "A2", "A3"])
-        self.assertEqual(amendment["criterion_text"], {"A1": "first", "A2": "second reworded", "A3": "third"})
+        self.assertEqual(
+            amendment["criterion_text"],
+            {"A1": "first", "A2": "second reworded", "A3": "third"},
+        )
         self.assertEqual(saved["revision"] + 1, state["revision"])
+
+    def test_amend_authorization_guards_and_preserved_criterion_text(self):
+        owner = self.claim_owner()
+        self.assertEqual(
+            self.error_code(
+                "amend",
+                owner=owner,
+                prior_digest=None,
+                replacement_digest="e" * 64,
+                affected_steps=[],
+            ),
+            "criteria_required",
+        )
+        self.assertEqual(
+            self.error_code(
+                "amend",
+                owner=owner,
+                prior_digest=None,
+                replacement_digest="e" * 64,
+                authorization="approve",
+            ),
+            "no_pending_proposal",
+        )
+        digest = "d" * 64
+        self.mutate("review", digest=digest, result="clean")
+        self.mutate(
+            "accept",
+            digest=digest,
+            criteria=["A1", "A2"],
+            criterion_text={"A1": "first", "A2": "second"},
+        )
+        code, payload = self.call(
+            "amend",
+            self.identity_request(
+                expected_revision=self.revision,
+                owner=owner,
+                prior_digest=digest,
+                replacement_digest="e" * 64,
+                affected_steps=[2],
+                authorization="approved",
+            ),
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(payload["error"]["code"], "usage")
+        self.assertEqual(self.call("show")[1]["accepted_digest"], digest)
+
+        self.mutate(
+            "amend",
+            owner=owner,
+            prior_digest=digest,
+            replacement_digest="e" * 64,
+            affected_steps=[2],
+            new_criteria=["A1", "A2", "A3"],
+            criterion_text={"A3": "third"},
+            decision="add A3",
+        )
+        self.assertEqual(
+            self.error_code(
+                "amend",
+                owner=owner,
+                prior_digest=digest,
+                replacement_digest="f" * 64,
+                authorization="approve",
+            ),
+            "proposal_mismatch",
+        )
+        self.assertEqual(
+            self.error_code(
+                "amend",
+                owner=owner,
+                prior_digest=digest,
+                replacement_digest="f" * 64,
+                affected_steps=[2],
+            ),
+            "proposal_pending",
+        )
+        self.mutate(
+            "amend",
+            owner=owner,
+            prior_digest=digest,
+            replacement_digest="e" * 64,
+            authorization="approve",
+        )
+        state = self.call("show")[1]
+        self.assertEqual(
+            state["accepted_criterion_text"],
+            {"A1": "first", "A2": "second", "A3": "third"},
+        )
+
+        self.mutate(
+            "amend",
+            owner=owner,
+            prior_digest="e" * 64,
+            replacement_digest="f" * 64,
+            affected_steps=[2],
+            new_criteria=["A1", "A2", "A3", "A4"],
+            decision="pending cleared by accept",
+        )
+        self.assertIsNotNone(self.call("show")[1]["pending_proposal"])
+        self.mutate("review", digest="f" * 64, result="clean")
+        self.mutate("accept", digest="f" * 64, criteria=["A1", "A2", "A3", "A4"])
+        self.assertIsNone(self.call("show")[1]["pending_proposal"])
+        self.mutate("start", owner=owner, step=1)
+
+    def test_omitted_expected_revision_returns_stale_state(self):
+        code, payload = self.call(
+            "review",
+            self.identity_request(digest="d" * 64, result="clean"),
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(payload["error"]["code"], "stale_state")
+
+    def test_dangling_symlink_watched_drift(self):
+        owner = self.claim_owner()
+        self.accept_plan()
+        dangling = self.repo / "src" / "dangling.py"
+        os.symlink("nonexistent_target.py", dangling)
+        expected_hash = hashlib.sha256(b"nonexistent_target.py").hexdigest()
+        self.mutate(
+            "release",
+            owner=owner,
+            reason="pause",
+            watched_files={"src/dangling.py": expected_hash},
+        )
+        owner2 = self.claim_owner()
+        dangling.unlink()
+        os.symlink("other_missing.py", dangling)
+        self.assertEqual(
+            self.error_code(
+                "release",
+                owner=owner2,
+                reason="pause",
+                watched_files={"src/dangling.py": expected_hash},
+            ),
+            "unexplained_drift",
+        )
+        self.revision = self.call("show")[1]["revision"]
+        dangling.unlink()
+        self.assertEqual(
+            self.error_code(
+                "release",
+                owner=owner2,
+                reason="pause",
+                watched_files={"src/dangling.py": expected_hash},
+            ),
+            "unexplained_drift",
+        )
 
 
 class RunStateCallerSequenceTests(RunStateTestBase):
@@ -2797,8 +3526,14 @@ class RunStateCallerSequenceTests(RunStateTestBase):
         (self.repo / "plans").mkdir()
         self.plan = self.repo / "plans/greeting.md"
         self.plan.write_text(fixture_plan([1, 2]), encoding="utf-8")
-        subprocess.run(["git", "init", "-q", "-b", "master", str(self.repo)], check=True, timeout=30)
-        subprocess.run(["git", "-C", str(self.repo), "add", "."], check=True, timeout=30)
+        subprocess.run(
+            ["git", "init", "-q", "-b", "master", str(self.repo)],
+            check=True,
+            timeout=30,
+        )
+        subprocess.run(
+            ["git", "-C", str(self.repo), "add", "."], check=True, timeout=30
+        )
         self.head = self.commit_fixture("initial fixture")
         self.state_root = Path(self.tmp.name) / "state with spaces"
         code, initialized = self.call("init", self.identity_request(step_ids=[1, 2]))
@@ -2806,44 +3541,94 @@ class RunStateCallerSequenceTests(RunStateTestBase):
         self.revision = initialized["revision"]
 
     def commit_fixture(self, message):
-        subprocess.run([
-            "git", "-C", str(self.repo), "-c", "user.name=Fixture",
-            "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
-            "commit", "--allow-empty", "-qm", message,
-        ], check=True, timeout=30)
-        return subprocess.run([
-            "git", "-C", str(self.repo), "rev-parse", "HEAD",
-        ], check=True, capture_output=True, text=True, timeout=30).stdout.strip()
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(self.repo),
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                message,
+            ],
+            check=True,
+            timeout=30,
+        )
+        return subprocess.run(
+            [
+                "git",
+                "-C",
+                str(self.repo),
+                "rev-parse",
+                "HEAD",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        ).stdout.strip()
 
     def call(self, command, request=None, state_root=None):
-        result = subprocess.run([
-            sys.executable, str(SCRIPT), "--state-root", str(state_root or self.state_root), command,
-        ], input=json.dumps(request if request is not None else self.identity_request()),
-            capture_output=True, text=True, timeout=30)
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "--state-root",
+                str(state_root or self.state_root),
+                command,
+            ],
+            input=json.dumps(
+                request if request is not None else self.identity_request()
+            ),
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
         return result.returncode, json.loads(result.stdout or result.stderr)
 
     def current_evidence(self):
-        command = [sys.executable, "-c", "import runpy; assert runpy.run_path('src/app.py')['greet']() == 'hello'"]
-        result = subprocess.run(command, cwd=self.repo, capture_output=True, text=True, timeout=30)
+        command = [
+            sys.executable,
+            "-c",
+            "import runpy; assert runpy.run_path('src/app.py')['greet']() == 'hello'",
+        ]
+        result = subprocess.run(
+            command, cwd=self.repo, capture_output=True, text=True, timeout=30
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
         return {
-            "checks": [{
-                "command": command,
-                "argv": command,
-                "cwd": str(self.repo),
-                "exit_status": result.returncode,
-                "log_path": "/tmp/current-evidence.log",
-                "input_hashes": {"src/app.py": self.app_hash()},
-                "kind": "auto",
-            }],
-            "changed_files": ["src/app.py"], "hashes": {"src/app.py": self.app_hash()},
+            "checks": [
+                {
+                    "command": command,
+                    "argv": command,
+                    "cwd": str(self.repo),
+                    "exit_status": result.returncode,
+                    "log_path": "/tmp/current-evidence.log",
+                    "input_hashes": {"src/app.py": self.app_hash()},
+                    "kind": "auto",
+                }
+            ],
+            "changed_files": ["src/app.py"],
+            "hashes": {"src/app.py": self.app_hash()},
         }
 
     def completed_fixture(self):
         owner = self.claim_owner()
         self.accept_plan()
         self.start_step(owner, 1)
-        self.mutate("record", owner=owner, step=1, handback="verified greeting", **self.current_evidence())
+        self.mutate(
+            "record",
+            owner=owner,
+            step=1,
+            handback="verified greeting",
+            **self.current_evidence(),
+        )
         return owner
 
     def discover_stored_identity(self, message="same branch external commit"):
@@ -2859,10 +3644,15 @@ class RunStateCallerSequenceTests(RunStateTestBase):
         return target, stored, state
 
     def reconcile_target(self, target, stored, owner):
-        code, reconciled = self.call("reconcile-head", {
-            "identity": target, "prior_head": stored["head"],
-            "owner": owner, "expected_revision": self.revision,
-        })
+        code, reconciled = self.call(
+            "reconcile-head",
+            {
+                "identity": target,
+                "prior_head": stored["head"],
+                "owner": owner,
+                "expected_revision": self.revision,
+            },
+        )
         self.assertEqual(code, 0, reconciled)
         self.revision = reconciled["revision"]
         self.head = target["head"]
@@ -2884,7 +3674,11 @@ class RunStateCallerSequenceTests(RunStateTestBase):
         self.assertEqual(reconciled["checkpoints"], before["checkpoints"])
         self.assert_close_needs_revalidation(owner)
         cases = [
-            ("failed", {"checks": [{"kind": "auto", "exit_status": 1}]}, "step_not_done"),
+            (
+                "failed",
+                {"checks": [{"kind": "auto", "exit_status": 1}]},
+                "step_not_done",
+            ),
             ("manual", {"checks": [{"kind": "manual"}]}, "step_not_done"),
             ("unavailable", {"checks": [{"kind": "planned"}]}, "step_not_done"),
             ("incomplete", {"checks": []}, "step_not_done"),
@@ -2892,13 +3686,29 @@ class RunStateCallerSequenceTests(RunStateTestBase):
         ]
         for label, evidence, error in cases:
             with self.subTest(verification=label):
-                self.assertEqual(self.error_code("recover", owner=owner, step=1, outcome="done",
-                                                 evidence=evidence), error)
+                self.assertEqual(
+                    self.error_code(
+                        "recover",
+                        owner=owner,
+                        step=1,
+                        outcome="done",
+                        evidence=evidence,
+                    ),
+                    error,
+                )
                 self.assertEqual(self.call("show")[1], reconciled)
-        self.mutate("recover", owner=owner, step=1, outcome="done", evidence=self.current_evidence())
+        self.mutate(
+            "recover",
+            owner=owner,
+            step=1,
+            outcome="done",
+            evidence=self.current_evidence(),
+        )
         verified = self.call("show")[1]
         self.assertEqual(verified["pending_revalidation"], [])
-        self.assertEqual(verified["steps"]["1"]["evidence"][0]["flags"], ["needs_revalidation"])
+        self.assertEqual(
+            verified["steps"]["1"]["evidence"][0]["flags"], ["needs_revalidation"]
+        )
         self.assertEqual(verified["checkpoints"][0], before["checkpoints"][0])
         self.complete_pending_steps(owner)
         self.mutate("close", owner=owner, result="ready", **self.current_evidence())
@@ -2908,16 +3718,25 @@ class RunStateCallerSequenceTests(RunStateTestBase):
         owner = self.completed_fixture()
         self.start_step(owner, 2)
         target, stored, before = self.discover_stored_identity()
-        request = {"identity": target, "prior_head": stored["head"],
-                   "expected_revision": before["revision"], "owner": owner}
+        request = {
+            "identity": target,
+            "prior_head": stored["head"],
+            "expected_revision": before["revision"],
+            "owner": owner,
+        }
         code, refused = self.call("reconcile-head", request)
         self.assertEqual(code, 1)
         self.assertEqual(refused["error"]["code"], "step_already_running")
         self.assertEqual(self.call("show")[1], before)
-        self.assertEqual(self.error_code("takeover", previous_owner=owner, evidence={}),
-                         "recovery_question_required")
-        owner = self.mutate("takeover", previous_owner=owner,
-                            evidence={"ended_session": "fixture session ended"})["owner"]
+        self.assertEqual(
+            self.error_code("takeover", previous_owner=owner, evidence={}),
+            "recovery_question_required",
+        )
+        owner = self.mutate(
+            "takeover",
+            previous_owner=owner,
+            evidence={"ended_session": "fixture session ended"},
+        )["owner"]
         self.mutate("recover", owner=owner, step=2, outcome="pending")
         inspected = self.call("show")[1]
         code, refused = self.call("reconcile-head", {**request, "owner": owner})
@@ -2931,10 +3750,15 @@ class RunStateCallerSequenceTests(RunStateTestBase):
         ]
         for field, value, error in cases:
             with self.subTest(identity_field=field):
-                code, refused = self.call("reconcile-head", {
-                    **request, "owner": owner, "expected_revision": self.revision,
-                    "identity": {**target, field: value},
-                })
+                code, refused = self.call(
+                    "reconcile-head",
+                    {
+                        **request,
+                        "owner": owner,
+                        "expected_revision": self.revision,
+                        "identity": {**target, field: value},
+                    },
+                )
                 self.assertEqual(code, 1, refused)
                 self.assertEqual(refused["error"]["code"], error)
                 self.assertEqual(self.call("show")[1], inspected)
@@ -2942,14 +3766,33 @@ class RunStateCallerSequenceTests(RunStateTestBase):
         self.assertEqual(state["ownership"]["owner"], owner)
         self.assertEqual(state["steps"]["2"]["status"], "pending")
         self.assertEqual(state["pending_revalidation"], ["1", "2"])
-        self.mutate("recover", owner=owner, step=1, outcome="done", evidence=self.current_evidence())
+        self.mutate(
+            "recover",
+            owner=owner,
+            step=1,
+            outcome="done",
+            evidence=self.current_evidence(),
+        )
         self.assertEqual(self.call("show")[1]["pending_revalidation"], ["2"])
         self.assert_close_needs_revalidation(owner)
-        self.assertEqual(self.error_code("recover", owner=owner, step=2, outcome="done",
-                                         evidence=self.current_evidence()), "step_not_running")
+        self.assertEqual(
+            self.error_code(
+                "recover",
+                owner=owner,
+                step=2,
+                outcome="done",
+                evidence=self.current_evidence(),
+            ),
+            "step_not_running",
+        )
         self.start_step(owner, 2)
-        self.mutate("record", owner=owner, step=2, handback="verified interrupted work",
-                    **self.current_evidence())
+        self.mutate(
+            "record",
+            owner=owner,
+            step=2,
+            handback="verified interrupted work",
+            **self.current_evidence(),
+        )
         self.mutate("close", owner=owner, result="ready", **self.current_evidence())
         self.assertEqual(self.call("show")[1]["close_out"]["status"], "ready")
 
@@ -2958,18 +3801,33 @@ class RunStateCallerSequenceTests(RunStateTestBase):
         target, stored, before = self.discover_stored_identity()
         reconciled = self.reconcile_target(target, stored, owner)
         self.assertEqual(reconciled["ownership"], before["ownership"])
-        self.mutate("amend", owner=owner, prior_digest="d" * 64, replacement_digest="e" * 64,
-                    affected_steps=[1], decision="clarify unfinished verification", step_ids=[1, 2])
+        self.mutate(
+            "amend",
+            owner=owner,
+            prior_digest="d" * 64,
+            replacement_digest="e" * 64,
+            affected_steps=[1],
+            decision="clarify unfinished verification",
+            step_ids=[1, 2],
+        )
         amended = self.call("show")[1]
         self.assertEqual(amended["pending_revalidation"], ["1"])
         self.assertEqual(amended["steps"]["1"]["status"], "pending")
-        self.assertEqual(amended["steps"]["1"]["evidence"], reconciled["steps"]["1"]["evidence"])
+        self.assertEqual(
+            amended["steps"]["1"]["evidence"], reconciled["steps"]["1"]["evidence"]
+        )
         self.assertEqual(amended["checkpoints"], reconciled["checkpoints"])
         self.assertEqual(self.error_code("start", owner=owner, step=1), "review_stale")
         self.assert_close_needs_revalidation(owner)
         self.mutate("review", digest="e" * 64, result="clean")
         self.start_step(owner, 1)
-        self.mutate("record", owner=owner, step=1, handback="verified amended step", **self.current_evidence())
+        self.mutate(
+            "record",
+            owner=owner,
+            step=1,
+            handback="verified amended step",
+            **self.current_evidence(),
+        )
         self.assertEqual(self.call("show")[1]["pending_revalidation"], [])
         self.assertEqual(self.call("show")[1]["steps"]["2"]["status"], "pending")
 
@@ -2988,10 +3846,18 @@ class RunStateCallerSequenceTests(RunStateTestBase):
         self.assertEqual(loaded["pending_revalidation"], ["1"])
         self.assertEqual(loaded["steps"]["1"]["status"], "needs-manual-check")
         self.assert_close_needs_revalidation(owner)
-        self.mutate("recover", owner=owner, step=1, outcome="done", evidence=self.current_evidence())
+        self.mutate(
+            "recover",
+            owner=owner,
+            step=1,
+            outcome="done",
+            evidence=self.current_evidence(),
+        )
         recovered = self.call("show")[1]
         self.assertEqual(recovered["pending_revalidation"], [])
-        self.assertEqual(recovered["steps"]["1"]["evidence"][0], legacy["steps"]["1"]["evidence"][0])
+        self.assertEqual(
+            recovered["steps"]["1"]["evidence"][0], legacy["steps"]["1"]["evidence"][0]
+        )
         self.complete_pending_steps(owner)
         self.mutate("close", owner=owner, result="ready", **self.current_evidence())
         self.assertEqual(self.call("show")[1]["close_out"]["status"], "ready")
@@ -3000,9 +3866,15 @@ class RunStateCallerSequenceTests(RunStateTestBase):
         owner = self.completed_fixture()
         target, stored, _ = self.discover_stored_identity()
         self.reconcile_target(target, stored, owner)
-        self.mutate("amend", owner=owner, prior_digest="d" * 64,
-                    replacement_digest="e" * 64, affected_steps=[1],
-                    decision="revise unfinished verification", step_ids=[1, 2])
+        self.mutate(
+            "amend",
+            owner=owner,
+            prior_digest="d" * 64,
+            replacement_digest="e" * 64,
+            affected_steps=[1],
+            decision="revise unfinished verification",
+            step_ids=[1, 2],
+        )
         amended = self.call("show")[1]
 
         target, stored, _ = self.discover_stored_identity()
@@ -3010,15 +3882,29 @@ class RunStateCallerSequenceTests(RunStateTestBase):
 
         self.assertEqual(reconciled["steps"]["1"]["status"], "pending")
         self.assertEqual(reconciled["pending_revalidation"], ["1"])
-        self.assertEqual(reconciled["steps"]["1"]["evidence"], amended["steps"]["1"]["evidence"])
+        self.assertEqual(
+            reconciled["steps"]["1"]["evidence"], amended["steps"]["1"]["evidence"]
+        )
         self.assertEqual(reconciled["checkpoints"], amended["checkpoints"])
         self.assertEqual(reconciled["accepted_digest"], "e" * 64)
         self.assertEqual(reconciled["ownership"], amended["ownership"])
-        self.assertEqual(self.error_code("recover", owner=owner, step=1, outcome="done",
-                                         evidence=self.current_evidence()), "step_not_running")
+        self.assertEqual(
+            self.error_code(
+                "recover",
+                owner=owner,
+                step=1,
+                outcome="done",
+                evidence=self.current_evidence(),
+            ),
+            "step_not_running",
+        )
         self.assertEqual(self.error_code("start", owner=owner, step=1), "review_stale")
-        self.assertEqual(self.error_code("close", owner=owner, result="ready",
-                                         **self.current_evidence()), "needs_revalidation")
+        self.assertEqual(
+            self.error_code(
+                "close", owner=owner, result="ready", **self.current_evidence()
+            ),
+            "needs_revalidation",
+        )
 
         legacy = self.call("show")[1]
         del legacy["pending_revalidation"]
@@ -3026,22 +3912,41 @@ class RunStateCallerSequenceTests(RunStateTestBase):
         state_path.write_text(json.dumps(legacy), encoding="utf-8")
         self.assertEqual(self.call("show")[1]["steps"]["1"]["status"], "pending")
         self.assertEqual(self.call("show")[1]["pending_revalidation"], ["1"])
-        self.assertEqual(self.error_code("recover", owner=owner, step=1, outcome="done",
-                                         evidence=self.current_evidence()), "step_not_running")
+        self.assertEqual(
+            self.error_code(
+                "recover",
+                owner=owner,
+                step=1,
+                outcome="done",
+                evidence=self.current_evidence(),
+            ),
+            "step_not_running",
+        )
 
         self.mutate("review", digest="e" * 64, result="clean")
         self.start_step(owner, 1)
-        self.mutate("record", owner=owner, step=1, handback="verified revised behavior",
-                    **self.current_evidence())
+        self.mutate(
+            "record",
+            owner=owner,
+            step=1,
+            handback="verified revised behavior",
+            **self.current_evidence(),
+        )
         verified = self.call("show")[1]
         self.assertEqual(verified["pending_revalidation"], [])
         self.assertEqual(verified["steps"]["1"]["status"], "done")
-        self.assertEqual(verified["steps"]["1"]["evidence"][:-1], amended["steps"]["1"]["evidence"])
+        self.assertEqual(
+            verified["steps"]["1"]["evidence"][:-1], amended["steps"]["1"]["evidence"]
+        )
 
     def test_reconciled_committed_deletion_of_watched_path_is_not_drift(self):
         owner = self.completed_fixture()
         watched = self.call("show")[1]["checkpoints"][-1]["hashes"]
-        subprocess.run(["git", "-C", str(self.repo), "rm", "-q", "src/app.py"], check=True, timeout=30)
+        subprocess.run(
+            ["git", "-C", str(self.repo), "rm", "-q", "src/app.py"],
+            check=True,
+            timeout=30,
+        )
         target, stored, _ = self.discover_stored_identity("delete watched path")
         self.reconcile_target(target, stored, owner)
         self.mutate("start", owner=owner, step=2, watched_files=watched)
@@ -3049,7 +3954,11 @@ class RunStateCallerSequenceTests(RunStateTestBase):
     def test_uncommitted_deletion_of_watched_path_is_drift(self):
         owner = self.completed_fixture()
         watched = self.call("show")[1]["checkpoints"][-1]["hashes"]
-        subprocess.run(["git", "-C", str(self.repo), "rm", "-q", "src/app.py"], check=True, timeout=30)
+        subprocess.run(
+            ["git", "-C", str(self.repo), "rm", "-q", "src/app.py"],
+            check=True,
+            timeout=30,
+        )
         self.assertEqual(
             self.error_code("start", owner=owner, step=2, watched_files=watched),
             "unexplained_drift",
@@ -3074,7 +3983,9 @@ class RunStateDescribeTests(unittest.TestCase):
                 continue
             for field in spec["required"]:
                 request = {"identity": identity, "expected_revision": 0}
-                request.update({name: "x" for name in spec["required"] if name != field})
+                request.update(
+                    {name: "x" for name in spec["required"] if name != field}
+                )
                 code, payload = run_state.run(command, request, state_root)
                 self.assertEqual(code, 2, (command, field, payload))
                 self.assertEqual(payload["error"]["code"], "usage", (command, field))
@@ -3156,7 +4067,11 @@ class RunStateDescribeTests(unittest.TestCase):
 
     def test_describe_shapes_cover_exactly_the_shared_table(self):
         for command, spec in self.describe_output().items():
-            self.assertEqual(set(spec["shapes"]), set(run_state.NESTED_FIELD_SHAPES.get(command, {})), command)
+            self.assertEqual(
+                set(spec["shapes"]),
+                set(run_state.NESTED_FIELD_SHAPES.get(command, {})),
+                command,
+            )
 
     def test_evidence_shapes_are_validated_for_takeover_and_recover(self):
         identity, state_root = self.identity_and_state_root()
@@ -3175,7 +4090,12 @@ class RunStateDescribeTests(unittest.TestCase):
         for command, fields in commands:
             for field, value in invalid.items():
                 with self.subTest(command=command, field=field):
-                    request = {"identity": identity, "expected_revision": 0, "evidence": {field: value}, **fields}
+                    request = {
+                        "identity": identity,
+                        "expected_revision": 0,
+                        "evidence": {field: value},
+                        **fields,
+                    }
                     code, payload = run_state.run(command, request, state_root)
                     self.assertEqual(code, 2, payload)
                     self.assertEqual(payload["error"]["code"], "usage")
@@ -3245,7 +4165,13 @@ class RunStateCliTests(unittest.TestCase):
 
     def run_cli(self, command, request):
         return subprocess.run(
-            [sys.executable, str(SCRIPT), "--state-root", str(self.state_root), command],
+            [
+                sys.executable,
+                str(SCRIPT),
+                "--state-root",
+                str(self.state_root),
+                command,
+            ],
             input=json.dumps(request),
             capture_output=True,
             text=True,
@@ -3271,9 +4197,11 @@ class RunStateCliTests(unittest.TestCase):
 
         output = tempfile.TemporaryFile(mode="w+", encoding="utf-8")
         self.addCleanup(output.close)
-        with patch.object(run_state.sys, "stdin", InteractiveInput()), patch.object(
-            run_state.sys, "stdout", output
-        ), patch.object(run_state.sys, "stderr", output):
+        with (
+            patch.object(run_state.sys, "stdin", InteractiveInput()),
+            patch.object(run_state.sys, "stdout", output),
+            patch.object(run_state.sys, "stderr", output),
+        ):
             result = run_state.main(["--state-root", str(self.state_root), "show"])
         self.assertEqual(result, 2)
         output.seek(0)
@@ -3302,11 +4230,18 @@ class RunStateCliTests(unittest.TestCase):
         self.assertEqual(init.returncode, 0)
 
         requests = [
-            self.identity_request(expected_revision=0, digest="d" * 64, result="clean") for _ in range(2)
+            self.identity_request(expected_revision=0, digest="d" * 64, result="clean")
+            for _ in range(2)
         ]
         processes = [
             subprocess.Popen(
-                [sys.executable, str(SCRIPT), "--state-root", str(self.state_root), "review"],
+                [
+                    sys.executable,
+                    str(SCRIPT),
+                    "--state-root",
+                    str(self.state_root),
+                    "review",
+                ],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -3314,16 +4249,19 @@ class RunStateCliTests(unittest.TestCase):
             )
             for _ in requests
         ]
-        results = [
-            process.communicate(json.dumps(request))
-            for process, request in zip(processes, requests)
-        ]
-        codes = []
-        for stdout, stderr in results:
-            payload = json.loads(stdout or stderr)
-            codes.append(payload)
-        exit_codes = [0 if "revision" in payload else 1 for payload in codes]
-        self.assertEqual(sorted(exit_codes), [0, 1])
+        for process, request in zip(processes, requests):
+            process.stdin.write(json.dumps(request))
+            process.stdin.close()
+        results = []
+        for process in processes:
+            with process:
+                stdout = process.stdout.read()
+                stderr = process.stderr.read()
+                process.wait(timeout=10)
+            results.append((stdout, stderr))
+        self.assertEqual(sorted(p.returncode for p in processes), [0, 1])
+        codes = [json.loads(stdout or stderr) for stdout, stderr in results]
+        self.assertEqual(sum("revision" in payload for payload in codes), 1)
         loser = next(payload for payload in codes if "error" in payload)
         self.assertEqual(loser["error"]["code"], "stale_state")
 
@@ -3350,14 +4288,19 @@ class RunStateCliTests(unittest.TestCase):
         prior_identity = {**current["identity"], "head": error["prior_head"]}
         prior = self.run_cli("show", {"identity": prior_identity})
         self.assertEqual(prior.returncode, 0, prior.stderr)
-        claimed = self.run_cli("claim", {
-            "identity": prior_identity,
-            "expected_revision": json.loads(prior.stdout)["revision"],
-        })
+        claimed = self.run_cli(
+            "claim",
+            {
+                "identity": prior_identity,
+                "expected_revision": json.loads(prior.stdout)["revision"],
+            },
+        )
         self.assertEqual(claimed.returncode, 0)
         request = {
-            **current, "expected_revision": json.loads(claimed.stdout)["revision"],
-            "prior_head": error["prior_head"], "owner": json.loads(claimed.stdout)["owner"],
+            **current,
+            "expected_revision": json.loads(claimed.stdout)["revision"],
+            "prior_head": error["prior_head"],
+            "owner": json.loads(claimed.stdout)["owner"],
         }
 
         reconciled = self.run_cli("reconcile-head", request)

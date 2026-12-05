@@ -1,11 +1,10 @@
 # Test quality
 
-<!-- flow:header -->
 Scope is the tests the change touches and the tests the change owes; a green run reported elsewhere does not replace a test that can fail.
 
 These rules and the review skill's Tests category do not apply to legacy code: a layer the project's test tooling does not reach — a legacy `lib/` layer, or a project carrying no test suite at all. A missing test in such a layer is a reported limitation, never a finding; a test the change does write or change there still answers to the sections below. Name the exemption in the review's limitations rather than dropping it silently.
 
-Each section's opening band line is its band, and a finding matching no clause of it is Minor. Shape and writing rules are [code style](../../../references/code-style.md)'s Tests section and stay 🔵 Style; a construct that breaches both is reported once, under the band here.
+Each section's opening band line is its band, and a finding matching no clause of it is Minor. Shape and writing rules are [code style](code-style.md)'s Tests section and stay 🔵 Style; a construct that breaches both is reported once, under the band here.
 
 ## Substance
 
@@ -17,6 +16,8 @@ Major when a test cannot fail on the behavior it names, asserts a value the test
 - Boundaries are cases, not commentary: empty and single-element input, the limit and the limit plus one, the smallest and largest accepted value, the exact error boundary
 - A double stands in for a collaborator the unit does not own; the unit's own logic is never doubled — a mock of the unit under test tests the mock
 - An assertion lives where the test runs it: an assertion inside a helper the test never calls pins nothing
+- A guard against concurrent callers has a case that runs the callers in parallel and asserts the final state, under the language's race detector where one exists (`go test -race`, ThreadSanitizer); a single-caller test cannot fail on a race
+- A conflict path — a stale version, a lock timeout, a deadlock or serialization retry, a full pool queue — has a case that forces the conflict and asserts its outcome: the conflict error, the bounded retry count, the rejection
 
 ## Bug fixes
 

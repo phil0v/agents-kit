@@ -1,5 +1,4 @@
 import json
-import importlib.util
 import io
 import os
 from pathlib import Path
@@ -7,7 +6,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from _support import load_script_module
 
 
 HOOK = Path(__file__).resolve().parents[1] / "scripts/edit-checks.py"
@@ -27,13 +30,6 @@ TOOLS = (
 )
 
 
-def load_hook(path, name="edit_checks"):
-    specification = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(specification)
-    specification.loader.exec_module(module)
-    return module
-
-
 class EditCheckTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -49,10 +45,11 @@ class EditCheckTests(unittest.TestCase):
             AGENTS_HOME=str(self.root / ".metrics-home"),
             AGENTS_METRICS_MODULE="",
         )
-        self.environment.pop("AGENTS_METRICS", None)
+        for key in ("AGENTS_METRICS", "AGENTS_RUN_ID", "LOCAL_GUARDS_HOOK_FORMAT"):
+            self.environment.pop(key, None)
 
     def load_hook(self):
-        return load_hook(HOOK)
+        return load_script_module(HOOK, "edit_checks")
 
     def hook(self, patch_text, event="PreToolUse"):
         return subprocess.run(
@@ -185,10 +182,10 @@ class EditCheckTests(unittest.TestCase):
         result = self.hook(
             '*** Begin Patch\n*** Update File: config.toml\n@@\n-key = "one"\n+description = "two"\n*** End Patch'
         )
-        self.assertEqual(
-            json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"],
-            "deny",
-        )
+        decision = json.loads(result.stdout)["hookSpecificOutput"]
+        self.assertEqual(decision["permissionDecision"], "deny")
+        self.assertIn("Edit checks:", decision["permissionDecisionReason"])
+        self.assertIn("Cannot overwrite", decision["permissionDecisionReason"])
 
     def test_end_of_file_context_matches_tail(self):
         (self.root / "config.toml").write_text(
@@ -197,19 +194,19 @@ class EditCheckTests(unittest.TestCase):
         result = self.hook(
             '*** Begin Patch\n*** Update File: config.toml\n@@\n-key = "one"\n+description = "two"\n*** End of File\n*** End Patch'
         )
-        self.assertEqual(
-            json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"],
-            "deny",
-        )
+        decision = json.loads(result.stdout)["hookSpecificOutput"]
+        self.assertEqual(decision["permissionDecision"], "deny")
+        self.assertIn("Edit checks:", decision["permissionDecisionReason"])
+        self.assertIn("Cannot overwrite", decision["permissionDecisionReason"])
 
     def test_missing_file_is_explicitly_denied(self):
         result = self.hook(
             '*** Begin Patch\n*** Update File: config.toml\n@@\n-missing = 1\n+missing = 2\n*** End Patch'
         )
-        self.assertEqual(
-            json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"],
-            "deny",
-        )
+        decision = json.loads(result.stdout)["hookSpecificOutput"]
+        self.assertEqual(decision["permissionDecision"], "deny")
+        self.assertIn("Edit checks:", decision["permissionDecisionReason"])
+        self.assertIn("config.toml", decision["permissionDecisionReason"])
 
     def test_nonstandard_json_constant_is_denied(self):
         result = self.hook(
@@ -320,21 +317,30 @@ class EditCheckTests(unittest.TestCase):
             }
         )
         errors = io.StringIO()
+        proc = Mock(pid=12345, returncode=-9)
+        proc.communicate.side_effect = [
+            subprocess.TimeoutExpired("shellcheck", 30),
+            ("", ""),
+        ]
         with (
             patch.dict(os.environ, self.environment, clear=True),
             patch.object(sys, "stdin", io.StringIO(payload)),
             patch.object(sys, "stderr", errors),
-            patch.object(
-                module.subprocess,
-                "run",
-                side_effect=subprocess.TimeoutExpired("shellcheck", 30),
-            ) as run,
+            patch.object(module.subprocess, "Popen", return_value=proc) as popen,
+            patch.object(module.os, "killpg", create=True) as kill_group,
         ):
             with self.assertRaises(SystemExit) as stopped:
                 module.main()
         self.assertEqual(stopped.exception.code, 2)
         self.assertIn("timed out", errors.getvalue())
-        self.assertLessEqual(run.call_args.kwargs["timeout"], 30)
+        self.assertEqual(
+            popen.call_args.kwargs["start_new_session"], os.name == "posix"
+        )
+        self.assertLessEqual(proc.communicate.call_args_list[0].kwargs["timeout"], 30)
+        if os.name == "posix":
+            kill_group.assert_called_with(12345, module.signal.SIGKILL)
+        else:
+            proc.kill.assert_called_once_with()
 
     def test_go_formatter_and_js_tools_receive_file_paths(self):
         (self.root / ".git").mkdir()
@@ -439,19 +445,21 @@ class EditCheckTests(unittest.TestCase):
             }
         )
         errors = io.StringIO()
-        success = subprocess.CompletedProcess([], 0, "", "")
+        proc = Mock(pid=12345, returncode=0)
+        proc.communicate.return_value = ("", "")
         with (
             patch.dict(os.environ, self.environment, clear=True),
             patch.object(sys, "stdin", io.StringIO(payload)),
             patch.object(sys, "stderr", errors),
             patch.object(module.time, "monotonic", side_effect=[0, 0, 91]),
-            patch.object(module.subprocess, "run", return_value=success) as run,
+            patch.object(module.subprocess, "Popen", return_value=proc) as popen,
+            patch.object(module.os, "killpg", create=True),
         ):
             with self.assertRaises(SystemExit) as stopped:
                 module.main()
         self.assertEqual(stopped.exception.code, 2)
         self.assertIn("exceeded 90 seconds", errors.getvalue())
-        self.assertEqual(run.call_count, 1)
+        self.assertEqual(popen.call_count, 1)
 
     def test_claude_edit_denied_when_result_is_invalid_json(self):
         path = self.root / "settings.json"
@@ -785,6 +793,295 @@ class EditCheckTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("settings.json", result.stderr)
 
+    def test_non_utf8_binary_non_config_files_are_allowed(self):
+        binary = self.root / "fixture.bin"
+        binary.write_bytes(b"\xff\xfe\x00\x01binary")
+        patch_result = self.hook(
+            "*** Begin Patch\n*** Update File: fixture.bin\n@@\n-a\n+b\n*** End Patch"
+        )
+        self.assertEqual(
+            (patch_result.returncode, patch_result.stdout, patch_result.stderr),
+            (0, "", ""),
+        )
+        claude_result = self.claude_hook(
+            {"file_path": str(binary), "old_string": "a", "new_string": "b"}
+        )
+        self.assertEqual(
+            (claude_result.returncode, claude_result.stdout, claude_result.stderr),
+            (0, "", ""),
+        )
+        ag_pre = self.antigravity_hook(
+            "edit_file", {"Path": str(binary), "Target": "a", "Replacement": "b"}
+        )
+        self.assertEqual((ag_pre.returncode, ag_pre.stderr), (0, ""))
+        self.assertEqual(json.loads(ag_pre.stdout), {"decision": "allow"})
+        ag_post = self.antigravity_hook(
+            "edit_file",
+            {"Path": str(binary), "Target": "a", "Replacement": "b"},
+            "PostToolUse",
+        )
+        self.assertEqual((ag_post.returncode, ag_post.stderr), (0, ""))
+        self.assertEqual(json.loads(ag_post.stdout), {})
+
+    def test_relative_and_parent_paths_resolve_for_claude_and_antigravity(self):
+        (self.root / ".git").mkdir()
+        (self.root / "agents").mkdir()
+        (self.root / "nested").mkdir()
+        self.stub("ruff")
+        worker = self.root / "agents" / "worker.toml"
+        worker.write_text('name = "worker"\n')
+        claude_pre = subprocess.run(
+            [sys.executable, str(HOOK)],
+            input=json.dumps(
+                {
+                    "cwd": str(self.root / "nested"),
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "Edit",
+                    "tool_input": {
+                        "file_path": "../agents/worker.toml",
+                        "old_string": 'name = "worker"',
+                        "new_string": 'name = [',
+                    },
+                }
+            ),
+            env=self.environment,
+            text=True,
+            capture_output=True,
+            timeout=10,
+        )
+        decision = json.loads(claude_pre.stdout)["hookSpecificOutput"]
+        self.assertEqual(decision["permissionDecision"], "deny")
+        self.assertIn("Edit checks:", decision["permissionDecisionReason"])
+
+        script = self.root / "nested" / "mod.py"
+        script.write_text("x = 1\n")
+        claude_post = subprocess.run(
+            [sys.executable, str(HOOK)],
+            input=json.dumps(
+                {
+                    "cwd": str(self.root),
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "Edit",
+                    "tool_input": {
+                        "file_path": "nested/../nested/mod.py",
+                        "old_string": "x=1",
+                        "new_string": "x = 1",
+                    },
+                }
+            ),
+            env=self.environment,
+            text=True,
+            capture_output=True,
+            timeout=10,
+        )
+        self.assertEqual(claude_post.returncode, 0)
+        self.assertEqual(
+            self.calls(),
+            [
+                [
+                    str(self.bin / "ruff"),
+                    "check",
+                    "--output-format",
+                    "concise",
+                    str(script),
+                ]
+            ],
+        )
+
+        ag_pre = subprocess.run(
+            [sys.executable, str(HOOK), "--antigravity"],
+            input=json.dumps(
+                {
+                    "cwd": str(self.root / "nested"),
+                    "hookEventName": "PreToolUse",
+                    "toolCall": {
+                        "id": "toolu_01",
+                        "name": "write_file",
+                        "args": {
+                            "Path": "../agents/worker.toml",
+                            "Content": "name = [\n",
+                        },
+                    },
+                }
+            ),
+            env=self.environment,
+            text=True,
+            capture_output=True,
+            timeout=10,
+        )
+        self.assertEqual(ag_pre.returncode, 0)
+        self.assertEqual(json.loads(ag_pre.stdout)["decision"], "deny")
+
+    def test_null_tool_input_is_denied_without_traceback(self):
+        pre = self.claude_hook(None)
+        self.assertEqual((pre.returncode, pre.stderr), (0, ""))
+        decision = json.loads(pre.stdout)["hookSpecificOutput"]
+        self.assertEqual(decision["permissionDecision"], "deny")
+        self.assertIn(
+            "tool_input must be an object", decision["permissionDecisionReason"]
+        )
+
+        post = self.claude_hook(None, "PostToolUse")
+        self.assertEqual(post.returncode, 2)
+        self.assertIn("Edit checks: tool_input must be an object", post.stderr)
+
+    def test_local_guards_hook_format_env_selects_antigravity_output(self):
+        result = subprocess.run(
+            [sys.executable, str(HOOK)],
+            input=json.dumps(
+                {
+                    "cwd": str(self.root),
+                    "hookEventName": "PreToolUse",
+                    "toolCall": {
+                        "id": "toolu_01",
+                        "name": "write_file",
+                        "args": {"Path": "hooks.json", "Content": "{bad"},
+                    },
+                }
+            ),
+            env=dict(self.environment, LOCAL_GUARDS_HOOK_FORMAT="antigravity"),
+            text=True,
+            capture_output=True,
+            timeout=10,
+        )
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(json.loads(result.stdout)["decision"], "deny")
+
+        forced_on_claude_shape = subprocess.run(
+            [sys.executable, str(HOOK)],
+            input=json.dumps(
+                {
+                    "cwd": str(self.root),
+                    "hook_event_name": "PreToolUse",
+                    "tool_input": {"command": "*** Begin Patch\n*** End Patch"},
+                }
+            ),
+            env=dict(self.environment, LOCAL_GUARDS_HOOK_FORMAT="antigravity"),
+            text=True,
+            capture_output=True,
+            timeout=10,
+        )
+        self.assertEqual(
+            (forced_on_claude_shape.returncode, forced_on_claude_shape.stderr), (0, "")
+        )
+        self.assertEqual(json.loads(forced_on_claude_shape.stdout)["decision"], "deny")
+
+    def test_agents_toml_config_is_validated_and_claude_edit_supports_replace_all(self):
+        agents = self.root / "agents"
+        agents.mkdir()
+        role = agents / "worker.toml"
+        role.write_text('name = "worker"\n')
+        invalid_role = self.claude_hook(
+            {
+                "file_path": str(role),
+                "old_string": 'name = "worker"',
+                "new_string": "name = [",
+            }
+        )
+        self.assertEqual(
+            json.loads(invalid_role.stdout)["hookSpecificOutput"]["permissionDecision"],
+            "deny",
+        )
+        valid_role = self.claude_hook(
+            {
+                "file_path": str(role),
+                "old_string": 'name = "worker"',
+                "new_string": 'name = "worker-2"',
+            }
+        )
+        self.assertEqual(
+            (valid_role.returncode, valid_role.stdout, valid_role.stderr), (0, "", "")
+        )
+
+        settings = self.root / "settings.json"
+        settings.write_text('{"a": "token", "b": "token"}\n')
+        single = self.claude_hook(
+            {
+                "file_path": str(settings),
+                "old_string": '"token"',
+                "new_string": '"ok"',
+                "replace_all": False,
+            }
+        )
+        self.assertEqual((single.returncode, single.stdout, single.stderr), (0, "", ""))
+        single_bad = self.claude_hook(
+            {
+                "file_path": str(settings),
+                "old_string": '"token"',
+                "new_string": '[',
+                "replace_all": False,
+            }
+        )
+        self.assertEqual(
+            json.loads(single_bad.stdout)["hookSpecificOutput"]["permissionDecision"],
+            "deny",
+        )
+        settings.write_text('{"a": "x", "b": "x"}\n')
+        all_bad = self.claude_hook(
+            {
+                "file_path": str(settings),
+                "old_string": '"b": "x"',
+                "new_string": '"b": [',
+                "replace_all": True,
+            }
+        )
+        self.assertEqual(
+            json.loads(all_bad.stdout)["hookSpecificOutput"]["permissionDecision"],
+            "deny",
+        )
+        settings.write_text('{"a": 1, "b": 1}\n')
+        replace_all_bad = self.claude_hook(
+            {
+                "file_path": str(settings),
+                "old_string": ": 1",
+                "new_string": ": [",
+                "replace_all": True,
+            }
+        )
+        self.assertEqual(
+            json.loads(replace_all_bad.stdout)["hookSpecificOutput"][
+                "permissionDecision"
+            ],
+            "deny",
+        )
+
+    def test_post_tool_use_discovers_node_modules_and_vendor_bin_executables(self):
+        (self.root / ".git").mkdir()
+        node_bin = self.root / "node_modules" / ".bin"
+        vendor_bin = self.root / "vendor" / "bin"
+        node_bin.mkdir(parents=True)
+        vendor_bin.mkdir(parents=True)
+        eslint = node_bin / "eslint"
+        eslint.write_text(
+            f"#!{sys.executable}\nimport json, os, sys\n"
+            "with open(os.environ['CHECK_LOG'], 'a') as log:\n"
+            "    log.write(json.dumps(sys.argv) + '\\n')\n"
+        )
+        eslint.chmod(0o755)
+        fixer = vendor_bin / "php-cs-fixer"
+        fixer.write_text(eslint.read_text())
+        fixer.chmod(0o755)
+        non_exec = node_bin / "prettier"
+        non_exec.write_text("#!/bin/sh\nexit 0\n")
+        non_exec.chmod(0o644)
+
+        ts_file = self.root / "app.ts"
+        php_file = self.root / "app.php"
+        ts_file.write_text("export {};\n")
+        php_file.write_text("<?php\n")
+        result = self.hook(
+            "*** Begin Patch\n*** Add File: app.ts\n+export {};\n*** Add File: app.php\n+<?php\n*** End Patch",
+            "PostToolUse",
+        )
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(
+            self.calls(),
+            [
+                [str(eslint), str(ts_file)],
+                [str(fixer), "fix", "--quiet", str(php_file)],
+            ],
+        )
+
 
 class SharedTableTests(unittest.TestCase):
     def setUp(self):
@@ -813,10 +1110,10 @@ class SharedTableTests(unittest.TestCase):
         layout.mkdir(parents=True)
         copy = layout / "edit-checks.py"
         copy.write_text(HOOK.read_text())
-        return load_hook(copy, "edit_checks_standalone")
+        return load_script_module(copy, "edit_checks_standalone")
 
     def test_shared_table_is_used_when_the_sibling_gate_is_resolvable(self):
-        module = load_hook(HOOK)
+        module = load_script_module(HOOK, "edit_checks")
         self.assertIsNot(module.commands, module._embedded_commands)
         self.assertEqual(module.commands.__module__, "code_flow_style_gate")
 
@@ -830,14 +1127,14 @@ class SharedTableTests(unittest.TestCase):
         (layout / "style-gate.py").write_text("TABLE = {}\n")
         hook = layout / "edit-checks.py"
         hook.write_text(HOOK.read_text())
-        module = load_hook(hook, "edit_checks_skewed")
+        module = load_script_module(hook, "edit_checks_skewed")
         self.assertIs(module.commands, module._embedded_commands)
 
     def test_shared_and_fallback_resolve_identical_commands(self):
         (self.root / ".editorconfig").write_text("[*]\nindent_style = space\n")
         (self.root / ".golangci.yml").write_text("version: 2\n")
         (self.root / "pyproject.toml").write_text("[tool.ruff]\n")
-        shared = load_hook(HOOK)
+        shared = load_script_module(HOOK, "edit_checks")
         fallback = self.isolated_hook()
         expected = self.resolve(shared.commands)
         self.assertEqual(expected, self.resolve(fallback.commands))
@@ -846,7 +1143,7 @@ class SharedTableTests(unittest.TestCase):
     def test_repo_conditional_branches_resolve_identically(self):
         (self.bin / "goimports").unlink()
         (self.root / "pyproject.toml").write_text("[tool.black]\n")
-        shared = load_hook(HOOK)
+        shared = load_script_module(HOOK, "edit_checks")
         fallback = self.isolated_hook()
         expected = self.resolve(shared.commands)
         self.assertEqual(expected, self.resolve(fallback.commands))
@@ -856,8 +1153,8 @@ class SharedTableTests(unittest.TestCase):
         self.assertEqual(expected[".go"][0][0], str(self.bin / "gofmt"))
 
     def test_shared_commands_match_the_gate_directly(self):
-        gate = load_hook(GATE, "code_flow_style_gate_direct")
-        shared = load_hook(HOOK)
+        gate = load_script_module(GATE, "code_flow_style_gate_direct")
+        shared = load_script_module(HOOK, "edit_checks")
         with patch.dict(os.environ, {"PATH": str(self.bin)}):
             for extension in EXTENSIONS:
                 path = self.root / f"file{extension}"

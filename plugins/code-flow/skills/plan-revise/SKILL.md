@@ -1,6 +1,6 @@
 ---
 name: plan-revise
-description: Amend remaining work in an accepted plan while preserving completed history and accepted criteria. Use for explicit amendments or plan-do's proven internal evidence-only anchor handoff; a standalone revision does not implement the plan.
+description: Amend remaining work in an accepted plan while preserving completed history and accepted criteria. Use for explicit amendments and worker blockers; a standalone revision does not implement the plan.
 argument-hint: "[<plan-path>] [<feedback-or-blocker>]"
 ---
 
@@ -8,66 +8,58 @@ argument-hint: "[<plan-path>] [<feedback-or-blocker>]"
 
 ## Package resources
 
-Resolve the package root from the absolute filesystem path used to load this `SKILL.md`: the file is under `skills/<skill>/SKILL.md`, so the package root is two directories above its containing skill directory. Resolve symlinks first. Read `<package>/references/dispatch.md` at that root and apply its `## Package resources` section for resource locations, resolving active-harness effective roles with `<package>/scripts/role-profile.py`.
+Resolve this package root from the absolute filesystem path used to load this `SKILL.md`: the file is under `skills/<skill>/SKILL.md`, so the package root is two directories above its containing skill directory. Resolve symlinks first. Keep that root separate from the target repository and its working directory. If the loader provides only a resource URI, use its package-location metadata. If that location is unavailable, block before you use this skill or its references. Read `<package>/references/dispatch.md` at that root and apply its `## Package resources` section for resource locations, resolving active-harness effective roles with `<package>/scripts/role-profile.py`.
 
-Read `<package>/skills/plan-new/references/plan-format.md` for plan syntax and digest semantics. Use `<package>/skills/plan-new/scripts/plan.py` for parsing, validation, selection, digest, and anchor checks. Use `<package>/skills/plan-new/scripts/run_state.py` to record amendments, acceptance baseline decisions, and review invalidation.
+Read `<package>/skills/plan-new/references/plan-format.md` for plan syntax and digest semantics. Use `<package>/skills/plan-new/scripts/plan.py` for parsing, validation, selection, digest, and anchor checks. Use `<package>/skills/plan-new/scripts/run_state.py` to manage durable state, ownership, review receipts, and accepted-baseline amendments. On `design_drift`, read `<package>/skills/design-new/references/design-format.md` and validate the design with `<package>/skills/design-new/scripts/design.py`.
 
-From [run-state](../plan-new/references/run-state.md#state), load only: `State`, `Identity`, `Revision and locking`, `Ownership`, `Step lifecycle`, `Checkpoints and drift`, `Amendments`, `CLI protocol`, `Initialization and review operations`, `Execution and ownership operations`, `Amendment operation`. Consult `Schema` or `Errors` when needed.
+From `<package>/skills/plan-new/references/run-state.md`, load only: `State`, `Identity`, `Revision and locking`, `Ownership`, `Step lifecycle`, `Checkpoints and drift`, `Amendments`, `CLI protocol`, `Initialization and review operations`, `Execution and ownership operations`, `Amendment operation`. Consult `Schema` or `Errors` when needed.
 
-Scripts refuse OpenSpec projects with the `openspec_project` diagnostic; use the native OpenSpec workflow or `<package>/skills/spec-flow/SKILL.md` there.
+Stop on the `openspec_project` diagnostic; see `<package>/references/dispatch.md` (`OpenSpec boundary`).
 
 ## Trigger and boundary
 
-Use for explicit revisions, worker blockers and plan-do's proven evidence-only anchor handoff. Do not create new plans, execute implementation, commit or write OpenSpec artifacts. `plan-new` owns planning; `plan-do` owns execution/resumption.
+Use for explicit revisions and worker blockers. Do not create new plans, execute implementation, commit, or write OpenSpec artifacts. `plan-new` owns initial planning; `plan-do` owns execution and resumption. A revision ends with a validated, reviewed plan and released ownership; implementation stays with `plan-do`.
 
-Without an accepted baseline, amend the draft with `prior_digest` null and acceptance criteria as `new_criteria`: proposing the first baseline uses the same user-authorization gate as changing one. Standalone revision ends with a validated, reviewable plan. A nested authorized plan-do run resumes only after acceptance and re-review.
+## Workflow
 
-## Nested anchor-amendment handoff
+Execute these five stages in order:
 
-Only for plan-do's [automatic route](../plan-do/SKILL.md#automatic-anchor-amendments),
-load and follow the complete [anchor-amendment contract](../plan-new/references/anchor-amendment.md)
-at `<package>/skills/plan-new/references/anchor-amendment.md`. It owns proof rechecking,
-rewrite limits, preservation, authorization, revision and independent-review gates,
-and the return evidence required before plan-do alone resumes implementation.
+### 1. State initialization, HEAD reconciliation, and ownership
 
-## Read before rewriting
+1. Accept the plan path and feedback or blocker verbatim. Resolve the canonical worktree root, absolute Git directory, branch or detached marker, HEAD, and plan realpath. Record staged, unstaged, and untracked work with `git status --porcelain`; preserve unrelated edits.
+2. Run `<package>/skills/plan-new/scripts/run_state.py --state-root <state-root> show`.
+3. If `show` reports `state_missing`: if any step is checked `[x]`, stop until the original durable state is restored (`Initialization and review operations` in `<package>/skills/plan-new/references/run-state.md`); otherwise initialize state with `run_state.py init`, supplying all `step_ids` and `step_dependencies` from `plan.py inspect`.
+4. On `head_changed`, load and follow `HEAD reconciliation` in `<package>/skills/plan-new/references/run-state.md` before further state mutations. Retain every `pending_revalidation` obligation; implementation verification stays with `plan-do`.
+5. Acquire ownership under `Ownership` in `<package>/skills/plan-new/references/run-state.md`: `claim` released ownership, or use `takeover` only with ended-run evidence (asking the recovery question and stopping otherwise).
 
-Accept the plan path and feedback or blocker verbatim. Read affected current code and the plan. Preserve existing IDs and consecutive numbering; completed contracts/evidence are immutable history. Amend unfinished steps in place; append IDs to undo or extend completed behavior.
+### 2. Amendment dispatch (`worker` rewrite)
 
-Resolve canonical worktree root, absolute Git directory, branch/detached marker, HEAD and plan realpath. Record staged, unstaged and untracked work with `git status --porcelain`; preserve unrelated edits. Reuse state and follow HEAD changes below before amendments.
+Read affected current code and the plan. Preserve existing step IDs, consecutive numbering, heading checkboxes (`[ ]` and `[x]`), and completed step contracts and evidence as immutable history. Amend unfinished steps in place, keep `## Summary` consistent, and append new step IDs to undo or extend completed behavior. Convert unneeded implementation into explicit verification under the same step ID and unchanged acceptance baseline.
 
-Rewrite affected remaining steps/dependencies together and keep the summary consistent. Unneeded implementation becomes explicit verification under the same ID and unchanged acceptance baseline.
+On `design_drift`, first validate the design with `<package>/skills/design-new/scripts/design.py validate <design>` and require no diagnostics. If `design.py validate` exits non-zero or reports diagnostics, stop before editing the plan, route standalone runs to stage 5 to release ownership, and report the design diagnostics. Read the design change against the plan. Verify or amend steps, `## Acceptance` criteria, `S<k>` references, and seams so every step and criterion still delivers the design. Update the recorded `<sha256>` in `## Context` only after that delivery check passes, keeping completed step history immutable and routing changed criteria through stage 4.
 
-## HEAD changes
+Delegate the scoped plan rewrite to `<package>/harnesses/codex/worker.toml` (`Role resources` in `<package>/references/dispatch.md`) with `<package>/skills/plan-new/references/plan-format.md`, the verbatim feedback or blocker, affected step IDs, any referenced design path (and `<package>/skills/design-new/references/design-format.md` on `design_drift`), and assigned plan path. Add no role; edit only the plan in place.
 
-Before amendment mutations, load and follow the shared [HEAD reconciliation procedure](../plan-new/references/run-state.md#head-reconciliation) on `head_changed`. Retain every `pending_revalidation` obligation for the amendment and handoff to plan-do; standalone revision leaves implementation verification to plan-do.
+### 3. Validation, independent review, and review receipt
 
-## Acceptance baseline
+Confirm the rewritten plan is visible in the repository of record, then run `<package>/skills/plan-new/scripts/plan.py preflight <plan> [--steps <IDs>]` over Context and changed or remaining steps. Resolve all diagnostics before review.
 
-Preserve accepted requirements. For changed behavior present exact before/after text for user authorization; block execution pending a decision and retain the former accepted revision. A blocker never authorizes weaker tests or removed requirements.
+Dispatch `<package>/harnesses/codex/plan-reviewer.toml` only after reconciliation and a clean `preflight` pass; if an isolated reviewer reports a digest mismatch against the current plan, abort that call without recording a verdict and re-dispatch after reconciliation. Send the plan path and `owed: <step numbers>` covering changed, added, or newly inconsistent unfinished steps plus whole-plan Coverage and Design. Durable step statuses and `owed:` are authoritative over `[x]` ticks, so the reviewer inspects every step in `owed:` regardless of progress checkboxes.
 
-Take ownership under run-state Ownership before `amend`: `claim` released ownership; takeover requires ended-run evidence or the recovery question. Without the active token amendments return `owner_mismatch`.
+Follow `<package>/references/dispatch.md` (`Correction rounds`: at most two correction rounds, re-running `preflight` after each plan edit) and `Review` / `Review receipt` in `<package>/skills/plan-new/SKILL.md`. Record `"result": "clean"` via `run_state.py review` only for the stabilized post-review digest when the complete review ends with `verdict: clean`. Unresolved findings leave an explicitly unready draft with no clean receipt; still proceed to stage 5 to release ownership.
 
-Pass acceptance identifiers and exact text from `## Acceptance` to `amend`. Follow loaded Amendments: unchanged criteria apply immediately; changed criteria/text block execution until decision. Approval replaces the baseline and invalidates requested results; rejection preserves baseline/history/execution authorization.
+### 4. Acceptance baseline and `amend`
 
-Preserve `pending_revalidation`, including reset steps and legacy flagged evidence, plus historical flags/checkpoints. Hand unresolved verification to `plan-do`; standalone revision performs no implementation and fabricates no recovery evidence. Pending steps need their reviewed start/record path; readiness requires current verification of every obligation.
+1. If `accepted_digest` is `null` (an unaccepted draft), do not run `amend`: the clean `review` receipt recorded in stage 3 on the stabilized digest is sufficient, and `<package>/skills/plan-do/SKILL.md` establishes the accepted baseline via `accept` when execution is requested.
+2. If `accepted_digest` is non-null and stage 3 produced a stabilized post-review plan, run `run_state.py amend` against that stabilized digest using the active `owner`, `prior_digest` set to `accepted_digest`, `step_ids`, `step_dependencies`, `affected_steps`, `invalidated`, `new_criteria`, and exact `criterion_text` from `## Acceptance` (`Amendments` in `<package>/skills/plan-new/references/run-state.md`).
+3. Preserve accepted requirements; a blocker never authorizes weaker tests or removed requirements. Unchanged criteria and criterion text apply immediately, updating `accepted_digest` while preserving `pending_revalidation`, reset-step obligations, historical flags, and checkpoints. Changed criteria or criterion text park a `pending_proposal` (`authorization_pending`) and retain the former accepted baseline: present exact before/after criterion text for user decision, and record `"approve"` or `"reject"` through `amend` (`authorization`) when decided. Standalone revision performs no implementation and fabricates no recovery evidence.
 
-## Validation and review
+### 5. Release ownership and finish
 
-Run `<package>/skills/plan-new/scripts/plan.py preflight <plan> [--steps <IDs>]` for changed and remaining steps. Resolve all diagnostics before review.
-
-Dispatch the plan-reviewer only after the rewritten plan is reconciled into the repository of record and `preflight` passes over it: an isolated reviewer reads a spawn-time snapshot of the coordinator's worktree, so a dispatch that precedes reconciliation reviews a stale revision. A reviewer that reports a digest mismatch against the current plan is aborted without a verdict and re-dispatched after reconciliation; its result is never recorded.
-
-A changed revision invalidates the former receipt. Send the plan path and owed IDs (changed or newly inconsistent remaining steps) to `<package>/roles/plan-reviewer.toml`, covering changed/added steps, dependency effects and whole-plan Coverage/Design. Follow plan-new's [bounded independent review](../plan-new/SKILL.md#review).
-
-For the final digest use its [Review receipt procedure](../plan-new/SKILL.md#review-receipt). Unresolved findings leave an explicitly unready draft with actionable blockers.
-
-## Amendment dispatch
-
-Delegate the scoped rewrite to `<package>/roles/worker.toml` with the plan-format reference, verbatim feedback/blocker (or nested handoff), affected IDs and assigned plan paths. Add no role; edit only the plan in place. Plan-do owns resumed implementation after amendment/review gates pass.
+Run `run_state.py release` with the active `owner` and latest `expected_revision` before returning — including when stopping on unresolved review findings or awaiting user authorization on `pending_proposal` — so a subsequent `plan-do` run never encounters `owner_active`.
 
 ## Constraints
 
-Stay on the current branch; create no worktree, merge, rebase or commit. Leave checkboxes unchanged: they do not affect the digest and completion evidence belongs to `plan-do`.
+Stay on the current branch; create no worktree, merge, rebase, or commit. Leave checkboxes unchanged: they do not affect the digest and completion evidence belongs to `plan-do`.
 
-Keep the plan in place. End with its repository-relative link, summary, decisions awaiting authorization and blockers.
+Keep the plan in place. End with its repository-relative link, summary, decisions awaiting authorization, and blockers.

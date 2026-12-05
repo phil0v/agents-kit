@@ -678,8 +678,18 @@ def _check_index(
     return [f"line {number}: {finding}" for number, finding in findings]
 
 
+def _make_fences():
+    if hasattr(_fences, "_Fences"):
+        return _fences._Fences()
+    shared = Path(__file__).resolve().parents[3] / "scripts" / "markdown_fences.py"
+    spec = importlib.util.spec_from_file_location("_code_flow_fences", shared)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module._Fences()
+
+
 def _checks_commands(lines: list[str]) -> Iterator[tuple[int, str]]:
-    fences = _fences._Fences()
+    fences = _make_fences()
     in_checks = False
     first = 0
     pending = ""
@@ -887,6 +897,26 @@ def _inspect_style_gate(path: Path) -> tuple[str, list[str]]:
         if not isinstance(settings, dict):
             findings.append(f"{STYLE_GATE}: tools.{name} must be an object")
             continue
+        if "mode" in settings and settings["mode"] not in ("format", "lint"):
+            findings.append(
+                f'{STYLE_GATE}: tools.{name}.mode must be "format" or "lint"'
+            )
+        if "extensions" in settings:
+            extensions = settings["extensions"]
+            if (
+                not isinstance(extensions, list)
+                or not extensions
+                or any(not isinstance(item, str) or not item for item in extensions)
+            ):
+                findings.append(
+                    f"{STYLE_GATE}: tools.{name}.extensions must be a nonempty list of nonempty strings"
+                )
+        if "strip_prefix" in settings:
+            strip_prefix = settings["strip_prefix"]
+            if strip_prefix is not None and not isinstance(strip_prefix, str):
+                findings.append(
+                    f"{STYLE_GATE}: tools.{name}.strip_prefix must be a string or null"
+                )
         for key in ("write", "check"):
             template = settings.get(key)
             if template is None:
@@ -896,6 +926,11 @@ def _inspect_style_gate(path: Path) -> tuple[str, list[str]]:
             ):
                 findings.append(
                     f"{STYLE_GATE}: tools.{name}.{key} must be a list of strings"
+                )
+                continue
+            if not template or not template[0].strip():
+                findings.append(
+                    f"{STYLE_GATE}: tools.{name}.{key} must be a nonempty list with a nonempty executable"
                 )
                 continue
             if any(_HOST_USER_PATH.search(item) for item in template):

@@ -8,13 +8,13 @@ argument-hint: "[<change-request>]"
 
 ## Package resources
 
-Resolve the package root from the absolute filesystem path used to load this `SKILL.md`: the file is under `skills/<skill>/SKILL.md`, so the package root is two directories above its containing skill directory. Resolve symlinks first. Read `<package>/references/dispatch.md` at that root and apply its `## Package resources` section for resource locations, resolving active-harness effective roles with `<package>/scripts/role-profile.py`.
+Resolve this package root from the absolute filesystem path used to load this `SKILL.md`: the file is under `skills/<skill>/SKILL.md`, so the package root is two directories above its containing skill directory. Resolve symlinks first. Keep that root separate from the target repository and its working directory. If the loader provides only a resource URI, use its package-location metadata. If that location is unavailable, block before you use this skill or its references. Read `<package>/references/dispatch.md` at that root and apply its `## Package resources` section for resource locations, resolving active-harness effective roles with `<package>/scripts/role-profile.py`.
 
-Read `<package>/skills/plan-new/references/plan-format.md` for the shared plan contract. Use `<package>/skills/plan-new/scripts/plan.py` for parsing, validation, selection, digest, and anchor checks. Use `<package>/skills/plan-new/scripts/run_state.py` to record review receipts.
+Read `<package>/skills/plan-new/references/plan-format.md` for the shared plan contract. Use `<package>/skills/plan-new/scripts/plan.py` for parsing, validation, selection, digest, and anchor checks. Use `<package>/skills/plan-new/scripts/run_state.py` to record review receipts. If the request names a design, read `<package>/skills/design-new/references/design-format.md` and use `<package>/skills/design-new/scripts/design.py` to validate it and read its pointer.
 
-From [run-state](../plan-new/references/run-state.md#state), load only: `State`, `Identity`, `Revision and locking`, `CLI protocol`, `Initialization and review operations`. Consult `Schema` or `Errors` when needed.
+From [run-state.md](references/run-state.md#state), load only: `State`, `Identity`, `Revision and locking`, `CLI protocol`, `Initialization and review operations`. Consult `Schema` or `Errors` when needed.
 
-Scripts refuse OpenSpec projects with the `openspec_project` diagnostic; use the native OpenSpec workflow or `<package>/skills/spec-flow/SKILL.md` there.
+Stop on the `openspec_project` diagnostic; see `<package>/references/dispatch.md` (`OpenSpec boundary`).
 
 ## Trigger and boundary
 
@@ -22,7 +22,15 @@ This skill fires on explicit requests to plan a change, write an implementation 
 
 ## Investigation
 
-Before drafting, read the target repository's instructions, the relevant existing code, tests, callers, and at least one nearby established skill pattern. Gather repository facts with tool calls; batch genuine decisions and ask the user when choices affect scope or behavior. Prefer complete vertical slices, using additive expand/migrate/contract steps for broad migrations. For any step that makes two consumers share one source, such as a validator and the docs that describe it, or a config and the forms generated from it, state each consumer's current behavior and mark it preserved or changed, so behavior preservation is a stated decision rather than a review-round discovery. Before drafting a live-probe step, verify live-probe isolation, auth feasibility and behavior, and exact hook trigger inputs.
+Before drafting, read the target repository's instructions, the relevant existing code, tests, callers, and at least one nearby established skill pattern. Gather repository facts with tool calls; ask only for decisions. Batch genuine decisions if choices affect scope or behavior, and word each question so that `yes` accepts the recommended answer. If every decision with settled prerequisites is answered, stop interviewing.
+
+Size each step to one fresh context window. Prefer complete vertical slices, using additive expand/migrate/contract steps for broad migrations. For any step that makes two consumers share one source, such as a validator and the docs that describe it, or a config and the forms generated from it, state each consumer's current behavior and mark it preserved or changed, so behavior preservation is a stated decision rather than a review-round discovery. Before drafting a live-probe step, verify live-probe isolation, auth feasibility and behavior, and exact hook trigger inputs.
+
+## Design input
+
+If the request names a design, run `<package>/skills/design-new/scripts/design.py validate <design>` non-interactively with stdin from `/dev/null` and require exit `0` with empty `diagnostics`. Stop on `openspec_project` or design diagnostics.
+
+Copy the `design: <path> <sha256>` pointer from `design.py validate` or `design.py digest` into `## Context` following `<package>/skills/design-new/references/design-format.md` (`Plan pointer`). Derive each `## Acceptance` criterion from a story in the design's `## User stories` and cite its `S<k>` IDs. Take test seams from the design's `## Testing` section, and name any new seam in the step contract.
 
 ## Plan location
 
@@ -36,13 +44,15 @@ This skill keeps the separate `validate` and `anchors` calls instead of `preflig
 
 ## Review
 
-Resolve durable state before selecting owed steps under [Initialization and review operations](references/run-state.md#initialization-and-review-operations). Without state, checked steps block planning until state is restored; do not infer completion or rerun them. With state, its step statuses are authoritative, regardless of progress ticks.
+Resolve durable state before selecting owed steps under [Initialization and review operations](references/run-state.md#initialization-and-review-operations). Without state, checked steps block planning until state is restored; do not infer completion or rerun them. With state, its step statuses are authoritative over `[x]` progress ticks.
 
-Send the plan path and all owed step IDs to the existing `<package>/roles/plan-reviewer.toml` role. Owed steps are those not durably `done`, or all steps of a fresh unticked plan. Follow `dispatch.md` to create a fresh independent agent using the reviewer's effective profile for the active harness, with its canonical `developer_instructions` carried by reference per `dispatch.md` Role resources, the absolute package root, the plan path, and `owed: <step numbers>`.
+Before the first review dispatch, show the user the repository-relative plan link and the owed step list, and ask for approval to start the review. Do not dispatch the reviewer without that approval.
+
+Send the plan path and all owed step IDs to `<package>/harnesses/codex/plan-reviewer.toml`. Owed steps are those not durably `done`, or all steps of a fresh unticked plan; `owed:` is authoritative over `[x]` ticks, so the reviewer inspects every step listed in `owed:` regardless of heading checkboxes. Follow `<package>/references/dispatch.md` (`Role resources`) to create a fresh independent agent using the reviewer's effective profile for the active harness, with its canonical `developer_instructions` carried by reference, the absolute package root, the plan path, and `owed: <step numbers>`.
 
 Resolve returned findings by editing the plan. After each round, re-validate and re-check anchors, then request a follow-up review covering the steps the latest fixes changed or made newly inconsistent, plus whole-plan Coverage and Design if any acceptance criterion or common rule changed.
 
-Allow at most two correction rounds. When the limit is exhausted with converging findings — the latest review round introduced no new finding category — present the remaining findings and a proposed ruling for each to the user; the user's explicit approval authorizes one further correction round at a time, repeatable per approval while findings keep converging. Otherwise, if unresolved findings remain, leave the plan as an explicitly unready draft with no clean review receipt.
+The correction-round gate is `<package>/references/dispatch.md` (`Correction rounds`); this skill adds no delta.
 
 ## Review receipt
 

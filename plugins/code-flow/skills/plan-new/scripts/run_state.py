@@ -14,7 +14,9 @@ from pathlib import Path
 
 def _load_plan_module():
     here = Path(__file__).resolve().parent
-    spec = importlib.util.spec_from_file_location("plan_state_plan_module", here / "plan.py")
+    spec = importlib.util.spec_from_file_location(
+        "plan_state_plan_module", here / "plan.py"
+    )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -33,7 +35,10 @@ COMMANDS = {
     "takeover": {"required": ["previous_owner"], "optional": ["evidence"]},
     "recover": {"required": ["owner", "step", "outcome"], "optional": ["evidence"]},
     "start": {"required": ["owner", "step"], "optional": ["watched_files"]},
-    "record": {"required": ["owner", "step", "handback"], "optional": ["changed_files", "checks", "hashes"]},
+    "record": {
+        "required": ["owner", "step", "handback"],
+        "optional": ["changed_files", "checks", "hashes"],
+    },
     "block": {"required": ["owner", "step"], "optional": ["reason"]},
     "amend": {
         "required": ["owner", "prior_digest", "replacement_digest", "affected_steps"],
@@ -48,7 +53,10 @@ COMMANDS = {
         ],
     },
     "reconcile-head": {"required": ["owner", "prior_head"], "optional": []},
-    "close": {"required": ["owner"], "optional": ["checks", "hashes", "reason", "result"]},
+    "close": {
+        "required": ["owner"],
+        "optional": ["checks", "hashes", "reason", "result"],
+    },
 }
 
 MAX_HANDBACK_BYTES = 4096
@@ -122,33 +130,61 @@ def _initial_state(identity, step_ids, step_dependencies=None):
 
 def _load_state(state_path):
     if not state_path.exists():
-        return None, {"error": {"code": "state_missing", "message": "no state exists for this identity"}}
+        return None, {
+            "error": {
+                "code": "state_missing",
+                "message": "no state exists for this identity",
+            }
+        }
     try:
         text = state_path.read_text(encoding="utf-8")
     except (OSError, UnicodeError) as exc:
-        return None, {"error": {"code": "corrupt_state", "message": f"cannot read state file: {exc}"}}
+        return None, {
+            "error": {
+                "code": "corrupt_state",
+                "message": f"cannot read state file: {exc}",
+            }
+        }
     try:
         state = json.loads(text)
     except json.JSONDecodeError as exc:
-        return None, {"error": {"code": "corrupt_state", "message": f"state file is not valid JSON: {exc}"}}
+        return None, {
+            "error": {
+                "code": "corrupt_state",
+                "message": f"state file is not valid JSON: {exc}",
+            }
+        }
     shape_error = _validate_state_shape(state)
     if shape_error:
         return None, shape_error
     if "pending_revalidation" not in state:
         state["pending_revalidation"] = [
-            step_id for step_id, step in state["steps"].items()
-            if any("needs_revalidation" in evidence.get("flags", []) for evidence in step["evidence"])
-            and (step["status"] != "done" or "needs_revalidation" in step["evidence"][-1].get("flags", []))
+            step_id
+            for step_id, step in state["steps"].items()
+            if any(
+                "needs_revalidation" in evidence.get("flags", [])
+                for evidence in step["evidence"]
+            )
+            and (
+                step["status"] != "done"
+                or "needs_revalidation" in step["evidence"][-1].get("flags", [])
+            )
         ]
         for step_id in state["pending_revalidation"]:
             if state["steps"][step_id]["status"] == "done":
                 state["steps"][step_id]["status"] = "needs-manual-check"
     if state["close_out"]["status"] == "ready":
-        error = _readiness_error(state, state["close_out"].get("checks", []), state["close_out"]["final_hashes"])
+        error = _readiness_error(
+            state,
+            state["close_out"].get("checks", []),
+            state["close_out"]["final_hashes"],
+        )
         if error:
             state["close_out"]["status"] = "blocked"
             state["close_out"]["final_hashes"] = {}
-            state["close_out"]["reason"] = f"readiness invalidated: {error['error']['code']}: {error['error']['message']}"
+            state["close_out"]["reason"] = (
+                f"readiness invalidated: {error['error']['code']}: {error['error']['message']}"
+            )
     return state, None
 
 
@@ -156,15 +192,27 @@ def _validate_identity(state, identity):
     stored = state["identity"]
     for field in ("worktree_root", "git_dir", "plan_realpath"):
         if stored.get(field) != identity.get(field):
-            return {"error": {"code": "identity_mismatch", "message": f"{field} does not match stored identity"}}
+            return {
+                "error": {
+                    "code": "identity_mismatch",
+                    "message": f"{field} does not match stored identity",
+                }
+            }
     if stored.get("branch") != identity.get("branch"):
-        return {"error": {"code": "branch_changed", "message": "branch changed since state was recorded"}}
+        return {
+            "error": {
+                "code": "branch_changed",
+                "message": "branch changed since state was recorded",
+            }
+        }
     if stored.get("head") != identity.get("head"):
-        return {"error": {
-            "code": "head_changed",
-            "message": "HEAD changed since state was recorded",
-            "prior_head": stored.get("head"),
-        }}
+        return {
+            "error": {
+                "code": "head_changed",
+                "message": "HEAD changed since state was recorded",
+                "prior_head": stored.get("head"),
+            }
+        }
     return None
 
 
@@ -173,27 +221,42 @@ def _validate_state_shape(state):
         return _error("corrupt_state", "state file is not a JSON object")
     missing = _STATE_REQUIRED_KEYS - set(state.keys())
     if missing:
-        return _error("corrupt_state", f"state file is missing required field: {sorted(missing)[0]}")
+        return _error(
+            "corrupt_state",
+            f"state file is missing required field: {sorted(missing)[0]}",
+        )
     if type(state["version"]) is not int or state["version"] != 1:
         return _error("corrupt_state", "unsupported state version")
-    if not _is_nonnegative_integer(state["revision"]) or _validate_identity_shape(state["identity"]):
+    if not _is_nonnegative_integer(state["revision"]) or _validate_identity_shape(
+        state["identity"]
+    ):
         return _error("corrupt_state", "invalid state revision or identity")
     if not isinstance(state["steps"], dict):
         return _error("corrupt_state", "steps must be an object")
     for step in state["steps"].values():
         if (
             not isinstance(step, dict)
-            or step.get("status") not in ("pending", "running", "done", "blocked", "needs-manual-check")
+            or step.get("status")
+            not in ("pending", "running", "done", "blocked", "needs-manual-check")
             or not _is_object_list(step.get("evidence"))
             or not _is_string_list(step.get("depends_on"))
         ):
             return _error("corrupt_state", "invalid step state")
         for evidence in step["evidence"]:
             if (
-                evidence.get("status") not in ("done", "pending", "blocked", "needs-manual-check", "interrupted-partial")
+                evidence.get("status")
+                not in (
+                    "done",
+                    "pending",
+                    "blocked",
+                    "needs-manual-check",
+                    "interrupted-partial",
+                )
                 or not _is_string_list(evidence.get("flags"))
                 or not _is_processed_check_list(evidence.get("checks"))
-                or ("handback" in evidence and not isinstance(evidence["handback"], str))
+                or (
+                    "handback" in evidence and not isinstance(evidence["handback"], str)
+                )
                 or not _is_nullable_string(evidence.get("reason"))
             ):
                 return _error("corrupt_state", "invalid step evidence")
@@ -219,15 +282,23 @@ def _validate_state_shape(state):
     ):
         return _error("corrupt_state", "invalid review, ownership or close-out state")
     for receipt in review["receipts"]:
-        if not all(isinstance(receipt.get(field), str) for field in ("digest", "result")):
+        if not all(
+            isinstance(receipt.get(field), str) for field in ("digest", "result")
+        ):
             return _error("corrupt_state", "invalid review receipt")
-    latest_review = review["receipts"][-1] if review["receipts"] else {"digest": None, "result": None}
+    latest_review = (
+        review["receipts"][-1]
+        if review["receipts"]
+        else {"digest": None, "result": None}
+    )
     if any(review[field] != latest_review[field] for field in ("digest", "result")):
-        return _error("corrupt_state", "review summary does not match its latest receipt")
+        return _error(
+            "corrupt_state", "review summary does not match its latest receipt"
+        )
     for entry in ownership["history"]:
-        if (
-            entry.get("kind") not in ("claim", "release", "takeover")
-            or (entry["kind"] == "release" and ("reason" not in entry or not _is_nullable_string(entry["reason"])))
+        if entry.get("kind") not in ("claim", "release", "takeover") or (
+            entry["kind"] == "release"
+            and ("reason" not in entry or not _is_nullable_string(entry["reason"]))
         ):
             return _error("corrupt_state", "invalid ownership transition")
     if (
@@ -241,12 +312,17 @@ def _validate_state_shape(state):
     ):
         return _error("corrupt_state", "invalid acceptance or evidence history")
     for checkpoint in state["checkpoints"]:
-        if not _is_string_list(checkpoint.get("changed_files")) or not _is_string_map(checkpoint.get("hashes")):
+        if not _is_string_list(checkpoint.get("changed_files")) or not _is_string_map(
+            checkpoint.get("hashes")
+        ):
             return _error("corrupt_state", "invalid checkpoint")
     for entry in state.get("identity_history", []):
         if (
             entry.get("kind") != "reconcile-head"
-            or not all(isinstance(entry.get(field), str) for field in ("prior_head", "head", "owner"))
+            or not all(
+                isinstance(entry.get(field), str)
+                for field in ("prior_head", "head", "owner")
+            )
             or not _is_nonnegative_integer(entry.get("revision"))
         ):
             return _error("corrupt_state", "invalid identity transition")
@@ -258,9 +334,15 @@ def _validate_state_shape(state):
         if (
             not _is_amendment(proposal)
             or "step_ids" not in proposal
-            or (proposal["step_ids"] is not None and not _is_step_id_list(proposal["step_ids"]))
+            or (
+                proposal["step_ids"] is not None
+                and not _is_step_id_list(proposal["step_ids"])
+            )
             or not isinstance(proposal.get("step_dependencies"), dict)
-            or not all(_is_step_id_list(deps) for deps in proposal["step_dependencies"].values())
+            or not all(
+                _is_step_id_list(deps)
+                for deps in proposal["step_dependencies"].values()
+            )
         ):
             return _error("corrupt_state", "invalid pending proposal")
     return None
@@ -328,7 +410,15 @@ def _plan_digest(path):
 def _absent_from_head(worktree_root, relative_path):
     try:
         probe = subprocess.run(
-            ["git", "-C", str(worktree_root), "rev-parse", "--verify", "--quiet", f"HEAD:{relative_path}"],
+            [
+                "git",
+                "-C",
+                str(worktree_root),
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                f"HEAD:{relative_path}",
+            ],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
@@ -342,11 +432,11 @@ def _has_drift(worktree_root, watched_files, plan_realpath):
     plan_real = os.path.realpath(plan_realpath)
     for relative_path, expected_hash in watched_files.items():
         full = root / relative_path
-        if not full.exists():
+        if not os.path.lexists(full):
             if _absent_from_head(worktree_root, relative_path):
                 continue
             return True
-        if os.path.realpath(full) == plan_real:
+        if not os.path.islink(full) and os.path.realpath(full) == plan_real:
             current_digest = _plan_digest(full)
             if current_digest is None or current_digest != expected_hash:
                 return True
@@ -359,8 +449,10 @@ def _has_drift(worktree_root, watched_files, plan_realpath):
 def _watched_drift(state, watched_files):
     try:
         drifted = _has_drift(
-            state["identity"]["worktree_root"], watched_files,
-            state["identity"]["plan_realpath"])
+            state["identity"]["worktree_root"],
+            watched_files,
+            state["identity"]["plan_realpath"],
+        )
     except OSError as error:
         return None, _error("usage", f"cannot hash watched path: {error}")
     return drifted, None
@@ -389,7 +481,11 @@ def _process_checks(checks):
         kind = check.get("kind", "auto")
         exit_status = check.get("exit_status")
         if kind == "auto":
-            status = "passed" if exit_status == 0 and not check.get("timed_out", False) else "failed"
+            status = (
+                "passed"
+                if exit_status == 0 and not check.get("timed_out", False)
+                else "failed"
+            )
         elif kind == "manual":
             status = "needs-manual-check"
         elif kind == "planned":
@@ -408,17 +504,35 @@ def _validate_check_evidence(checks):
             continue
         for field in CHECK_EVIDENCE_FIELDS:
             if field not in check:
-                return _error("incomplete_check_evidence", f"passed check is missing reuse evidence: {field}")
+                return _error(
+                    "incomplete_check_evidence",
+                    f"passed check is missing reuse evidence: {field}",
+                )
         if not isinstance(check["argv"], list) or not check["argv"]:
-            return _error("incomplete_check_evidence", "passed check argv must be a non-empty array")
+            return _error(
+                "incomplete_check_evidence",
+                "passed check argv must be a non-empty array",
+            )
         if not isinstance(check["cwd"], str):
-            return _error("incomplete_check_evidence", "passed check cwd must be a string")
-        if not isinstance(check["exit_status"], int) or isinstance(check["exit_status"], bool):
-            return _error("incomplete_check_evidence", "passed check exit_status must be an integer")
+            return _error(
+                "incomplete_check_evidence", "passed check cwd must be a string"
+            )
+        if not isinstance(check["exit_status"], int) or isinstance(
+            check["exit_status"], bool
+        ):
+            return _error(
+                "incomplete_check_evidence",
+                "passed check exit_status must be an integer",
+            )
         if not isinstance(check["log_path"], str):
-            return _error("incomplete_check_evidence", "passed check log_path must be a string")
+            return _error(
+                "incomplete_check_evidence", "passed check log_path must be a string"
+            )
         if not isinstance(check["input_hashes"], dict):
-            return _error("incomplete_check_evidence", "passed check input_hashes must be an object")
+            return _error(
+                "incomplete_check_evidence",
+                "passed check input_hashes must be an object",
+            )
     return None
 
 
@@ -457,10 +571,9 @@ def _find_conflicting_identity(state_root, identity, current_key):
         other_identity = other["identity"]
         if other_identity.get("plan_realpath") != plan_realpath:
             continue
-        if (
-            other_identity.get("worktree_root") != identity.get("worktree_root")
-            or other_identity.get("git_dir") != identity.get("git_dir")
-        ):
+        if other_identity.get("worktree_root") != identity.get(
+            "worktree_root"
+        ) or other_identity.get("git_dir") != identity.get("git_dir"):
             return other_identity
     return None
 
@@ -473,7 +586,10 @@ def _validate_step_dependencies(step_ids, step_dependencies):
             continue
         for dep in deps:
             if dep not in id_set:
-                return _error("unknown_dependency", f"step {step_id} depends on unknown step {dep}")
+                return _error(
+                    "unknown_dependency",
+                    f"step {step_id} depends on unknown step {dep}",
+                )
             if dep == step_id:
                 return _error("self_dependency", f"step {step_id} depends on itself")
     visiting = set()
@@ -481,7 +597,9 @@ def _validate_step_dependencies(step_ids, step_dependencies):
 
     def visit(node):
         if node in visiting:
-            return _error("cyclic_dependency", f"step {node} is part of a dependency cycle")
+            return _error(
+                "cyclic_dependency", f"step {node} is part of a dependency cycle"
+            )
         if node in visited or node not in id_set:
             return None
         visiting.add(node)
@@ -505,27 +623,57 @@ def _validate_step_dependencies(step_ids, step_dependencies):
 def cmd_init(request, state_path, state_root):
     identity = request["identity"]
     if _find_conflicting_identity(state_root, identity, state_key(identity)):
-        return 1, _error("identity_mismatch", "identity conflicts with existing state for a different plan or worktree"), False
+        return (
+            1,
+            _error(
+                "identity_mismatch",
+                "identity conflicts with existing state for a different plan or worktree",
+            ),
+            False,
+        )
     if state_path.exists():
-        return 1, _error("state_exists", "state already exists for this identity"), False
+        return (
+            1,
+            _error("state_exists", "state already exists for this identity"),
+            False,
+        )
     try:
         parsed = plan_module.parse_plan(identity["plan_realpath"])
     except (OSError, ValueError) as exc:
-        return 1, _error("invalid_plan", f"cannot inspect plan for initialization: {exc}"), False
+        return (
+            1,
+            _error("invalid_plan", f"cannot inspect plan for initialization: {exc}"),
+            False,
+        )
     if any(step["done"] for step in parsed["steps"]):
-        return 1, _error(
-            "completion_state_missing",
-            "checked plan steps require existing durable state; restore state before continuing",
-        ), False
+        return (
+            1,
+            _error(
+                "completion_state_missing",
+                "checked plan steps require existing durable state; restore state before continuing",
+            ),
+            False,
+        )
     canonical_ids = [str(step["id"]) for step in parsed["steps"]]
-    canonical_dependencies = {str(step["id"]): [str(dep) for dep in step["depends_on"]] for step in parsed["steps"]}
+    canonical_dependencies = {
+        str(step["id"]): [str(dep) for dep in step["depends_on"]]
+        for step in parsed["steps"]
+    }
     if not canonical_ids or len(set(canonical_ids)) != len(canonical_ids):
-        return 1, _error("invalid_plan", "initialization requires nonempty, unique plan step IDs"), False
+        return (
+            1,
+            _error(
+                "invalid_plan", "initialization requires nonempty, unique plan step IDs"
+            ),
+            False,
+        )
     error = _validate_step_dependencies(canonical_ids, canonical_dependencies)
     if error:
         return 1, error, False
     step_ids = [str(step_id) for step_id in request.get("step_ids", canonical_ids)]
-    dependencies = _normalize_dependencies(request.get("step_dependencies", canonical_dependencies))
+    dependencies = _normalize_dependencies(
+        request.get("step_dependencies", canonical_dependencies)
+    )
     error = _validate_step_dependencies(step_ids, dependencies)
     if error:
         return 1, error, False
@@ -533,10 +681,20 @@ def cmd_init(request, state_path, state_root):
         len(step_ids) != len(set(step_ids))
         or set(step_ids) != set(canonical_ids)
         or set(dependencies) != set(canonical_ids)
-        or any(set(dependencies.get(step_id, [])) != set(canonical_dependencies[step_id]) for step_id in canonical_ids)
+        or any(
+            set(dependencies.get(step_id, [])) != set(canonical_dependencies[step_id])
+            for step_id in canonical_ids
+        )
         or any(len(deps) != len(set(deps)) for deps in dependencies.values())
     ):
-        return 1, _error("step_graph_mismatch", "supplied step IDs and dependencies must match the complete parsed plan"), False
+        return (
+            1,
+            _error(
+                "step_graph_mismatch",
+                "supplied step IDs and dependencies must match the complete parsed plan",
+            ),
+            False,
+        )
     state = _initial_state(identity, canonical_ids, canonical_dependencies)
     _write_state(state_path, state)
     return 0, {"revision": state["revision"]}, False
@@ -545,7 +703,9 @@ def cmd_init(request, state_path, state_root):
 def cmd_review(state, request):
     state["review"]["digest"] = request["digest"]
     state["review"]["result"] = request["result"]
-    state["review"]["receipts"].append({"digest": request["digest"], "result": request["result"]})
+    state["review"]["receipts"].append(
+        {"digest": request["digest"], "result": request["result"]}
+    )
     state["revision"] += 1
     return state, {"revision": state["revision"]}, 0, True
 
@@ -554,6 +714,7 @@ def cmd_accept(state, request):
     state["accepted_digest"] = request["digest"]
     state["accepted_criteria"] = request["criteria"]
     state["accepted_criterion_text"] = request.get("criterion_text", {})
+    state["pending_proposal"] = None
     state["revision"] += 1
     return state, {"revision": state["revision"]}, 0, True
 
@@ -581,19 +742,45 @@ def cmd_release(state, request):
         if drifted:
             _mark_drift(state)
             state["revision"] += 1
-            return state, _error("unexplained_drift", "watched files changed outside the verified set"), 1, True
+            return (
+                state,
+                _error(
+                    "unexplained_drift",
+                    "watched files changed outside the verified set",
+                ),
+                1,
+                True,
+            )
     state["ownership"]["state"] = "released"
-    state["ownership"]["history"].append({"kind": "release", "reason": request.get("reason")})
+    state["ownership"]["history"].append(
+        {"kind": "release", "reason": request.get("reason")}
+    )
     state["revision"] += 1
     return state, {"revision": state["revision"]}, 0, True
 
 
 def cmd_takeover(state, request):
-    if state["ownership"]["state"] != "active" or state["ownership"]["owner"] != request["previous_owner"]:
-        return state, _error("owner_mismatch", "previous_owner does not match the active owner"), 1, False
+    if (
+        state["ownership"]["state"] != "active"
+        or state["ownership"]["owner"] != request["previous_owner"]
+    ):
+        return (
+            state,
+            _error("owner_mismatch", "previous_owner does not match the active owner"),
+            1,
+            False,
+        )
     evidence = request.get("evidence", {})
     if not evidence.get("ended_session") and not evidence.get("user_statement"):
-        return state, _error("recovery_question_required", "ended-run evidence is required to take over"), 1, False
+        return (
+            state,
+            _error(
+                "recovery_question_required",
+                "ended-run evidence is required to take over",
+            ),
+            1,
+            False,
+        )
     owner = _generate_owner()
     state["ownership"]["state"] = "active"
     state["ownership"]["owner"] = owner
@@ -615,16 +802,35 @@ def cmd_recover(state, request):
     step, error = _get_step(state, step)
     if error:
         return state, error, 1, False
-    if state["steps"][step]["status"] not in ("running", "blocked", "needs-manual-check"):
-        return state, _error("step_not_running", "step is not in a recoverable state"), 1, False
+    if state["steps"][step]["status"] not in (
+        "running",
+        "blocked",
+        "needs-manual-check",
+    ):
+        return (
+            state,
+            _error("step_not_running", "step is not in a recoverable state"),
+            1,
+            False,
+        )
     outcome = request["outcome"]
     if outcome not in RECOVER_OUTCOMES:
-        return state, _error("usage", f"outcome must be one of {sorted(RECOVER_OUTCOMES)}"), 2, False
+        return (
+            state,
+            _error("usage", f"outcome must be one of {sorted(RECOVER_OUTCOMES)}"),
+            2,
+            False,
+        )
     evidence = request.get("evidence", {})
     processed = _process_checks(evidence.get("checks", []))
     step_status = _step_status_from_checks(processed)
     if outcome == "done" and step_status != "done":
-        return state, _error("step_not_done", "recover checks did not all pass"), 1, False
+        return (
+            state,
+            _error("step_not_done", "recover checks did not all pass"),
+            1,
+            False,
+        )
     if outcome == "done":
         evidence_error = _validate_check_evidence(processed)
         if evidence_error:
@@ -635,7 +841,11 @@ def cmd_recover(state, request):
         "status": "interrupted-partial" if outcome == "pending" else outcome,
     }
     prior_evidence = state["steps"][step]["evidence"]
-    if outcome != "done" and prior_evidence and "needs_revalidation" in prior_evidence[-1].get("flags", []):
+    if (
+        outcome != "done"
+        and prior_evidence
+        and "needs_revalidation" in prior_evidence[-1].get("flags", [])
+    ):
         entry["flags"].append("needs_revalidation")
     if outcome == "blocked" and evidence.get("reason"):
         entry["reason"] = evidence["reason"]
@@ -643,11 +853,20 @@ def cmd_recover(state, request):
     state["steps"][step]["status"] = outcome
     if outcome == "done":
         if not evidence.get("hashes"):
-            return state, _error("missing_hashes", "done outcome requires hashes for relevant files"), 1, False
-        state["checkpoints"].append({
-            "changed_files": evidence.get("changed_files", []),
-            "hashes": evidence["hashes"],
-        })
+            return (
+                state,
+                _error(
+                    "missing_hashes", "done outcome requires hashes for relevant files"
+                ),
+                1,
+                False,
+            )
+        state["checkpoints"].append(
+            {
+                "changed_files": evidence.get("changed_files", []),
+                "hashes": evidence["hashes"],
+            }
+        )
         if step in state["pending_revalidation"]:
             state["pending_revalidation"].remove(step)
     state["revision"] += 1
@@ -677,9 +896,21 @@ def cmd_start(state, request):
     if state["steps"][step]["status"] != "pending":
         return state, _error("step_not_pending", "step is not pending"), 1, False
     if any(step_data["status"] == "running" for step_data in state["steps"].values()):
-        return state, _error("step_already_running", "another step is already running"), 1, False
+        return (
+            state,
+            _error("step_already_running", "another step is already running"),
+            1,
+            False,
+        )
     if not _dependencies_done(state, step):
-        return state, _error("dependency_not_done", f"step {step} has a dependency that is not done"), 1, False
+        return (
+            state,
+            _error(
+                "dependency_not_done", f"step {step} has a dependency that is not done"
+            ),
+            1,
+            False,
+        )
     watched_files = request.get("watched_files")
     if watched_files:
         drifted, hash_error = _watched_drift(state, watched_files)
@@ -688,7 +919,15 @@ def cmd_start(state, request):
         if drifted:
             _mark_drift(state)
             state["revision"] += 1
-            return state, _error("unexplained_drift", "watched files changed outside the verified set"), 1, True
+            return (
+                state,
+                _error(
+                    "unexplained_drift",
+                    "watched files changed outside the verified set",
+                ),
+                1,
+                True,
+            )
     state["steps"][step]["status"] = "running"
     state["revision"] += 1
     return state, {"revision": state["revision"]}, 0, True
@@ -709,29 +948,45 @@ def cmd_record(state, request):
     if not request.get("handback"):
         return state, _error("missing_handback", "handback is required"), 1, False
     if len(request["handback"].encode("utf-8")) > MAX_HANDBACK_BYTES:
-        return state, _error(
-            "oversized_handback",
-            f"handback exceeds {MAX_HANDBACK_BYTES} bytes; evidence lives by reference in changed_files and checks, not inline",
-        ), 1, False
+        return (
+            state,
+            _error(
+                "oversized_handback",
+                f"handback exceeds {MAX_HANDBACK_BYTES} bytes; evidence lives by reference in changed_files and checks, not inline",
+            ),
+            1,
+            False,
+        )
     processed = _process_checks(request.get("checks", []))
     evidence_error = _validate_check_evidence(processed)
     if evidence_error:
         return state, evidence_error, 1, False
     step_status = _step_status_from_checks(processed)
-    state["steps"][step]["evidence"].append({
-        "checks": processed,
-        "flags": [],
-        "status": step_status,
-        "handback": request["handback"],
-    })
+    state["steps"][step]["evidence"].append(
+        {
+            "checks": processed,
+            "flags": [],
+            "status": step_status,
+            "handback": request["handback"],
+        }
+    )
     state["steps"][step]["status"] = step_status
     if step_status == "done":
         if not request.get("hashes"):
-            return state, _error("missing_hashes", "done outcome requires hashes for relevant files"), 1, False
-        state["checkpoints"].append({
-            "changed_files": request.get("changed_files", []),
-            "hashes": request["hashes"],
-        })
+            return (
+                state,
+                _error(
+                    "missing_hashes", "done outcome requires hashes for relevant files"
+                ),
+                1,
+                False,
+            )
+        state["checkpoints"].append(
+            {
+                "changed_files": request.get("changed_files", []),
+                "hashes": request["hashes"],
+            }
+        )
         if step in state["pending_revalidation"]:
             state["pending_revalidation"].remove(step)
     state["revision"] += 1
@@ -749,12 +1004,14 @@ def cmd_block(state, request):
     if error:
         return state, error, 1, False
     state["steps"][step]["status"] = "blocked"
-    state["steps"][step]["evidence"].append({
-        "checks": [],
-        "flags": [],
-        "status": "blocked",
-        "reason": request.get("reason"),
-    })
+    state["steps"][step]["evidence"].append(
+        {
+            "checks": [],
+            "flags": [],
+            "status": "blocked",
+            "reason": request.get("reason"),
+        }
+    )
     state["revision"] += 1
     return state, {"revision": state["revision"]}, 0, True
 
@@ -781,13 +1038,18 @@ def _require_active_owner(state, owner):
 
 def _require_accepted_review(state):
     if state["pending_proposal"] is not None:
-        return _error("authorization_pending", "a proposed acceptance baseline change is awaiting user authorization")
+        return _error(
+            "authorization_pending",
+            "a proposed acceptance baseline change is awaiting user authorization",
+        )
     if not state["accepted_digest"]:
         return _error("not_authorized", "no accepted plan revision")
     if state["review"]["digest"] is None:
         return _error("review_missing", "no review receipt for the accepted revision")
     if state["review"]["digest"] != state["accepted_digest"]:
-        return _error("review_stale", "review receipt does not match the accepted plan revision")
+        return _error(
+            "review_stale", "review receipt does not match the accepted plan revision"
+        )
     if state["review"]["result"] != "clean":
         return _error("review_unclean", "review verdict was not clean")
     return None
@@ -795,23 +1057,39 @@ def _require_accepted_review(state):
 
 def _readiness_error(state, checks, hashes):
     if state["pending_revalidation"]:
-        return _error("needs_revalidation", "step evidence requires revalidation before close-out")
+        return _error(
+            "needs_revalidation", "step evidence requires revalidation before close-out"
+        )
     error = _require_accepted_review(state)
     if error:
         return error
-    if not state["steps"] or any(step["status"] != "done" for step in state["steps"].values()):
-        return _error("steps_incomplete", "all plan steps must be done before close-out")
-    if not checks or _process_checks(checks) != checks or any(check["status"] != "passed" for check in checks):
-        return _error("checks_incomplete", "ready close-out requires complete passing checks")
+    if not state["steps"] or any(
+        step["status"] != "done" for step in state["steps"].values()
+    ):
+        return _error(
+            "steps_incomplete", "all plan steps must be done before close-out"
+        )
+    if (
+        not checks
+        or _process_checks(checks) != checks
+        or any(check["status"] != "passed" for check in checks)
+    ):
+        return _error(
+            "checks_incomplete", "ready close-out requires complete passing checks"
+        )
     error = _validate_check_evidence(checks)
     if error:
         return error
     if not hashes or any(not path or not digest for path, digest in hashes.items()):
-        return _error("missing_hashes", "ready close-out requires hashes for relevant files")
+        return _error(
+            "missing_hashes", "ready close-out requires hashes for relevant files"
+        )
     return None
 
 
-def _validate_affected_and_invalidated(state, affected_steps, invalidated, valid_ids=None):
+def _validate_affected_and_invalidated(
+    state, affected_steps, invalidated, valid_ids=None
+):
     valid_steps = set(state["steps"].keys()) if valid_ids is None else set(valid_ids)
     for step_id in affected_steps:
         if str(step_id) not in valid_steps:
@@ -831,13 +1109,19 @@ def _normalize_dependencies(step_dependencies):
     return normalized
 
 
-def _apply_amend_effects(state, affected_steps, invalidated, step_ids, step_dependencies):
+def _apply_amend_effects(
+    state, affected_steps, invalidated, step_ids, step_dependencies
+):
     if step_ids is not None:
         deps_map = _normalize_dependencies(step_dependencies)
         for step_id in step_ids:
             step = str(step_id)
             if step not in state["steps"]:
-                state["steps"][step] = {"status": "pending", "evidence": [], "depends_on": deps_map.get(step, [])}
+                state["steps"][step] = {
+                    "status": "pending",
+                    "evidence": [],
+                    "depends_on": deps_map.get(step, []),
+                }
             elif step in deps_map:
                 state["steps"][step]["depends_on"] = deps_map[step]
     to_reset = {str(step_id) for step_id in affected_steps}
@@ -848,7 +1132,10 @@ def _apply_amend_effects(state, affected_steps, invalidated, step_ids, step_depe
         if step not in state["steps"]:
             return _error("unknown_step", f"step {step} is not defined")
         state["steps"][step]["status"] = "pending"
-        if not any("needs_revalidation" in evidence.get("flags", []) for evidence in state["steps"][step]["evidence"]):
+        if not any(
+            "needs_revalidation" in evidence.get("flags", [])
+            for evidence in state["steps"][step]["evidence"]
+        ):
             state["steps"][step]["evidence"] = []
     if "close-out" in invalidated or state["close_out"]["status"] == "ready":
         state["close_out"]["status"] = "pending"
@@ -887,16 +1174,39 @@ def _baseline_changed(prior_criteria, prior_text, new_criteria, new_text):
 
 def _cmd_amend_authorize(state, request, replacement, pending):
     if pending is None:
-        return state, _error("no_pending_proposal", "no amendment proposal is awaiting authorization"), 1, False
+        return (
+            state,
+            _error(
+                "no_pending_proposal", "no amendment proposal is awaiting authorization"
+            ),
+            1,
+            False,
+        )
     if pending["replacement_digest"] != replacement:
-        return state, _error("proposal_mismatch", "replacement_digest does not match the pending proposal"), 1, False
+        return (
+            state,
+            _error(
+                "proposal_mismatch",
+                "replacement_digest does not match the pending proposal",
+            ),
+            1,
+            False,
+        )
     if request["authorization"] == "reject":
         state["pending_proposal"] = None
         state["revision"] += 1
         return state, {"revision": state["revision"], "status": "rejected"}, 0, True
+    new_criteria = list(pending.get("new_criteria", state["accepted_criteria"]))
+    prior_text = state.get("accepted_criterion_text", {})
+    new_text = pending.get("criterion_text", {})
+    merged_text = {
+        k: (new_text[k] if k in new_text else prior_text[k])
+        for k in new_criteria
+        if k in new_text or k in prior_text
+    }
     state["accepted_digest"] = pending["replacement_digest"]
-    state["accepted_criteria"] = list(pending.get("new_criteria", state["accepted_criteria"]))
-    state["accepted_criterion_text"] = dict(pending.get("criterion_text", state.get("accepted_criterion_text", {})))
+    state["accepted_criteria"] = new_criteria
+    state["accepted_criterion_text"] = merged_text
     error = _apply_amend_effects(
         state,
         pending["affected_steps"],
@@ -906,17 +1216,19 @@ def _cmd_amend_authorize(state, request, replacement, pending):
     )
     if error:
         return state, error, 1, False
-    state["amendments"].append({
-        "prior_digest": pending["prior_digest"],
-        "prior_criteria": pending.get("prior_criteria", []),
-        "prior_criterion_text": pending.get("prior_criterion_text", {}),
-        "replacement_digest": pending["replacement_digest"],
-        "new_criteria": pending.get("new_criteria", []),
-        "criterion_text": pending.get("criterion_text", {}),
-        "affected_steps": pending["affected_steps"],
-        "decision": pending["decision"],
-        "invalidated": pending.get("invalidated", []),
-    })
+    state["amendments"].append(
+        {
+            "prior_digest": pending["prior_digest"],
+            "prior_criteria": pending.get("prior_criteria", []),
+            "prior_criterion_text": pending.get("prior_criterion_text", {}),
+            "replacement_digest": pending["replacement_digest"],
+            "new_criteria": pending.get("new_criteria", []),
+            "criterion_text": pending.get("criterion_text", {}),
+            "affected_steps": pending["affected_steps"],
+            "decision": pending["decision"],
+            "invalidated": pending.get("invalidated", []),
+        }
+    )
     state["pending_proposal"] = None
     state["revision"] += 1
     return state, {"revision": state["revision"], "status": "approved"}, 0, True
@@ -928,9 +1240,22 @@ def _cmd_amend_propose_or_apply(state, request, replacement):
         existing = set(state["steps"].keys())
         provided = {str(step_id) for step_id in step_ids}
         if not existing.issubset(provided):
-            return state, _error("step_removed", "an existing step ID is missing after the amendment"), 1, False
-    valid_step_ids = [str(step_id) for step_id in step_ids] if step_ids is not None else list(state["steps"].keys())
-    error = _validate_step_dependencies(valid_step_ids, request.get("step_dependencies", {}))
+            return (
+                state,
+                _error(
+                    "step_removed", "an existing step ID is missing after the amendment"
+                ),
+                1,
+                False,
+            )
+    valid_step_ids = (
+        [str(step_id) for step_id in step_ids]
+        if step_ids is not None
+        else list(state["steps"].keys())
+    )
+    error = _validate_step_dependencies(
+        valid_step_ids, request.get("step_dependencies", {})
+    )
     if error:
         return state, error, 1, False
     error = _validate_affected_and_invalidated(
@@ -943,7 +1268,17 @@ def _cmd_amend_propose_or_apply(state, request, replacement):
         return state, error, 1, False
     proposal = _proposal_from_request(state, request)
     new_criteria = proposal["new_criteria"]
-    baseline_changed = _baseline_changed(
+    if state["accepted_digest"] is None and not new_criteria:
+        return (
+            state,
+            _error(
+                "criteria_required",
+                "amending an unaccepted plan requires non-empty new_criteria",
+            ),
+            1,
+            False,
+        )
+    baseline_changed = state["accepted_digest"] is None or _baseline_changed(
         state["accepted_criteria"],
         state.get("accepted_criterion_text"),
         new_criteria,
@@ -952,22 +1287,35 @@ def _cmd_amend_propose_or_apply(state, request, replacement):
     if baseline_changed:
         state["pending_proposal"] = proposal
         state["revision"] += 1
-        return state, {"revision": state["revision"], "status": "authorization_pending"}, 0, True
+        return (
+            state,
+            {"revision": state["revision"], "status": "authorization_pending"},
+            0,
+            True,
+        )
     state["accepted_digest"] = replacement
-    error = _apply_amend_effects(state, proposal["affected_steps"], proposal["invalidated"], step_ids, proposal["step_dependencies"])
+    error = _apply_amend_effects(
+        state,
+        proposal["affected_steps"],
+        proposal["invalidated"],
+        step_ids,
+        proposal["step_dependencies"],
+    )
     if error:
         return state, error, 1, False
-    state["amendments"].append({
-        "prior_digest": proposal["prior_digest"],
-        "prior_criteria": proposal["prior_criteria"],
-        "prior_criterion_text": proposal.get("prior_criterion_text", {}),
-        "replacement_digest": replacement,
-        "new_criteria": new_criteria,
-        "criterion_text": proposal.get("criterion_text", {}),
-        "affected_steps": proposal["affected_steps"],
-        "decision": proposal["decision"],
-        "invalidated": proposal["invalidated"],
-    })
+    state["amendments"].append(
+        {
+            "prior_digest": proposal["prior_digest"],
+            "prior_criteria": proposal["prior_criteria"],
+            "prior_criterion_text": proposal.get("prior_criterion_text", {}),
+            "replacement_digest": replacement,
+            "new_criteria": new_criteria,
+            "criterion_text": proposal.get("criterion_text", {}),
+            "affected_steps": proposal["affected_steps"],
+            "decision": proposal["decision"],
+            "invalidated": proposal["invalidated"],
+        }
+    )
     state["revision"] += 1
     return state, {"revision": state["revision"], "status": "applied"}, 0, True
 
@@ -978,16 +1326,43 @@ def cmd_amend(state, request):
         return state, error, 1, False
     prior_digest = request["prior_digest"]
     if state["accepted_digest"] != prior_digest:
-        return state, _error("prior_digest_mismatch", "prior_digest does not match accepted digest"), 1, False
+        return (
+            state,
+            _error(
+                "prior_digest_mismatch", "prior_digest does not match accepted digest"
+            ),
+            1,
+            False,
+        )
     replacement = request["replacement_digest"]
     new_criteria = request.get("new_criteria")
     if new_criteria is not None:
         for criterion in new_criteria:
             if not re.fullmatch(r"A\d+", criterion):
-                return state, _error("unknown_criterion", f"{criterion} is not a valid acceptance identifier"), 1, False
+                return (
+                    state,
+                    _error(
+                        "unknown_criterion",
+                        f"{criterion} is not a valid acceptance identifier",
+                    ),
+                    1,
+                    False,
+                )
     authorization = request.get("authorization")
     if authorization in ("approve", "reject"):
-        return _cmd_amend_authorize(state, request, replacement, state.get("pending_proposal"))
+        return _cmd_amend_authorize(
+            state, request, replacement, state.get("pending_proposal")
+        )
+    if state.get("pending_proposal") is not None:
+        return (
+            state,
+            _error(
+                "proposal_pending",
+                "an amendment proposal is already awaiting authorization",
+            ),
+            1,
+            False,
+        )
     return _cmd_amend_propose_or_apply(state, request, replacement)
 
 
@@ -996,20 +1371,32 @@ def cmd_reconcile_head(state, request):
     if error:
         return state, error, 1, False
     if any(step["status"] == "running" for step in state["steps"].values()):
-        return state, _error("step_already_running", "a step is still running"), 1, False
+        return (
+            state,
+            _error("step_already_running", "a step is still running"),
+            1,
+            False,
+        )
     head = request["identity"]["head"]
     if head == request["prior_head"]:
-        return state, _error("head_unchanged", "target HEAD must differ from prior_head"), 1, False
+        return (
+            state,
+            _error("head_unchanged", "target HEAD must differ from prior_head"),
+            1,
+            False,
+        )
     _mark_drift(state)
     state["identity"]["head"] = head
     state["revision"] += 1
-    state.setdefault("identity_history", []).append({
-        "kind": "reconcile-head",
-        "prior_head": request["prior_head"],
-        "head": head,
-        "revision": state["revision"],
-        "owner": request["owner"],
-    })
+    state.setdefault("identity_history", []).append(
+        {
+            "kind": "reconcile-head",
+            "prior_head": request["prior_head"],
+            "head": head,
+            "revision": state["revision"],
+            "owner": request["owner"],
+        }
+    )
     return state, {"revision": state["revision"]}, 0, True
 
 
@@ -1018,18 +1405,34 @@ def cmd_close(state, request):
     if error:
         return state, error, 1, False
     if state["pending_revalidation"]:
-        return state, _error("needs_revalidation", "step evidence requires revalidation before close-out"), 1, False
+        return (
+            state,
+            _error(
+                "needs_revalidation",
+                "step evidence requires revalidation before close-out",
+            ),
+            1,
+            False,
+        )
     caller_result = request.get("result")
     processed = _process_checks(request.get("checks", []))
     evidence_error = _validate_check_evidence(processed)
     if evidence_error:
         return state, evidence_error, 1, False
-    if caller_result == "ready" and processed and all(check["status"] == "passed" for check in processed):
+    if (
+        caller_result == "ready"
+        and processed
+        and all(check["status"] == "passed" for check in processed)
+    ):
         error = _readiness_error(state, processed, request.get("hashes", {}))
         if error:
             return state, error, 1, False
     state["close_out"]["checks"] = processed
-    if caller_result == "ready" and processed and all(check["status"] == "passed" for check in processed):
+    if (
+        caller_result == "ready"
+        and processed
+        and all(check["status"] == "passed" for check in processed)
+    ):
         state["close_out"]["status"] = "ready"
         state["close_out"]["final_hashes"] = request.get("hashes", {})
         state["close_out"].pop("reason", None)
@@ -1074,7 +1477,9 @@ def _is_string_list(value):
 
 
 def _is_step_id(value):
-    return (type(value) is int and value > 0) or (isinstance(value, str) and bool(value))
+    return (type(value) is int and value > 0) or (
+        isinstance(value, str) and bool(value)
+    )
 
 
 def _is_step_id_list(value):
@@ -1082,7 +1487,9 @@ def _is_step_id_list(value):
 
 
 def _is_string_map(value):
-    return isinstance(value, dict) and all(isinstance(key, str) and isinstance(item, str) for key, item in value.items())
+    return isinstance(value, dict) and all(
+        isinstance(key, str) and isinstance(item, str) for key, item in value.items()
+    )
 
 
 def _is_object_list(value):
@@ -1094,11 +1501,21 @@ def _is_check_list(value):
         return False
     for check in value:
         if (
-            ("kind" in check and check["kind"] not in ("auto", "manual", "planned", "exempt"))
-            or ("exit_status" in check and check["exit_status"] is not None and type(check["exit_status"]) is not int)
+            (
+                "kind" in check
+                and check["kind"] not in ("auto", "manual", "planned", "exempt")
+            )
+            or (
+                "exit_status" in check
+                and check["exit_status"] is not None
+                and type(check["exit_status"]) is not int
+            )
             or ("timed_out" in check and not isinstance(check["timed_out"], bool))
             or ("argv" in check and not _is_string_list(check["argv"]))
-            or any(field in check and not isinstance(check[field], str) for field in ("cwd", "log_path"))
+            or any(
+                field in check and not isinstance(check[field], str)
+                for field in ("cwd", "log_path")
+            )
             or ("input_hashes" in check and not _is_string_map(check["input_hashes"]))
         ):
             return False
@@ -1108,7 +1525,10 @@ def _is_check_list(value):
 def _is_processed_check_list(value):
     return (
         _is_check_list(value)
-        and all(check.get("status") in ("passed", "failed", "needs-manual-check", "gap") for check in value)
+        and all(
+            check.get("status") in ("passed", "failed", "needs-manual-check", "gap")
+            for check in value
+        )
         and _validate_check_evidence(value) is None
     )
 
@@ -1120,9 +1540,18 @@ def _is_amendment(value):
         and _is_nullable_string(value["prior_digest"])
         and _is_nullable_string(value["decision"])
         and isinstance(value.get("replacement_digest"), str)
-        and all(_is_string_list(value.get(field)) for field in ("prior_criteria", "new_criteria"))
-        and all(_is_string_map(value.get(field)) for field in ("prior_criterion_text", "criterion_text"))
-        and all(_is_step_id_list(value.get(field)) for field in ("affected_steps", "invalidated"))
+        and all(
+            _is_string_list(value.get(field))
+            for field in ("prior_criteria", "new_criteria")
+        )
+        and all(
+            _is_string_map(value.get(field))
+            for field in ("prior_criterion_text", "criterion_text")
+        )
+        and all(
+            _is_step_id_list(value.get(field))
+            for field in ("affected_steps", "invalidated")
+        )
     )
 
 
@@ -1164,7 +1593,10 @@ NESTED_FIELD_SHAPES = {
 def _validate_payload_fields(command, request):
     validators = {
         "step_ids": _is_step_id_list,
-        "step_dependencies": lambda value: isinstance(value, dict) and all(_is_step_id_list(deps) for deps in value.values()),
+        "step_dependencies": lambda value: (
+            isinstance(value, dict)
+            and all(_is_step_id_list(deps) for deps in value.values())
+        ),
         "step": _is_step_id,
         "criteria": _is_string_list,
         "new_criteria": _is_string_list,
@@ -1178,13 +1610,24 @@ def _validate_payload_fields(command, request):
         "expected_revision": _is_nonnegative_integer,
     }
     for field in (
-        "owner", "previous_owner", "digest", "replacement_digest",
-        "prior_head", "handback", "outcome", "result", "authorization",
+        "owner",
+        "previous_owner",
+        "digest",
+        "replacement_digest",
+        "prior_head",
+        "handback",
+        "outcome",
+        "result",
     ):
         validators[field] = lambda value: isinstance(value, str)
+    validators["authorization"] = lambda value: (
+        value is None or value in ("approve", "reject")
+    )
     for field in ("prior_digest", "reason", "decision"):
         validators[field] = _is_nullable_string
-    consumed = set(COMMANDS[command]["required"] + COMMANDS[command]["optional"]) | {"expected_revision"}
+    consumed = set(COMMANDS[command]["required"] + COMMANDS[command]["optional"]) | {
+        "expected_revision"
+    }
     for field in consumed & request.keys():
         if field in validators and not validators[field](request[field]):
             return _error("usage", f"{field} has an invalid type or value")
@@ -1199,7 +1642,9 @@ def _validate_payload_fields(command, request):
                 if field in evidence and not any(
                     FIELD_TYPE_PREDICATES[name](evidence[field]) for name in shape
                 ):
-                    return _error("usage", f"evidence.{field} has an invalid type or value")
+                    return _error(
+                        "usage", f"evidence.{field} has an invalid type or value"
+                    )
     return None
 
 
@@ -1218,14 +1663,18 @@ def _openspec_refusal(identity):
     if not plan_module.is_openspec_repo(root):
         return None
     openspec_path = os.path.join(os.path.realpath(root), "openspec")
-    return _error("openspec_project", f"{plan_module.OPENSPEC_REFUSAL}: {openspec_path}")
+    return _error(
+        "openspec_project", f"{plan_module.OPENSPEC_REFUSAL}: {openspec_path}"
+    )
 
 
 def run(command, request, state_root):
     if command not in KNOWN_COMMANDS:
         return 2, _error("usage", f"unknown command: {command}")
     if not isinstance(request, dict) or "identity" not in request:
-        return 2, _error("usage", "request must be a JSON object with an identity field")
+        return 2, _error(
+            "usage", "request must be a JSON object with an identity field"
+        )
     error = _validate_request(command, request)
     if error:
         return (2 if error["error"]["code"] == "usage" else 1), error
@@ -1238,7 +1687,11 @@ def run(command, request, state_root):
         return 1, openspec_error
     key = state_key(identity)
     state_path, lock_path = _state_paths(state_root, key)
-    init_lock = _locked(Path(state_root) / "init.lock", exclusive=True) if command == "init" else nullcontext()
+    init_lock = (
+        _locked(Path(state_root) / "init.lock", exclusive=True)
+        if command == "init"
+        else nullcontext()
+    )
 
     with init_lock:
         with _locked(lock_path, exclusive=(command != "show")):
@@ -1247,12 +1700,19 @@ def run(command, request, state_root):
                 return exit_code, payload
             if not state_path.exists():
                 if _find_conflicting_identity(state_root, identity, key):
-                    return 1, _error("identity_mismatch", "identity conflicts with existing state for a different plan or worktree")
+                    return 1, _error(
+                        "identity_mismatch",
+                        "identity conflicts with existing state for a different plan or worktree",
+                    )
                 return 1, _error("state_missing", "no state exists for this identity")
             state, error = _load_state(state_path)
             if error:
                 return (2 if error["error"]["code"] == "corrupt_state" else 1), error
-            expected_identity = {**identity, "head": request["prior_head"]} if command == "reconcile-head" else identity
+            expected_identity = (
+                {**identity, "head": request["prior_head"]}
+                if command == "reconcile-head"
+                else identity
+            )
             error = _validate_identity(state, expected_identity)
             if error:
                 return 1, error
@@ -1262,7 +1722,9 @@ def run(command, request, state_root):
             if expected is None:
                 return 1, _error("stale_state", "expected_revision is required")
             if state["revision"] != expected:
-                return 1, _error("stale_state", "expected revision does not match current revision")
+                return 1, _error(
+                    "stale_state", "expected revision does not match current revision"
+                )
             handler = MUTATION_HANDLERS[command]
             new_state, payload, exit_code, write = handler(state, request)
             if write:
@@ -1289,7 +1751,10 @@ def _emit(payload):
 
 
 def _emit_error(code, message, **details):
-    print(json.dumps({"error": {"code": code, "message": message, **details}}), file=sys.stderr)
+    print(
+        json.dumps({"error": {"code": code, "message": message, **details}}),
+        file=sys.stderr,
+    )
 
 
 def main(argv):
@@ -1297,7 +1762,9 @@ def main(argv):
         _emit({"commands": describe_commands()})
         return 0
     if len(argv) != 3 or argv[0] != "--state-root":
-        _emit_error("usage", "usage: run_state.py [--state-root <dir> <command> | describe]")
+        _emit_error(
+            "usage", "usage: run_state.py [--state-root <dir> <command> | describe]"
+        )
         return 2
     state_root = argv[1]
     command = argv[2]
@@ -1305,7 +1772,10 @@ def main(argv):
         _emit_error("usage", f"unknown command: {command}")
         return 2
     if getattr(sys.stdin, "isatty", lambda: False)():
-        _emit_error("usage", "stdin must contain a JSON request; interactive input is not supported")
+        _emit_error(
+            "usage",
+            "stdin must contain a JSON request; interactive input is not supported",
+        )
         return 2
     try:
         request = json.load(sys.stdin)

@@ -4,7 +4,7 @@
 
 `STYLE-CODE-STYLE-2` Every section here is 🔵 Style; a review suggests a concrete correction, the implementation workflow owns edits, bandable rules belong in code-design or the review skill's category table.
 
-`STYLE-CODE-STYLE-3` Mechanically gated families are named in the verified gate report of the review workflow's style gate; a reviewer holding a verified gate report skips exactly those families.
+`STYLE-CODE-STYLE-3` Mechanically gated families are named in the verified gate report of the review workflow's style gate; a reviewer holding a verified gate report skips only the rule coverage that report proves.
 
 ## Comments
 
@@ -31,6 +31,6 @@
 
 ## Imports
 
-`STYLE-IMPORTS-1` Mechanically gated: covered by `goimports` per the `RULE_FAMILY_COVERAGE` table.
+`STYLE-IMPORTS-1` Bare `goimports` in `RULE_FAMILY_COVERAGE` covers standard-library vs third-party import formatting only; `style-reviewer` still checks four-block organization and module separation (`STYLE-IMPORTS-2`) unless local prefixes are configured in `.style-gate.json`.
 
 - `STYLE-IMPORTS-2` Go imports come in four blank-line-separated blocks, in order: standard library, public third-party, the organization's own private modules, then this module's packages; no repeats

@@ -47,8 +47,7 @@ def event_error(entry):
     if seconds < 0:
         return 'seconds is negative'
     for field in OPTIONAL_TEXT_FIELDS:
-        if field in entry and (not isinstance(entry[field], str)
-                               or not entry[field]):
+        if field in entry and (not isinstance(entry[field], str) or not entry[field]):
             return field + ' is not a non-empty string'
     try:
         timestamp = parse_timestamp(entry['ts'])
@@ -73,7 +72,7 @@ def collect_events(log_path):
             total_lines += 1
             try:
                 entry = json.loads(raw_line)
-            except ValueError:
+            except (ValueError, RecursionError):
                 skipped_lines += 1
                 continue
             if event_error(entry):
@@ -95,8 +94,7 @@ def build_usage_report(events, skipped_lines, total_lines):
     for entry in events:
         plugin = entry['plugin']
         plugin_counts[plugin] = plugin_counts.get(plugin, 0) + 1
-        durations = surface_durations.setdefault(
-            (plugin, entry['event']), [])
+        durations = surface_durations.setdefault((plugin, entry['event']), [])
         durations.append(entry['seconds'])
         if 'round_kind' in entry:
             rounds_by_run.setdefault(entry['run'], []).append(entry)
@@ -129,13 +127,13 @@ def render_usage_report(log_path, usage_report):
         lines.append(f'  {plugin}: {count}')
     lines.append('')
     lines.append('invocations by surface: count, p50 seconds, p95 seconds')
-    for (plugin, event), durations in sorted(
-            usage_report['surface_durations'].items()):
+    for (plugin, event), durations in sorted(usage_report['surface_durations'].items()):
         ordered = sorted(durations)
         p50 = nearest_rank(ordered, 50)
         p95 = nearest_rank(ordered, 95)
-        lines.append(f'  {plugin} / {event}: {len(ordered)}, '
-                     f'p50 {p50:.3f}, p95 {p95:.3f}')
+        lines.append(
+            f'  {plugin} / {event}: {len(ordered)}, p50 {p50:.3f}, p95 {p95:.3f}'
+        )
     lines.append('')
     lines.append('rounds per run')
     for run, rounds in usage_report['rounds_by_run'].items():
@@ -146,26 +144,33 @@ def render_usage_report(log_path, usage_report):
     for run, dispatches in usage_report['dispatches_by_run'].items():
         pairs = ', '.join(
             f"{entry.get('role', '-')}={entry.get('model', '-')}"
-            for entry in dispatches)
+            for entry in dispatches
+        )
         lines.append(f'  {run}: {pairs}')
     return '\n'.join(lines)
 
 
 def build_parser():
     parser = argparse.ArgumentParser(prog='metrics-report.py')
-    parser.add_argument('usage_log', nargs='?', help=(
-        'usage.jsonl to read; defaults to $AGENTS_HOME/metrics/usage.jsonl'))
+    parser.add_argument(
+        'usage_log',
+        nargs='?',
+        help=('usage.jsonl to read; defaults to $AGENTS_HOME/metrics/usage.jsonl'),
+    )
     return parser
 
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
-    log_path = (Path(args.usage_log) if args.usage_log
-                else default_usage_log_path())
+    log_path = Path(args.usage_log) if args.usage_log else default_usage_log_path()
     if not log_path.is_file():
         print(f'usage log not found: {log_path}', file=sys.stderr)
         return 1
-    events, skipped_lines, total_lines = collect_events(log_path)
+    try:
+        events, skipped_lines, total_lines = collect_events(log_path)
+    except OSError as error:
+        print(f'cannot read usage log {log_path}: {error}', file=sys.stderr)
+        return 1
     usage_report = build_usage_report(events, skipped_lines, total_lines)
     print(render_usage_report(log_path, usage_report))
     return 0

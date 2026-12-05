@@ -3,7 +3,6 @@ import argparse
 import collections
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -15,6 +14,10 @@ import sys
 import tempfile
 import threading
 import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import _metrics
 
 MODE_FORMAT = 'format'
 MODE_LINT = 'lint'
@@ -64,7 +67,7 @@ def _ruff_configured(path):
         if not pyproject.is_file():
             continue
         try:
-            if '[tool.ruff' in pyproject.read_text():
+            if '[tool.ruff' in pyproject.read_text(encoding='utf-8'):
                 return True
         except OSError:
             continue
@@ -189,6 +192,10 @@ def _validate_template(name, key, template):
             raise ValueError(
                 f'{REPO_CONFIG_NAME}: {name}.{key} must not contain host user paths'
             )
+    if not template or not template[0].strip():
+        raise ValueError(
+            f'{REPO_CONFIG_NAME}: {name}.{key} must be a nonempty list with a nonempty executable'
+        )
 
 
 def load_tool_config(repo):
@@ -196,7 +203,7 @@ def load_tool_config(repo):
     if not path.is_file():
         return {}
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding='utf-8'))
     except ValueError as error:
         raise ValueError(f'{REPO_CONFIG_NAME} is not valid JSON: {error}') from error
     if not isinstance(data, dict) or not isinstance(data.get('tools'), dict):
@@ -208,6 +215,26 @@ def load_tool_config(repo):
             raise ValueError(
                 f'{REPO_CONFIG_NAME}: {name} settings must be a JSON object'
             )
+        if 'mode' in settings and settings['mode'] not in (MODE_FORMAT, MODE_LINT):
+            raise ValueError(
+                f'{REPO_CONFIG_NAME}: {name}.mode must be "format" or "lint"'
+            )
+        if 'extensions' in settings:
+            extensions = settings['extensions']
+            if (
+                not isinstance(extensions, list)
+                or not extensions
+                or any(not isinstance(item, str) or not item for item in extensions)
+            ):
+                raise ValueError(
+                    f'{REPO_CONFIG_NAME}: {name}.extensions must be a nonempty list of nonempty strings'
+                )
+        if 'strip_prefix' in settings:
+            strip_prefix = settings['strip_prefix']
+            if strip_prefix is not None and not isinstance(strip_prefix, str):
+                raise ValueError(
+                    f'{REPO_CONFIG_NAME}: {name}.strip_prefix must be a string or null'
+                )
         for key in ('write', 'check'):
             template = settings.get(key)
             if template is not None:
@@ -858,8 +885,8 @@ def parse_args(argv):
     if args.files_from is not None:
         message = '--files-from must carry a JSON list of file paths'
         try:
-            data = json.loads(args.files_from.read_text())
-        except json.JSONDecodeError as error:
+            data = json.loads(args.files_from.read_text(encoding='utf-8'))
+        except (json.JSONDecodeError, UnicodeDecodeError) as error:
             raise ValueError(message) from error
         if not isinstance(data, list) or not all(
             isinstance(item, str) for item in data
@@ -871,62 +898,8 @@ def parse_args(argv):
     return args.repo, names, args.check_only, False
 
 
-def _version_key(path):
-    parts = path.parents[1].name.split('.')
-    if not all(part.isdigit() for part in parts):
-        return ()
-    return tuple(int(part) for part in parts)
-
-
-def _cache_recorder():
-    candidates = (
-        Path(__file__).resolve().parents[3].glob('usage-metrics/*/scripts/metrics.py')
-    )
-    return max(candidates, key=_version_key, default=None)
-
-
-def _recorder_module():
-    explicit = os.environ.get('AGENTS_METRICS_MODULE')
-    if explicit:
-        source = Path(explicit).expanduser()
-        if not source.is_file():
-            return None
-    else:
-        source = (
-            Path(__file__).resolve().parents[2]
-            / 'usage-metrics'
-            / 'scripts'
-            / 'metrics.py'
-        )
-        if not source.is_file():
-            source = _cache_recorder()
-            if source is None:
-                home = Path(
-                    os.environ.get('AGENTS_HOME') or str(Path.home() / '.agents')
-                )
-                source = home / 'plugins' / 'usage-metrics' / 'scripts' / 'metrics.py'
-            if not source.is_file():
-                return None
-    try:
-        specification = importlib.util.spec_from_file_location(
-            'usage_metrics_recorder', source
-        )
-        module = importlib.util.module_from_spec(specification)
-        specification.loader.exec_module(module)
-    except Exception:
-        return None
-    return module
-
-
 def _record_run(status, started):
-    if os.environ.get('AGENTS_METRICS') == 'off':
-        return
-    try:
-        module = _recorder_module()
-        if module is not None:
-            module.record('code-flow', 'style-gate', status, time.monotonic() - started)
-    except Exception:
-        pass
+    _metrics.record_run('style-gate', status, started, __file__)
 
 
 def main(argv=None):

@@ -25,14 +25,7 @@ python3 -m pip install -r requirements.txt
 
 Claude Code and Codex add the marketplace from the GitHub repository, and Pi
 installs the repository as one package. The install commands are in their
-sections below:
-
-```sh
-claude plugin marketplace add phil0v/agents-kit
-codex plugin marketplace add phil0v/agents-kit
-pi install npm:pi-subagents
-pi install git:github.com/phil0v/agents-kit
-```
+sections below.
 
 Install `usage-metrics` together with `local-guards` and `code-flow`: their
 copies find the recorder in the same plugin cache. Without it, usage recording
@@ -50,18 +43,22 @@ git clone https://github.com/phil0v/agents-kit.git
 
 Run every command below from the clone root; paths are relative to it. Set
 `AGENTS_HOME` to the clone path: the hooks and scripts read it to locate the
-recorder and the usage log.
+recorder in `$AGENTS_HOME/plugins/usage-metrics/` and the usage log in
+`$AGENTS_HOME/metrics/usage.jsonl`. Without `AGENTS_HOME`, both default to
+`~/.agents`.
 
 #### Harnesses that read `~/.agents/skills/`
 
 Codex USER scope, Pi, and Delta read `~/.agents/skills/`; the package skills
 need no plugin installation there. Skip these links for Pi when the repository
-is installed as its Pi package: Pi would load two copies. Copying an
+is installed as its Pi package: Pi scans that directory at startup as an Agent
+Skills path and would load two copies. Copying an
 individual workflow directory
 omits sibling skills, roles, references, and scripts, so keep the complete
-clone. To expose the standalone `retro` and `review-fix` skills, the `code-flow`
-workflow skills, the `code-quality` review skills, and the `usage-metrics`
-report skill to these readers, link them into `~/.agents/skills/`:
+clone. To expose the standalone `research`, `diagnose-bug`, `retro`, and
+`review-fix` skills, the `code-flow` workflow skills, the `code-quality` review
+skills, and the `usage-metrics` report skill to these readers, link them into
+`~/.agents/skills/`:
 
 ```sh
 mkdir -p ~/.agents/skills
@@ -97,12 +94,14 @@ Codex cache find the recorder in the sibling `usage-metrics` copy of the cache.
 
 Codex scans `$HOME/.agents/skills/` as its USER scope and follows symlinked
 skill directories. The `code-flow` workflow skills load globally from
-`~/.agents/skills/` through the links above. The `code-flow` plugin
-manifest registers only its hooks (`hooks/codex.json`): edit checks on
-`apply_patch`. The `code-quality` plugin serves its `code-reviewer` skill
+`~/.agents/skills/` through the links above. In `code-flow`,
+`.codex-plugin/plugin.json` registers `hooks/codex.json` (edit checks on
+`apply_patch`), and root `plugin.json` stays absent so Codex loads
+`.codex-plugin/plugin.json`. The `code-quality` plugin serves its `code-reviewer` skill
 from the Codex cache; the package has no Codex hooks or agent forms. The
 `code-flow` roles remain available through `~/.agents/skills/`. Workflows
-dispatch them as resources from the package root (`roles/*.toml` through
+dispatch them as resources from the package root
+(`harnesses/codex/*.toml` through
 the skills' `references/dispatch.md`), never as plugin-registered native
 agents.
 
@@ -121,11 +120,13 @@ With a local clone, add its path as the marketplace instead:
 
 Verify the guard hooks through `/hooks` in a session. Claude Code receives the
 package skills through the plugins, so the package skills need no symlinks.
-The standalone `retro` and `review-fix` skills belong to no plugin: link them
-from the clone root:
+The standalone `research`, `diagnose-bug`, `retro`, and `review-fix` skills
+belong to no plugin: link them from the clone root:
 
 ```sh
 mkdir -p ~/.claude/skills
+ln -sfn "$PWD/skills/research" ~/.claude/skills/research
+ln -sfn "$PWD/skills/diagnose-bug" ~/.claude/skills/diagnose-bug
 ln -sfn "$PWD/skills/retro" ~/.claude/skills/retro
 ln -sfn "$PWD/skills/review-fix" ~/.claude/skills/review-fix
 ```
@@ -147,8 +148,9 @@ the `code-flow` roles, and the `local-guards` hooks extension. To install one
 package alone, use its path: `pi install ./plugins/code-flow` or
 `pi install ./plugins/local-guards`.
 
-Do not also link the same skills into `~/.agents/skills/`: Pi scans that
-directory at startup as an Agent Skills path and would load two copies. Run
+Do not also link the same skills into `~/.agents/skills/`; see
+[Harnesses that read `~/.agents/skills/`](#harnesses-that-read-agentsskills).
+Run
 `/reload` to refresh a running session. The legacy `skills`
 list in `~/.pi/agent/settings.json` from the pre-package `wire.sh` flow points
 into the same tree. You can remove that legacy list.
@@ -197,7 +199,7 @@ JSON configuration.
 
 #### Copied plugin installation
 
-`agy plugin install` takes a directory only. Install all four packages from the
+`agy plugin install` takes a directory only. Install all five packages from the
 clone:
 
 ```sh
@@ -210,16 +212,15 @@ agy plugin install ./plugins/usage-metrics
 
 `agy plugin install` copies each plugin into `~/.gemini/config/plugins/<name>/`.
 After `git pull`, run those five `agy plugin install` commands
-again to update the copied plugins. `local-guards` uses
-`plugins/local-guards/.antigravity-plugin/plugin.json` and root
-`plugins/local-guards/hooks.json`. Root `plugin.json` stays absent in
-`local-guards`, so Codex keeps loading `.codex-plugin/plugin.json`. `code-flow`
-ships its edit checks in root `plugins/code-flow/hooks.json` under the `code-flow`
-key. The `agy-agents` package carries the six agent forms;
-Antigravity discovers them through the package's `agents/` folder.
-`usage-metrics` adds no agents or hooks of its own. Install it to keep the
-recorder adjacent to the installed `local-guards` and `code-flow` copies. Its
-`metrics-report` skill loads globally through the `~/.agents/skills/` links.
+again to update the copied plugins. `code-flow` ships its edit checks in root
+`plugins/code-flow/hooks.json` under the `code-flow` key. For the manifest that
+each harness reads, see
+[Other Agent Plugins clients](#other-agent-plugins-clients).
+The `agy-agents` package carries the seven agent forms; Antigravity discovers
+them through the package's `agents/` folder. `usage-metrics` adds no agents or
+hooks of its own. Install it to keep the recorder adjacent to the installed
+`local-guards` and `code-flow` copies; Antigravity discovers its
+`metrics-report` skill directly from the installed `usage-metrics` plugin.
 
 #### Live registration via `plugins.json` and `skills.json`
 
@@ -237,7 +238,7 @@ scans each `entries` directory one level deep:
 ```
 
 Add `include_only` or `exclude` to the entry if you want only a subset of the
-four plugins.
+five plugins.
 
 To register your own standalone skills from `~/.agents/skills`, configure
 `~/.gemini/config/skills.json` and exclude the linked package skills.
@@ -250,7 +251,9 @@ plugins:
     {
       "path": "~/.agents/skills",
       "exclude": [
+        "architecture-survey",
         "code-reviewer",
+        "design-new",
         "metrics-report",
         "plan-do",
         "plan-new",
@@ -284,9 +287,9 @@ agy plugin validate --strict ./plugins/usage-metrics
 agy plugin list --json
 ```
 
-`agy plugin list --json` lists `code-flow` with 9 skills and `agy-agents`
-with the six agents
-(`worker`, `plan-reviewer`,
+`agy plugin list --json` lists `code-flow` with 11 skills and `agy-agents`
+with the seven agents
+(`worker`, `design-reviewer`, `plan-reviewer`,
 `spec-reviewer`, `reviewer`, `style-reviewer`,
 `tool-runner`). Those definitions set `mainAgent: false`, so they do
 not appear in `agy agents`.
@@ -329,13 +332,13 @@ live.
 
 ### Empryo
 
-Empryo (`empryo` 3.14.2-beta) registration installs only the six `code-flow-*`
+Empryo (`empryo` 3.14.2-beta) registration installs only the seven `code-flow-*`
 agent definitions. Execution of read-only `code-flow` reviews is currently
 blocked (see below).
 
 #### Registration, update, and discovery
 
-Register the six generated Empryo forms in `~/.empryo/agents/`:
+Register the seven generated Empryo forms in `~/.empryo/agents/`:
 
 ```sh
 python3 ./plugins/code-flow/scripts/install-empryo-agents.py
@@ -352,7 +355,7 @@ Verify headless discovery without invoking a model:
 empryo --headless --profile nonexistent-profile-check "probe"
 ```
 
-The missing-profile output lists all six `code-flow-*` agents.
+The missing-profile output lists all seven `code-flow-*` agents.
 
 #### Stale links, collisions, and shadowing
 
@@ -379,15 +382,20 @@ mode. Use report_finding to suggest changes instead."`). Do not use Empryo for
 
 ### Other Agent Plugins clients
 
-Each package contains a portable `plugin.json` manifest at its root. Use the
-client's own installation and discovery mechanism, then verify resource access
-and runtime capabilities separately. A portable manifest does not register the
-workflow's bundled TOML roles in an arbitrary client.
+Hook-free packages carry a portable `plugin.json` manifest at their root;
+`code-flow` and `local-guards` omit root `plugin.json` so it does not shadow
+`.codex-plugin/plugin.json` in Codex. Their hooks register per harness:
+`.claude-plugin/plugin.json` for Claude Code, `.codex-plugin/plugin.json` for
+Codex, and root `hooks.json` for Antigravity. In Pi, `local-guards` loads its
+hook extension from `package.json`. Use the client's own installation and
+discovery mechanism, then verify resource access and runtime capabilities
+separately. A portable manifest does not register the workflow's bundled TOML
+roles in an arbitrary client.
 
 ## Workflow installation boundaries
 
-Keep the full package, including sibling skills, `roles/`,
-`harnesses/`, `standards/`, `references/`, `scripts/`, skill-local helpers,
+Keep the full package, including sibling skills, `harnesses/`,
+`standards/`, `references/`, `scripts/`, skill-local helpers,
 and `harnesses/mapping.json`. Antigravity dispatch additionally needs the
 `agy-agents` package. Resolve the loaded
 `SKILL.md` through symlinks before deriving its package root. The
@@ -407,7 +415,7 @@ not a client's discovery or live dispatch.
 | Pi, root package | Skills of all packages, `code-flow` roles, `local-guards` hooks extension, and `pi-subagents`. | Verify loaded roles, mapped provider/models, `thinking` effort, and tools. Schema and launch-path inspection covers installed `pi-subagents` 0.84.0. Live role dispatch remains unverified. |
 | Pi, roles package only (`pi install ./plugins/code-flow`) | The package manifest contributes roles, not skills. | Supply the `~/.agents/skills/` links or another verified skill-discovery source before invocation. Role installation alone does not establish discovery. Live execution remains unverified. |
 | Delta, global skills plus resolver mapping | Complete package links in `~/.agents/skills/`; `--harness delta` resolves runtime-default profiles without forms. | Dispatch requires Delta's subthread spawn with role-matched profiles. A smoke dispatch verified profile selection, tool grants, and handback. Full workflow execution remains unverified. |
-| Antigravity, plugin (`agy plugin install` or `plugins.json`) | Complete package skills, `local-guards` and `code-flow` hooks, and the six subagents of the `agy-agents` package (`--harness antigravity`). | A one-off `agy --print` launch with `code-flow-reviewer` ran read-only using `read_file`, `run_command`, `manage_task`, and `send_message`, with no `write_file` or `edit_file`. `local-guards` `PreToolUse` hooks blocked `git push` and wrote branch backup refs; edit checks validated config files before they moved to `code-flow`. `PostToolUse` `stderr` diagnostics do not reach the agent in Antigravity 1.5.14. Full delegated workflows remain unverified. |
+| Antigravity, plugin (`agy plugin install` or `plugins.json`) | Complete package skills, `local-guards` and `code-flow` hooks, and the seven subagents of the `agy-agents` package (`--harness antigravity`). | A one-off `agy --print` launch with `code-flow-reviewer` ran read-only using `read_file`, `run_command`, `manage_task`, and `send_message`, with no `write_file` or `edit_file`. `local-guards` `PreToolUse` hooks blocked `git push` and wrote branch backup refs; edit checks validated config files before they moved to `code-flow`. `PostToolUse` `stderr` diagnostics do not reach the agent in Antigravity 1.5.14. Full delegated workflows remain unverified. |
 | Empryo, agent symlinks (`~/.empryo/agents/`) | File symlinks to `plugins/code-flow/harnesses/empryo/code-flow-*.md`. | Registration and headless discovery passed for all six `code-flow-*` agents. Execution is blocked on Empryo 3.14.2-beta because `code-flow-reviewer` (`mode: explore`) denies shell execution for `git --no-pager diff`. Empryo remains unlisted in `harnesses/mapping.json`. |
 | Other skill readers / portable plugins | Reader-specific discovery plus the full package closure. | A verified adapter must start fresh independent agents, select required models and supported effort, and return complete handbacks. It must also apply canonical instructions and declared tools. A missing required capability blocks execution, and unavailable probes remain unverified. |
 | Individual workflow directory | Discoverable skill text may exist without its package. | This layout is unsupported because sibling workflows, roles, references, or scripts are missing. A broken skill link cannot resolve the skill. |
@@ -450,50 +458,33 @@ python3 -m unittest discover -s tests -v
 
 ## Update
 
-For marketplace installs:
+For marketplace installs, refresh the marketplace, then repeat the install
+commands of the [Codex](#codex) and [Claude Code](#claude-code) sections with
+their update verbs:
 
 ```sh
 codex plugin marketplace upgrade phil0v
-codex plugin add code-quality@phil0v
-codex plugin add code-flow@phil0v
-codex plugin add local-guards@phil0v
-codex plugin add usage-metrics@phil0v
+codex plugin add <package>@phil0v
 claude plugin marketplace update phil0v
-claude plugin update code-quality@phil0v
-claude plugin update code-flow@phil0v
-claude plugin update local-guards@phil0v
-claude plugin update usage-metrics@phil0v
-```
-
-For a local clone:
-
-```sh
-git pull
-codex plugin add code-quality@phil0v
-codex plugin add code-flow@phil0v
-codex plugin add local-guards@phil0v
-codex plugin add usage-metrics@phil0v
-claude plugin update code-quality@phil0v
-claude plugin update code-flow@phil0v
-claude plugin update local-guards@phil0v
-claude plugin update usage-metrics@phil0v
-pi update --extensions
-agy plugin install ./plugins/code-quality
-agy plugin install ./plugins/code-flow
-agy plugin install ./plugins/agy-agents
-agy plugin install ./plugins/local-guards
-agy plugin install ./plugins/usage-metrics
+claude plugin update <package>@phil0v
 ```
 
 `codex plugin marketplace upgrade` refreshes the snapshot of a Git marketplace;
 a local marketplace installs a copy into the Codex cache.
-`agy plugin install` copies each plugin into `~/.gemini/config/plugins/`. Run
-those install commands again after `git pull`. `~/.gemini/config/plugins.json`,
-`~/.gemini/config/skills.json`, local-path Pi packages, `~/.empryo/agents/`
-symlinks for existing roles, and the `~/.agents/skills/` links reflect the
-pulled tree automatically. Run
-`python3 plugins/code-flow/scripts/install-empryo-agents.py` again if
-you add new Empryo roles.
+
+For a local clone, run `git pull`, then:
+
+- A Codex or Claude Code marketplace that points at the clone holds a copy.
+  Repeat the update commands above for each package.
+- Pi: run `pi update --extensions`. A local-path Pi package reflects the pulled
+  tree automatically.
+- An Antigravity copied installation holds copies. Repeat the `agy plugin
+  install` commands of [Copied plugin installation](#copied-plugin-installation).
+- `~/.gemini/config/plugins.json`, `~/.gemini/config/skills.json`, the
+  `~/.empryo/agents/` symlinks for existing roles, and the `~/.agents/skills/`
+  links reflect the pulled tree automatically. Run
+  `python3 plugins/code-flow/scripts/install-empryo-agents.py` again if you add
+  new Empryo roles.
 
 ## Usage metrics
 

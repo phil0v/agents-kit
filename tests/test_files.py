@@ -25,7 +25,9 @@ YAML_REQUIRED = 'PyYAML is not installed: python3 -m pip install -r requirements
 def repository_files(pattern):
     result = subprocess.run(
         ['git', 'ls-files', '-z'],
-        cwd=REPOSITORY, capture_output=True, text=True,
+        cwd=REPOSITORY,
+        capture_output=True,
+        text=True,
     )
     result.check_returncode()
     return sorted(
@@ -36,7 +38,7 @@ def repository_files(pattern):
 
 
 def frontmatter(path):
-    text = path.read_text()
+    text = path.read_text(encoding='utf-8')
     if not text.startswith('---\n'):
         return None
     end = text.find('\n---\n', 4)
@@ -49,7 +51,7 @@ def frontmatter(path):
 class YamlFrontmatterTest(unittest.TestCase):
     def test_frontmatter_parses_everywhere(self):
         for path in repository_files('*.md'):
-            if not path.read_text().startswith('---\n'):
+            if not path.read_text(encoding='utf-8').startswith('---\n'):
                 continue
             with self.subTest(path=str(path.relative_to(REPOSITORY))):
                 data = frontmatter(path)
@@ -63,62 +65,100 @@ class YamlFrontmatterTest(unittest.TestCase):
                 self.assertEqual(data.get('name'), path.parent.name)
                 self.assertIsInstance(data.get('description'), str)
                 self.assertTrue(data.get('description'))
-                if 'version' not in data:
-                    self.assertIsInstance(data.get('argument-hint'), str)
-                    self.assertTrue(data.get('argument-hint').strip())
+                self.assertIsInstance(data.get('argument-hint'), str)
+                self.assertTrue(data.get('argument-hint').strip())
 
     def test_agent_forms_declare_name_description_and_model(self):
-        forms = sorted((REPOSITORY / 'plugins/code-flow/harnesses').glob('*/*.md'))
-        self.assertTrue(forms)
+        roles = {path.stem for path in repository_files('roles/*.toml')}
+        self.assertTrue(roles)
+        managed_stems = roles | {f'code-flow-{name}' for name in roles}
+        directories = [
+            *(
+                path
+                for path in sorted(
+                    (REPOSITORY / 'plugins/code-flow/harnesses').iterdir()
+                )
+                if path.is_dir()
+            ),
+            REPOSITORY / 'plugins/agy-agents/agents',
+        ]
+        forms = sorted(
+            path
+            for directory in directories
+            for path in directory.glob('*.md')
+            if path.stem in managed_stems
+        )
+        self.assertEqual(len(forms), len(roles) * 4)
         for path in forms:
             data = frontmatter(path)
             with self.subTest(form=str(path.relative_to(REPOSITORY))):
                 self.assertIsInstance(data, dict)
                 self.assertEqual(data.get('name'), path.stem)
                 self.assertIsInstance(data.get('description'), str)
+                self.assertTrue(data.get('description'))
                 self.assertIsInstance(data.get('model'), str)
+                self.assertTrue(data.get('model'))
 
 
 class JsonSyntaxTest(unittest.TestCase):
     def test_every_json_file_parses(self):
         for path in repository_files('*.json'):
             with self.subTest(path=str(path.relative_to(REPOSITORY))):
-                json.loads(path.read_text())
+                json.loads(path.read_text(encoding='utf-8'))
 
 
 class TomlAgentsTest(unittest.TestCase):
     @unittest.skipUnless(tomllib is not None, TOMLLIB_REQUIRED)
     def test_agent_toml_files_parse_with_expected_keys(self):
-        agents = sorted(repository_files('plugins/code-flow/roles/*.toml'))
+        agents = sorted(repository_files('roles/*.toml'))
         self.assertTrue(agents)
         for path in agents:
             with self.subTest(path=path.name):
-                values = tomllib.loads(path.read_text())
-                self.assertEqual(set(values), {
-                    'name', 'description', 'model',
-                    'model_reasoning_effort', 'developer_instructions',
-                })
+                values = tomllib.loads(path.read_text(encoding='utf-8'))
+                self.assertEqual(
+                    set(values),
+                    {
+                        'name',
+                        'description',
+                        'model',
+                        'model_reasoning_effort',
+                        'developer_instructions',
+                    },
+                )
 
 
 class ShellSyntaxTest(unittest.TestCase):
-    def test_guard_scripts_parse(self):
-        for path in sorted((REPOSITORY / 'plugins/local-guards/scripts').glob('*.sh')):
-            with self.subTest(path=path.name):
-                result = subprocess.run(['bash', '-n', str(path)],
-                                        capture_output=True, text=True)
+    def test_shell_scripts_parse(self):
+        paths = repository_files('*.sh')
+        self.assertTrue(paths)
+        for path in paths:
+            with self.subTest(path=str(path.relative_to(REPOSITORY))):
+                result = subprocess.run(
+                    ['bash', '-n', str(path)], capture_output=True, text=True
+                )
                 self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class StyleGateTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which('ruff') is not None, 'ruff is required')
-    @unittest.skipUnless((REPOSITORY / '.style-gate.json').is_file(), '.style-gate.json is required')
+    @unittest.skipUnless(
+        (REPOSITORY / '.style-gate.json').is_file(), '.style-gate.json is required'
+    )
     def test_repository_passes_its_style_gate(self):
         files = repository_files('*.py')
         self.assertTrue(files)
         gate = REPOSITORY / 'plugins/code-flow/scripts/style-gate.py'
         result = subprocess.run(
-            [sys.executable, str(gate), '--repo', str(REPOSITORY), '--check-only', *map(str, files)],
-            capture_output=True, text=True,
+            [
+                sys.executable,
+                str(gate),
+                '--repo',
+                str(REPOSITORY),
+                '--check-only',
+                *map(str, files),
+            ],
+            capture_output=True,
+            text=True,
             env=dict(os.environ, AGENTS_METRICS='off'),
         )
         try:

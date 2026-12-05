@@ -1,14 +1,14 @@
 ---
 name: spec-list
 description: List active OpenSpec changes grouped by progress and draft status, and manage a named change's metadata through the set-metadata script arguments --priority P0|P1|P2|P3, --created YYYY-MM-DD, and --draft true|false. Use for an inventory of changes or for setting metadata on an active change.
-argument-hint: "[<change> --priority P0|P1|P2|P3] [--created YYYY-MM-DD] [--draft true|false] [--full] [--short] [--batch]"
+argument-hint: "[--full | --short | --batch] | [<change> [--priority P0|P1|P2|P3] [--created YYYY-MM-DD] [--draft true|false]]"
 ---
 
 # List active OpenSpec changes and set change metadata
 
 ## Package resources
 
-Resolve the package root from the absolute filesystem path used to load this `SKILL.md`: the file is under `skills/<skill>/SKILL.md`, so the package root is two directories above its containing skill directory. Resolve symlinks first. Keep that root separate from the target repository and its working directory. Resolve `<package>/` paths in this skill against that root.
+Resolve this package root from the absolute filesystem path used to load this `SKILL.md`: the file is under `skills/<skill>/SKILL.md`, so the package root is two directories above its containing skill directory. Resolve symlinks first. Keep that root separate from the target repository and its working directory. If the loader provides only a resource URI, use its package-location metadata. If that location is unavailable, block before you use this skill or its references. Resolve `<package>/` paths in this skill against that root.
 
 ## Listing mode
 

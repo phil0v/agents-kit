@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 import argparse
 import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -9,16 +8,19 @@ import runpy
 import sys
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import _metrics
+
 try:
     import tomllib
 except ModuleNotFoundError:
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
     import _tomli as tomllib
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
-ROUND_KINDS = runpy.run_path(
-    str(PACKAGE_ROOT / 'scripts' / 'review-manifest.py')
-)['ROUND_KINDS']
+ROUND_KINDS = runpy.run_path(str(PACKAGE_ROOT / 'scripts' / 'review-manifest.py'))[
+    'ROUND_KINDS'
+]
 EFFORTS = {
     'codex': {'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'},
     'antigravity': set(),
@@ -35,22 +37,46 @@ def require_text(value, label):
 
 
 class RoleProfiles:
-    def __init__(self, package_root=PACKAGE_ROOT):
+    def __init__(self, package_root=PACKAGE_ROOT, roles_root=None):
         self.roles = {}
-        for path in sorted((package_root / 'roles').glob('*.toml')):
-            role = tomllib.loads(path.read_text())
-            for key in ('name', 'description', 'model', 'model_reasoning_effort', 'developer_instructions'):
+        self.role_sources = {}
+        for path in sorted(
+            (roles_root or package_root / 'harnesses' / 'codex').glob('*.toml')
+        ):
+            source = path.resolve()
+            contents = source.read_bytes()
+            role = tomllib.loads(contents.decode('utf-8'))
+            for key in (
+                'name',
+                'description',
+                'model',
+                'model_reasoning_effort',
+                'developer_instructions',
+            ):
                 require_text(role.get(key), f'{path.name}.{key}')
             if role['name'] != path.stem:
                 raise ValueError(f'role name mismatch: {path}')
             if role['model_reasoning_effort'] not in EFFORTS['codex']:
                 raise ValueError(f'{path.name}: invalid Codex effort')
             self.roles[path.stem] = role
+            self.role_sources[path.stem] = {
+                'path': str(source),
+                'sha256': hashlib.sha256(contents).hexdigest(),
+            }
         if not self.roles:
             raise ValueError('no canonical roles found')
-        self.harnesses = json.loads((package_root / 'harnesses/mapping.json').read_text())
-        if not isinstance(self.harnesses, dict) or set(self.harnesses) != {'antigravity', 'claude', 'delta', 'pi'}:
-            raise ValueError('harness mapping must declare antigravity, claude, delta, and pi')
+        self.harnesses = json.loads(
+            (package_root / 'harnesses/mapping.json').read_text(encoding='utf-8')
+        )
+        if not isinstance(self.harnesses, dict) or set(self.harnesses) != {
+            'antigravity',
+            'claude',
+            'delta',
+            'pi',
+        }:
+            raise ValueError(
+                'harness mapping must declare antigravity, claude, delta, and pi'
+            )
         self.profiles = {'codex': {}, 'agentic': {}}
         for name, role in self.roles.items():
             shared_profile = {
@@ -77,7 +103,9 @@ class RoleProfiles:
         missing = set(self.roles) - set(config['roles'])
         extra = set(config['roles']) - set(self.roles)
         if missing or extra:
-            raise ValueError(f'{harness}: mapping mismatch missing={sorted(missing)} extra={sorted(extra)}')
+            raise ValueError(
+                f'{harness}: mapping mismatch missing={sorted(missing)} extra={sorted(extra)}'
+            )
         tool_names = config.get('tool_names', {})
         if not isinstance(tool_names, dict):
             raise ValueError(f'{harness}: expected tool name mapping')
@@ -86,8 +114,10 @@ class RoleProfiles:
             require_text(native_name, f'{harness}.tool_names.{tool}')
         defaults = config.get('frontmatter_defaults', {})
         if not isinstance(defaults, dict) or any(
-            key not in {'inheritProjectContext', 'inheritGlobalContext', 'inheritSkills'}
-            or not isinstance(value, bool) for key, value in defaults.items()
+            key
+            not in {'inheritProjectContext', 'inheritGlobalContext', 'inheritSkills'}
+            or not isinstance(value, bool)
+            for key, value in defaults.items()
         ):
             raise ValueError(f'{harness}: invalid frontmatter defaults')
         profiles = {}
@@ -107,7 +137,9 @@ class RoleProfiles:
             raise ValueError(f'{label}: expected explicit effort and effort_policy')
         if policy == 'unsupported' and effort is not None:
             raise ValueError(f'{label}: unsupported effort must be null')
-        if policy == 'explicit' and (not isinstance(effort, str) or effort not in EFFORTS[harness]):
+        if policy == 'explicit' and (
+            not isinstance(effort, str) or effort not in EFFORTS[harness]
+        ):
             raise ValueError(f'{label}: invalid explicit effort')
         profile = {
             'name': name,
@@ -119,8 +151,13 @@ class RoleProfiles:
         }
         if 'tools' in mapping:
             tools = mapping['tools']
-            if not isinstance(tools, list) or not tools or any(
-                not isinstance(tool, str) or tool not in tool_names for tool in tools
+            if (
+                not isinstance(tools, list)
+                or not tools
+                or any(
+                    not isinstance(tool, str) or tool not in tool_names
+                    for tool in tools
+                )
             ):
                 raise ValueError(f'{label}: invalid tool mapping')
             profile['tools'] = list(dict.fromkeys(tool_names[tool] for tool in tools))
@@ -133,7 +170,9 @@ class RoleProfiles:
         missing = set(self.roles) - set(table)
         extra = set(table) - set(self.roles)
         if missing or extra:
-            raise ValueError(f'{label}: table mismatch missing={sorted(missing)} extra={sorted(extra)}')
+            raise ValueError(
+                f'{label}: table mismatch missing={sorted(missing)} extra={sorted(extra)}'
+            )
         entries = {}
         for name, entry in table.items():
             entry_label = f'{label}.{name}'
@@ -150,10 +189,18 @@ class RoleProfiles:
             fields = {'model': entry['model']}
             if 'effort' in entry:
                 if profiles[name]['effort_policy'] == 'unsupported':
-                    raise ValueError(f'{entry_label}: unsupported effort must be null')
-                if not isinstance(entry['effort'], str) or entry['effort'] not in EFFORTS[harness]:
+                    if entry['effort'] is not None:
+                        raise ValueError(
+                            f'{entry_label}: unsupported effort must be null'
+                        )
+                    fields['effort'] = None
+                elif (
+                    not isinstance(entry['effort'], str)
+                    or entry['effort'] not in EFFORTS[harness]
+                ):
                     raise ValueError(f'{entry_label}: invalid entry effort')
-                fields['effort'] = entry['effort']
+                else:
+                    fields['effort'] = entry['effort']
             entries[name] = fields
         return entries
 
@@ -173,8 +220,14 @@ class RoleProfiles:
         tables = {}
         for provider_id, table in raw_tables.items():
             require_text(provider_id, f'{harness}.providers key')
-            tables[provider_id] = self.validate_provider_table(harness, provider_id, table, profiles)
-        selected = require_text(override, f'{harness}.--provider') if override is not None else provider
+            tables[provider_id] = self.validate_provider_table(
+                harness, provider_id, table, profiles
+            )
+        selected = (
+            require_text(override, f'{harness}.--provider')
+            if override is not None
+            else provider
+        )
         if selected not in tables:
             raise ValueError(f'{harness}: unknown provider: {selected}')
         for name, fields in tables[selected].items():
@@ -184,15 +237,14 @@ class RoleProfiles:
         if harness not in self.profiles:
             raise ValueError(f'unknown harness: {harness}')
         if provider is None:
-            if role not in self.profiles[harness]:
-                raise ValueError(f'unknown role: {role}')
-            return self.profiles[harness][role]
-        if harness not in self.harnesses:
-            raise ValueError(f'{harness}: no providers')
-        profiles = self.resolve_mapping(harness, self.harnesses[harness], provider)
+            profiles = self.profiles[harness]
+        else:
+            if harness not in self.harnesses:
+                raise ValueError(f'{harness}: no providers')
+            profiles = self.resolve_mapping(harness, self.harnesses[harness], provider)
         if role not in profiles:
             raise ValueError(f'unknown role: {role}')
-        return profiles[role]
+        return profiles[role] | {'role_source': self.role_sources[role]}
 
 
 def clean_outcome(outcome):
@@ -200,46 +252,81 @@ def clean_outcome(outcome):
         return False
     return (
         outcome.get('exit_status') == 0
-        and not outcome.get('mutated')
         and not outcome.get('skipped')
         and not outcome.get('timed_out')
         and not outcome.get('diagnostics')
     )
 
 
+def _record_digest(repo, path):
+    if not path or '\0' in path or Path(path).is_absolute():
+        return None
+    parts = Path(path).parts
+    if any(part in ('', '.', '..') for part in parts):
+        return None
+    repo_real = repo.resolve()
+    raw = repo_real / path
+    parent_real = Path(os.path.realpath(raw.parent))
+    if not parent_real.is_relative_to(repo_real):
+        return None
+    candidate = parent_real / raw.name
+    if os.path.islink(candidate):
+        return hashlib.sha256(os.fsencode(os.readlink(candidate))).hexdigest()
+    target_real = candidate.resolve()
+    if not target_real.is_relative_to(repo_real):
+        return None
+    return hashlib.sha256(target_real.read_bytes()).hexdigest()
+
+
 def clean_record(record, repo):
-    if not isinstance(record, dict) or record.get('mutated'):
+    if not isinstance(record, dict) or record.get('uncovered'):
         return False
     path = record.get('path')
     sha256 = record.get('sha256')
     tools = record.get('tools')
-    if not isinstance(path, str) or not isinstance(sha256, str) \
-            or not isinstance(tools, list) or not tools:
+    if (
+        not isinstance(path, str)
+        or not isinstance(sha256, str)
+        or not isinstance(tools, list)
+    ):
         return False
     try:
-        current = hashlib.sha256((repo / path).read_bytes()).hexdigest()
+        current = _record_digest(repo, path)
     except OSError:
         return False
-    return current == sha256 and all(clean_outcome(outcome) for outcome in tools)
+    return (
+        current is not None
+        and current == sha256
+        and all(clean_outcome(outcome) for outcome in tools)
+    )
 
 
 def gate_report_verified(report_path, repo):
     try:
-        report = json.loads(report_path.read_text())
+        report = json.loads(report_path.read_text(encoding='utf-8'))
     except OSError:
         return False
-    except json.JSONDecodeError as error:
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
         raise ValueError(f'malformed gate report: {error}') from error
     if not isinstance(report, dict):
         raise ValueError('malformed gate report: expected a JSON object')
     files = report.get('files')
-    if report.get('deadline_exceeded') or not isinstance(files, list) or not files:
+    if (
+        report.get('deadline_exceeded')
+        or not isinstance(files, list)
+        or not files
+        or not any(isinstance(record, dict) and record.get('tools') for record in files)
+    ):
         return False
     return all(clean_record(record, repo) for record in files)
 
 
 def apply_gate_report(profile, role, gate_report, repo):
-    if gate_report is None or role != 'style-reviewer' or profile['effort_policy'] != 'explicit':
+    if (
+        gate_report is None
+        or role != 'style-reviewer'
+        or profile['effort_policy'] != 'explicit'
+    ):
         return profile
     if repo is None:
         raise ValueError('--gate-report requires --repo for hash verification')
@@ -249,9 +336,12 @@ def apply_gate_report(profile, role, gate_report, repo):
 
 
 def apply_round_kind(profile, role, round_kind):
-    if round_kind is None or role != 'reviewer' \
-            or round_kind != 'post-exit-correctness' \
-            or profile['effort_policy'] != 'explicit':
+    if (
+        round_kind is None
+        or role != 'reviewer'
+        or round_kind != 'post-exit-correctness'
+        or profile['effort_policy'] != 'explicit'
+    ):
         return profile
     return profile | {'effort': 'medium'}
 
@@ -275,52 +365,10 @@ class Parser(argparse.ArgumentParser):
         raise ValueError(message)
 
 
-def _version_key(path):
-    parts = path.parents[1].name.split('.')
-    if not all(part.isdigit() for part in parts):
-        return ()
-    return tuple(int(part) for part in parts)
-
-
-def _cache_recorder():
-    candidates = Path(__file__).resolve().parents[3].glob('usage-metrics/*/scripts/metrics.py')
-    return max(candidates, key=_version_key, default=None)
-
-
-def _recorder_module():
-    explicit = os.environ.get('AGENTS_METRICS_MODULE')
-    if explicit:
-        source = Path(explicit).expanduser()
-        if not source.is_file():
-            return None
-    else:
-        source = Path(__file__).resolve().parents[2] / 'usage-metrics' / 'scripts' / 'metrics.py'
-        if not source.is_file():
-            source = _cache_recorder()
-            if source is None:
-                home = Path(os.environ.get('AGENTS_HOME') or str(Path.home() / '.agents'))
-                source = home / 'plugins' / 'usage-metrics' / 'scripts' / 'metrics.py'
-            if not source.is_file():
-                return None
-    try:
-        specification = importlib.util.spec_from_file_location('usage_metrics_recorder', source)
-        module = importlib.util.module_from_spec(specification)
-        specification.loader.exec_module(module)
-    except Exception:
-        return None
-    return module
-
-
 def _record_run(status, started, role=None, model=None):
-    if os.environ.get('AGENTS_METRICS') == 'off':
-        return
-    try:
-        module = _recorder_module()
-        if module is not None:
-            module.record('code-flow', 'role-profile', status,
-                          time.monotonic() - started, role=role, model=model)
-    except Exception:
-        pass
+    _metrics.record_run(
+        'role-profile', status, started, __file__, role=role, model=model
+    )
 
 
 def main():
@@ -328,33 +376,58 @@ def main():
     status = 'fail'
     role = model = None
     recorded = True
-    parser = Parser(description='Resolve the effective bundled role contract for a harness.')
-    parser.add_argument('--list-harnesses', action='store_true',
-                        help='emit the accepted --harness ids as JSON and exit 0; takes no '
-                             '--harness or --role and records no metrics event')
+    parser = Parser(
+        description='Resolve the effective bundled role contract for a harness.'
+    )
+    parser.add_argument(
+        '--list-harnesses',
+        action='store_true',
+        help='emit the accepted --harness ids as JSON and exit 0; takes no '
+        '--harness or --role and records no metrics event',
+    )
     parser.add_argument('--harness')
     parser.add_argument('--role')
-    parser.add_argument('--gate-report', type=Path, metavar='PATH',
-                        help='style-gate report carried by the dispatch; for style-reviewer a '
-                             'verified report resolves effort to low, any other outcome keeps '
-                             'the default effort')
-    parser.add_argument('--repo', type=Path, metavar='PATH',
-                        help='repository root the gate report file hashes are recomputed under; '
-                             'required with --gate-report for style-reviewer')
-    parser.add_argument('--round-kind', choices=ROUND_KINDS, metavar='KIND',
-                        help='review-round kind carried by the dispatch; for reviewer a '
-                             'post-exit-correctness round resolves effort to medium, any other '
-                             'role or kind keeps the default effort')
-    parser.add_argument('--provider', metavar='ID',
-                        help='provider table id that overrides the mapping provider selection '
-                             'for this one resolution; affects model and entry effort only and '
-                             'is never persisted')
+    parser.add_argument(
+        '--gate-report',
+        type=Path,
+        metavar='PATH',
+        help='style-gate report carried by the dispatch; for style-reviewer a '
+        'verified report resolves effort to low, any other outcome keeps '
+        'the default effort',
+    )
+    parser.add_argument(
+        '--repo',
+        type=Path,
+        metavar='PATH',
+        help='repository root the gate report file hashes are recomputed under; '
+        'required with --gate-report for style-reviewer',
+    )
+    parser.add_argument(
+        '--round-kind',
+        choices=ROUND_KINDS,
+        metavar='KIND',
+        help='review-round kind carried by the dispatch; for reviewer a '
+        'post-exit-correctness round resolves effort to medium, any other '
+        'role or kind keeps the default effort',
+    )
+    parser.add_argument(
+        '--provider',
+        metavar='ID',
+        help='provider table id that overrides the mapping provider selection '
+        'for this one resolution; affects model and entry effort only and '
+        'is never persisted',
+    )
     try:
         try:
             args = parser.parse_args()
             if args.list_harnesses:
                 recorded = False
-                print(json.dumps({'harnesses': sorted(RoleProfiles().profiles)}, ensure_ascii=False))
+                print(
+                    json.dumps(
+                        {'harnesses': sorted(RoleProfiles().profiles)},
+                        ensure_ascii=True,
+                    )
+                )
                 return 0
             if args.harness is None or args.role is None:
                 raise ValueError('--harness and --role are required')
@@ -383,7 +456,7 @@ def main():
         except (ValueError, OSError) as error:
             print(json.dumps({'error': str(error)}))
             return 2
-        print(json.dumps(output, ensure_ascii=False))
+        print(json.dumps(output, ensure_ascii=True))
         status = 'ok'
         return 0
     finally:

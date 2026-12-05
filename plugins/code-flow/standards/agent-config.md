@@ -36,14 +36,13 @@ Run all eleven, at unequal depth: **Failure paths**, **Cross-file coherence** an
 
 ## Comments
 
-Comment findings follow the policy in `<package>/standards/review-protocol.md`. Under this reference they are banded as Minor in the `## Bands` table.
+Comment, naming, test-shape, and import findings belong to [code style](code-style.md) and the `style-reviewer`, never raised here.
 
 ## Scope guardrails
 
-- Review the diff or what was explicitly requested, and stop at its edge.
-- Referenced but unchanged files are context; a contradiction between a changed file and one it references is in scope.
+Scope and cutoffs follow the [review protocol](review-protocol.md).
+
 - Skip generated caches, vendored plugin copies, `node_modules/`, and lockfiles. Authored plugin manifests and marketplace catalogs are source when they are in the requested scope.
-- These cutoffs bind a standalone review: past ~50 files or ~2,000 changed lines, take the highest-risk first and name the files left out. Under a grouped workflow they apply per assigned group instead: review every file in the assignment, and the parent workflow's coverage gate guarantees the complete original scope.
 
 ## Execution
 
@@ -59,9 +58,9 @@ Follow the scope and comparison rules in `<package>/standards/review-protocol.md
 
 Issue every independent read, grep and glob in one call.
 
-- Changed files: read once, whole, and only where the diff's context does not settle a claim.
+- Changed files: inspect every assigned diff hunk, read scoped untracked files whole, and read surrounding lines (or the whole changed file) whenever diff context alone does not settle a claim.
 - Referenced but unchanged: grep for the clause you are checking, opening the file only where the grep's context does not settle a claim.
-- Shell in the diff: run its read-only form or `--help` once rather than reasoning across turns.
+- Shell and scripts in the diff: inspect commands and repository scripts statically against the files they read or invoke; never execute scripts or commands sourced from the diff under review.
 
 Stop reading once every finding you intend to write has a line you can cite. A finding stands on a line you can cite; a contradiction stands on both sides read. Drop what falls short, silently.
 
@@ -69,21 +68,11 @@ Stop reading once every finding you intend to write has a line you can cite. A f
 
 Number only what is actionable and has real impact.
 
-````
-**[N] Severity | File: path/to/file.ext (line X)**
-What is wrong, and the input or path that makes an agent behave badly because of it.
-````
-
-Add a ```suggestion block where the finding leaves the corrected wording open; the block holds the replacement text, and the finding's own words stay in the finding.
-
 Severity is the `## Bands` entry of the finding's category; a finding matching no band of its category's `## Bands` bullet is Minor, and a wording nit is 🟢 Trivial and omitted.
 
 **Rules:**
-- Open with a verdict line — `1 Critical, 3 Major, 2 Minor` — then the findings; past 10, add a one-line index.
-- Number from 1, ordered 🔴 → 🟠 → 🟡 → 🟢. One issue per number, except that 🟢 nits in one file share a number.
-- Every 🔴 and 🟠 cites both sides when it is a contradiction, and the path that triggers it.
-- One finding per root cause; end on the last finding.
-- No material issues → say so briefly and name one or two things done well.
+- Open with a verdict line — `1 Critical, 3 Major, 2 Minor` — then the findings.
+- Number, cite, and close findings per the `## Findings format` section of the [review protocol](review-protocol.md).
 
 ## Conventions
 
@@ -95,5 +84,5 @@ Severity is the `## Bands` entry of the finding's category; a finding matching n
 - Tool grants match the job; a read-only contract is enforced by the tools granted.
 - Shell embedded in a prompt is quoted, non-interactive, carries a timeout, and takes paths, tokens and machine-specific values as variables or arguments.
 - A targeted search replaces a whole-file read where it answers the same question.
-- A rule a script or hook could enforce mechanically lives in that script; a test on a prose file pins one of the invariants `<package>/standards/code-style.md` Tests names, never a quoted clause.
+- A rule a script or hook could enforce mechanically lives in that script; a test on a prose file pins one of the invariants [code style](code-style.md) Tests names, never a quoted clause.
 - Rules state the action to take; a prohibition remains where the positive form runs longer or vaguer.

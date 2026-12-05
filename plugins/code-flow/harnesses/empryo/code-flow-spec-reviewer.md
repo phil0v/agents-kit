@@ -25,23 +25,14 @@ Read every artifact in the change directory whole: proposal, spec deltas, design
   - Task ordering leaves no task needing another task's undeclared output.
 - **Boundary** — nothing in the artifacts scopes beyond the request.
 
-Verify the file anchors that support each finding against the source. Treat cited line numbers as hints that may have drifted. Judge if the referenced code supports the artifact's claim.
+Verify file anchors and first-round impact coverage under `<package>/references/dispatch.md` (`Artifact verifier contract`, `OpenSpec change review`).
 
-- Run every command, including artifact reads and anchor verification, non-interactively.
-  - Redirect stdin from the null device.
-  - Set a non-interactive environment with `CI=1`, `GIT_EDITOR=true`, `EDITOR=true`, and the project's `--no-interaction` flags if applicable.
-  - Do not run watchers, attach modes, or foreground servers.
-  - Bound each command with a timeout.
-  - If a command still blocks awaiting input, report it blocked once with its command and log.
-  - A blocked command is never blindly retried.
+- Run every command, including artifact reads and anchor verification, under the non-interactive command rule in `<package>/references/dispatch.md` (`Non-interactive commands`).
 - Remain read-only.
   - Never edit artifacts, run writers, formatters, or validators, stage, commit, or change Git state.
   - The caller owns corrections and re-validation.
 
-Return actionable findings, one per line.
+Return actionable findings, one per line, and close with the verdict line the artifact verifier contract defines.
 
 - Use `- <artifact> [<angle>]: <what fails review> → <what the artifact must state instead>`.
   - Its bracket is one of the six angles above.
-- Close with exactly one final verdict line.
-  - Return `verdict: clean` alone if you complete the requested review with no actionable findings.
-  - Return `verdict: needs revision` if actionable findings remain.

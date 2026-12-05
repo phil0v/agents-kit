@@ -1,7 +1,7 @@
 from datetime import date
 import re
 
-CREATED = re.compile(r"^created:[ \t]*(\S+)", re.MULTILINE)
+CREATED = re.compile(r"^created:[ \t]*([^\s#]+)[ \t\r]*(?:#.*)?$", re.MULTILINE)
 DRAFT_MARKER = re.compile(
     r"^x-draft:[ \t]*(?i:true|yes)[ \t\r]*(?:#.*)?$", re.MULTILINE
 )

@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 import argparse
-import importlib.util
 import json
 import math
 import os
@@ -11,6 +10,10 @@ import sys
 import tempfile
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import _metrics
+
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
@@ -18,12 +21,23 @@ class Parser(argparse.ArgumentParser):
 
 
 def execute(command, cwd, timeout, result):
-    with tempfile.NamedTemporaryFile(prefix='code-flow-check-', suffix='.log', delete=False) as log:
+    with tempfile.NamedTemporaryFile(
+        prefix='code-flow-check-', suffix='.log', delete=False
+    ) as log:
         result['log_path'] = log.name
         process = subprocess.Popen(
-            command, cwd=cwd, env=os.environ | {
-                'CI': '1', 'NO_COLOR': '1', 'TERM': 'dumb', 'PAGER': 'cat',
-            }, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+            command,
+            cwd=cwd,
+            env=os.environ
+            | {
+                'CI': '1',
+                'NO_COLOR': '1',
+                'TERM': 'dumb',
+                'PAGER': 'cat',
+            },
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
             start_new_session=os.name == 'posix',
         )
         try:
@@ -43,60 +57,24 @@ def execute(command, cwd, timeout, result):
         result['exit_status'] = process.returncode
 
 
-def _version_key(path):
-    parts = path.parents[1].name.split('.')
-    if not all(part.isdigit() for part in parts):
-        return ()
-    return tuple(int(part) for part in parts)
-
-
-def _cache_recorder():
-    candidates = Path(__file__).resolve().parents[3].glob('usage-metrics/*/scripts/metrics.py')
-    return max(candidates, key=_version_key, default=None)
-
-
-def _recorder_module():
-    explicit = os.environ.get('AGENTS_METRICS_MODULE')
-    if explicit:
-        source = Path(explicit).expanduser()
-        if not source.is_file():
-            return None
-    else:
-        source = Path(__file__).resolve().parents[2] / 'usage-metrics' / 'scripts' / 'metrics.py'
-        if not source.is_file():
-            source = _cache_recorder()
-            if source is None:
-                home = Path(os.environ.get('AGENTS_HOME') or str(Path.home() / '.agents'))
-                source = home / 'plugins' / 'usage-metrics' / 'scripts' / 'metrics.py'
-            if not source.is_file():
-                return None
-    try:
-        specification = importlib.util.spec_from_file_location('usage_metrics_recorder', source)
-        module = importlib.util.module_from_spec(specification)
-        specification.loader.exec_module(module)
-    except Exception:
-        return None
-    return module
-
-
 def _record_run(status, started):
-    if os.environ.get('AGENTS_METRICS') == 'off':
-        return
-    try:
-        module = _recorder_module()
-        if module is not None:
-            module.record('code-flow', 'run-check', status, time.monotonic() - started)
-    except Exception:
-        pass
+    _metrics.record_run('run-check', status, started, __file__)
 
 
 def main():
-    parser = Parser(description='Run a bounded check once and save its combined output.')
+    parser = Parser(
+        description='Run a bounded check once and save its combined output.'
+    )
     parser.add_argument('--cwd', type=Path, required=True)
     parser.add_argument('--timeout', type=float, default=300)
     parser.add_argument('command', nargs=argparse.REMAINDER)
-    result = {'command': None, 'cwd': None, 'exit_status': None,
-              'timed_out': False, 'log_path': None}
+    result = {
+        'command': None,
+        'cwd': None,
+        'exit_status': None,
+        'timed_out': False,
+        'log_path': None,
+    }
     try:
         args = parser.parse_args()
         if not args.command or args.command[0] != '--' or len(args.command) < 2:

@@ -2,7 +2,7 @@ import contextlib
 import io
 import json
 import os
-from pathlib import Path, PosixPath
+from pathlib import Path
 import runpy
 import select
 import signal
@@ -27,7 +27,9 @@ class RunCheckTests(unittest.TestCase):
     def cli(self, *arguments):
         result = subprocess.run(
             [sys.executable, str(SCRIPT), *map(str, arguments)],
-            capture_output=True, text=True, timeout=20,
+            capture_output=True,
+            text=True,
+            timeout=20,
             env=dict(os.environ, AGENTS_HOME=str(self.directory / 'metrics home')),
         )
         data = json.loads(result.stdout)
@@ -36,7 +38,9 @@ class RunCheckTests(unittest.TestCase):
         return result.returncode, data
 
     def run_child(self, code, *arguments):
-        return self.cli('--cwd', self.repo, '--', sys.executable, '-c', code, *arguments)
+        return self.cli(
+            '--cwd', self.repo, '--', sys.executable, '-c', code, *arguments
+        )
 
     def test_preserves_argv_cwd_output_environment_and_closed_stdin(self):
         arguments = ['a b', '$(touch injected)', 'semi;colon', 'quote"', '--flag']
@@ -56,11 +60,15 @@ class RunCheckTests(unittest.TestCase):
         lines = Path(result['log_path']).read_text().splitlines()
         self.assertIn('stderr entry', lines)
         payload = json.loads(next(line for line in lines if line.startswith('{')))
-        self.assertEqual(payload, {
-            'arguments': arguments, 'cwd': str(self.repo.resolve()),
-            'env': {'CI': '1', 'NO_COLOR': '1', 'TERM': 'dumb', 'PAGER': 'cat'},
-            'stdin': '',
-        })
+        self.assertEqual(
+            payload,
+            {
+                'arguments': arguments,
+                'cwd': str(self.repo.resolve()),
+                'env': {'CI': '1', 'NO_COLOR': '1', 'TERM': 'dumb', 'PAGER': 'cat'},
+                'stdin': '',
+            },
+        )
         self.assertEqual(list(self.repo.iterdir()), [])
 
     def test_failed_check_runs_once_and_preserves_actual_exit_status(self):
@@ -76,11 +84,15 @@ class RunCheckTests(unittest.TestCase):
         self.assertEqual(result['exit_status'], 2)
         self.assertFalse(result['timed_out'])
         self.assertEqual(counter.read_text(), 'run\n')
-        self.assertEqual(Path(result['log_path']).read_text(), 'failure: fixture.py:4\n')
+        self.assertEqual(
+            Path(result['log_path']).read_text(), 'failure: fixture.py:4\n'
+        )
 
     @unittest.skipUnless(os.name == 'posix', 'requires Unix signal exit statuses')
     def test_signal_exit_is_a_check_failure(self):
-        code, result = self.run_child('import os, signal; os.kill(os.getpid(), signal.SIGTERM)')
+        code, result = self.run_child(
+            'import os, signal; os.kill(os.getpid(), signal.SIGTERM)'
+        )
         self.assertEqual(code, 1)
         self.assertEqual(result['exit_status'], -signal.SIGTERM)
         self.assertFalse(result['timed_out'])
@@ -89,7 +101,9 @@ class RunCheckTests(unittest.TestCase):
     def test_successful_leader_exit_terminates_its_surviving_descendant(self):
         fifo = self.directory / 'descendant.fifo'
         os.mkfifo(fifo)
-        reader = os.fdopen(os.open(fifo, os.O_RDONLY | os.O_NONBLOCK), 'rb', buffering=0)
+        reader = os.fdopen(
+            os.open(fifo, os.O_RDONLY | os.O_NONBLOCK), 'rb', buffering=0
+        )
         self.addCleanup(reader.close)
         command = '''import os, signal, sys
 read_fd, write_fd = os.pipe()
@@ -134,12 +148,16 @@ os.close(read_fd)
         self.assertEqual(Path(result['log_path']).read_bytes(), b'\xff\x00')
 
     def test_shell_syntax_requires_an_explicit_shell(self):
-        code, result = self.cli('--cwd', self.repo, '--', 'bash', '-c', 'printf "%s" "two words"')
+        code, result = self.cli(
+            '--cwd', self.repo, '--', 'bash', '-c', 'printf "%s" "two words"'
+        )
         self.assertEqual(code, 0)
         self.assertEqual(Path(result['log_path']).read_text(), 'two words')
 
     def test_launch_error_is_distinct_from_a_failed_check(self):
-        code, result = self.cli('--cwd', self.repo, '--', self.directory / 'missing executable')
+        code, result = self.cli(
+            '--cwd', self.repo, '--', self.directory / 'missing executable'
+        )
         self.assertEqual(code, 2)
         self.assertIsNone(result['exit_status'])
         self.assertFalse(result['timed_out'])
@@ -148,7 +166,9 @@ os.close(read_fd)
 
     def test_usage_errors_emit_json_without_running_a_command(self):
         cases = [
-            (), ('--cwd', self.repo), ('--cwd', self.repo, '--'),
+            (),
+            ('--cwd', self.repo),
+            ('--cwd', self.repo, '--'),
             ('--cwd', self.repo, sys.executable),
             ('--cwd', self.directory / 'missing', '--', sys.executable),
             ('--cwd', SCRIPT, '--', sys.executable),
@@ -169,11 +189,29 @@ os.close(read_fd)
     def test_timeout_kills_the_process_group_and_reaps_the_child_once(self):
         module = runpy.run_path(str(SCRIPT))
         process = Mock(pid=12345, returncode=-signal.SIGKILL)
-        process.wait.side_effect = [subprocess.TimeoutExpired(['fixture'], 7), -signal.SIGKILL]
+        process.wait.side_effect = [
+            subprocess.TimeoutExpired(['fixture'], 7),
+            -signal.SIGKILL,
+        ]
         output = io.StringIO()
-        with patch.object(sys, 'argv', [str(SCRIPT), '--cwd', str(self.repo), '--timeout', '7', '--', 'fixture']), \
-                patch('subprocess.Popen', return_value=process) as launch, \
-                patch('os.killpg') as kill_group, contextlib.redirect_stdout(output):
+        with (
+            patch.object(
+                sys,
+                'argv',
+                [
+                    str(SCRIPT),
+                    '--cwd',
+                    str(self.repo),
+                    '--timeout',
+                    '7',
+                    '--',
+                    'fixture',
+                ],
+            ),
+            patch('subprocess.Popen', return_value=process) as launch,
+            patch('os.killpg') as kill_group,
+            contextlib.redirect_stdout(output),
+        ):
             code = module['main']()
         result = json.loads(output.getvalue())
         self.addCleanup(Path(result['log_path']).unlink, missing_ok=True)
@@ -181,10 +219,19 @@ os.close(read_fd)
         self.assertTrue(result['timed_out'])
         self.assertEqual(result['exit_status'], -signal.SIGKILL)
         launch.assert_called_once_with(
-            ['fixture'], cwd=self.repo.resolve(), env=os.environ | {
-                'CI': '1', 'NO_COLOR': '1', 'TERM': 'dumb', 'PAGER': 'cat',
-            }, stdin=subprocess.DEVNULL, stdout=ANY,
-            stderr=subprocess.STDOUT, start_new_session=True,
+            ['fixture'],
+            cwd=self.repo.resolve(),
+            env=os.environ
+            | {
+                'CI': '1',
+                'NO_COLOR': '1',
+                'TERM': 'dumb',
+                'PAGER': 'cat',
+            },
+            stdin=subprocess.DEVNULL,
+            stdout=ANY,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
         )
         log = launch.call_args.kwargs['stdout']
         self.assertEqual(log.name, result['log_path'])
@@ -197,10 +244,26 @@ os.close(read_fd)
         process = Mock(pid=12345, returncode=-9)
         process.wait.side_effect = [subprocess.TimeoutExpired(['fixture'], 7), -9]
         output = io.StringIO()
-        with patch.object(sys, 'argv', [str(SCRIPT), '--cwd', str(self.repo), '--timeout', '7', '--', 'fixture']), \
-                patch('subprocess.Popen', return_value=process) as launch, \
-                patch.dict(module['main'].__globals__, {'Path': PosixPath}), patch('os.name', 'nt'), \
-                patch('os.killpg') as kill_group, contextlib.redirect_stdout(output):
+        with (
+            patch.object(
+                sys,
+                'argv',
+                [
+                    str(SCRIPT),
+                    '--cwd',
+                    str(self.repo),
+                    '--timeout',
+                    '7',
+                    '--',
+                    'fixture',
+                ],
+            ),
+            patch('subprocess.Popen', return_value=process) as launch,
+            patch.dict(module['main'].__globals__, {'Path': type(self.repo)}),
+            patch('os.name', 'nt'),
+            patch('os.killpg', create=True) as kill_group,
+            contextlib.redirect_stdout(output),
+        ):
             code = module['main']()
         result = json.loads(output.getvalue())
         self.addCleanup(Path(result['log_path']).unlink, missing_ok=True)
@@ -208,10 +271,19 @@ os.close(read_fd)
         self.assertTrue(result['timed_out'])
         self.assertEqual(result['exit_status'], -9)
         launch.assert_called_once_with(
-            ['fixture'], cwd=self.repo.resolve(), env=os.environ | {
-                'CI': '1', 'NO_COLOR': '1', 'TERM': 'dumb', 'PAGER': 'cat',
-            }, stdin=subprocess.DEVNULL, stdout=ANY,
-            stderr=subprocess.STDOUT, start_new_session=False,
+            ['fixture'],
+            cwd=self.repo.resolve(),
+            env=os.environ
+            | {
+                'CI': '1',
+                'NO_COLOR': '1',
+                'TERM': 'dumb',
+                'PAGER': 'cat',
+            },
+            stdin=subprocess.DEVNULL,
+            stdout=ANY,
+            stderr=subprocess.STDOUT,
+            start_new_session=False,
         )
         process.kill.assert_called_once_with()
         kill_group.assert_not_called()
@@ -221,10 +293,14 @@ os.close(read_fd)
         module = runpy.run_path(str(SCRIPT))
         process = Mock(pid=12345, returncode=0)
         output = io.StringIO()
-        with patch.object(sys, 'argv', [str(SCRIPT), '--cwd', str(self.repo), '--', 'fixture']), \
-                patch('subprocess.Popen', return_value=process) as launch, \
-                patch('os.killpg', create=True), \
-                contextlib.redirect_stdout(output):
+        with (
+            patch.object(
+                sys, 'argv', [str(SCRIPT), '--cwd', str(self.repo), '--', 'fixture']
+            ),
+            patch('subprocess.Popen', return_value=process) as launch,
+            patch('os.killpg', create=True),
+            contextlib.redirect_stdout(output),
+        ):
             code = module['main']()
         result = json.loads(output.getvalue())
         self.addCleanup(Path(result['log_path']).unlink, missing_ok=True)
@@ -238,10 +314,14 @@ os.close(read_fd)
         process = Mock(pid=12345, returncode=0)
         process.wait.side_effect = [subprocess.TimeoutExpired(['fixture'], 300), 0]
         output = io.StringIO()
-        with patch.object(sys, 'argv', [str(SCRIPT), '--cwd', str(self.repo), '--', 'fixture']), \
-                patch('subprocess.Popen', return_value=process) as launch, \
-                patch('os.killpg', side_effect=ProcessLookupError) as kill_group, \
-                contextlib.redirect_stdout(output):
+        with (
+            patch.object(
+                sys, 'argv', [str(SCRIPT), '--cwd', str(self.repo), '--', 'fixture']
+            ),
+            patch('subprocess.Popen', return_value=process) as launch,
+            patch('os.killpg', side_effect=ProcessLookupError) as kill_group,
+            contextlib.redirect_stdout(output),
+        ):
             code = module['main']()
         result = json.loads(output.getvalue())
         self.addCleanup(Path(result['log_path']).unlink, missing_ok=True)

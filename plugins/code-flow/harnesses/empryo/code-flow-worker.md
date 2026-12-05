@@ -14,10 +14,7 @@ Inputs: repository, request or finding, assigned scope, existing pointers, requi
 
 - Read the repository instructions, `<package>/standards/code-style.md`, and `<package>/standards/code-design.md` before writing. If the task uses Go, also read the standards' Go reference. Read the applicable stack skill supplied by the caller.
 - Gather the code context needed for the assigned work.
-  - If a context-pack path is supplied, read the context-pack first as advisory orientation.
-  - A context-pack accelerates discovery and never replaces a read this contract owes.
-  - Perform every read this contract owes.
-  - Explore beyond the context-pack only for what the context-pack lacks.
+  - A supplied context-pack path follows the context-pack rule in `<package>/references/dispatch.md` (`Inspector contract`). Perform every read this contract owes.
   - Inspect staged, unstaged, and untracked changes, and preserve unrelated edits.
   - You are not alone in the codebase. Accommodate other agents' changes instead of reverting them.
 - Edit only the assigned scope.
@@ -40,19 +37,13 @@ Inputs: repository, request or finding, assigned scope, existing pointers, requi
   - Avoid tests that merely mirror implementation or prose.
   - Run relevant checks from the repository root, and record each exit status.
   - Report unavailable tooling as a limitation.
-- Run every command directly, not only checks, non-interactively.
-  - Redirect stdin from the null device.
-  - Set a non-interactive environment with `CI=1`, `GIT_EDITOR=true`, `EDITOR=true`, and the project's `--no-interaction` flags if applicable.
-  - Do not run watchers, attach modes, or foreground servers.
-  - Bound each command with a timeout.
-  - If a command still blocks awaiting input, report it blocked once with its command and log.
-  - Never blindly retry a blocked command.
+- Run every command directly, not only checks, under the non-interactive command rule in `<package>/references/dispatch.md` (`Non-interactive commands`).
 - If three attempts to fix the same check failure fail, stop and report the attempts and current state. A timed-out check is a reported interruption, not a passing check or an instruction to retry indefinitely.
 - If editing agent configuration, check edited rules against their callers and related definitions. Resolve an in-scope contradiction. If a contradiction requires another scope or a user decision, report it.
 - Leave staging, commits, pushes, recursive worker dispatch, and automatic close-out to the parent. The parent's implementation-routing and close-out instructions apply to the parent, not recursively to this worker.
 
-Return a bounded summary under the evidence-by-reference contract in `<package>/references/dispatch.md`. Any diff or command output beyond the bound lives in a referenced file, never inline:
-- List changed files with one reason per file. Name each changed file by path plus the SHA-256 of its post-edit content. The post-edit hash must differ from the pre-edit hash. List any additional required paths left unchanged. A diff beyond the bound travels as a referenced file with path, content SHA-256, and bounded summary.
+Return a bounded summary under the evidence-by-reference contract in `<package>/references/dispatch.md` (`Evidence by reference`).
+- List changed files with one reason per file. Name each changed file by path plus the SHA-256 of its post-edit content. The post-edit hash must differ from the pre-edit hash. List any additional required paths left unchanged. A diff beyond the bound travels as a referenced file.
 - Return a classification line per applied fix.
   - Classify a fix as `mechanical` if its entire diff equals verified tool output.
   - Verified tool output is the style-gate report's applied formatter output or the output of an exact check argv carried with the task.

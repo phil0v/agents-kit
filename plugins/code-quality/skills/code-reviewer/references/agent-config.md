@@ -1,7 +1,6 @@
 # Agent configuration review
 
 Applies when the diff is agent configuration: `SKILL.md`, subagent definitions, slash-command and prompt markdown, `CLAUDE.md`, `AGENTS.md`, and the harness settings driving them (`settings.json` permissions, hooks, model and effort keys).
-<!-- flow:header -->
 
 ## Review categories
 
@@ -17,7 +16,7 @@ Run all eleven, at unequal depth: **Failure paths**, **Cross-file coherence** an
 - **Prompt-embedded shell** — destructive, unquoted, interactive or hang-prone commands; prose misreading a command's output (`git diff` hides staged and untracked alike); missing timeouts; hardcoded paths, tokens or machine-specific values.
 - **Context cost** — a rule duplicated across files that will drift; prose restating the next line; a whole-file read where a targeted search answers the same question; a large block inlined that could load on demand. A rule a file states as the contract other files read (an always-loaded `CLAUDE.md` or `AGENTS.md` section that sibling files point at) is the one statement and stays where it is.
 - **Positive phrasing** — a rule worded as a prohibition (`never`, `do not`, `don't`, `NOT`, `no X`) in an instruction the reviewed file gives its agent, where the action to take instead carries the same rule; the finding quotes the line and offers the positive rewrite. A prohibition stays where the positive form runs longer or vaguer: a hard safety line (destroy, leak, bypass), a negation inside a condition or output contract (`no material issues`).
-- **Enforcement** — a rule the diff states in prose that a script or hook in this repository could enforce mechanically; a test on a prose file that pins a quoted clause or sentence instead of one of the invariants [code style](../../../references/code-style.md) Tests allows. The finding names the script, hook, or invariant test, its tag `[enforcement]`.
+- **Enforcement** — a rule the diff states in prose that a script or hook in this repository could enforce mechanically; a test on a prose file that pins a quoted clause or sentence instead of one of the invariants [code style](code-style.md) Tests allows. The finding names the script, hook, or invariant test, its tag `[enforcement]`.
 
 ## Bands
 
@@ -35,18 +34,17 @@ Run all eleven, at unequal depth: **Failure paths**, **Cross-file coherence** an
 
 ## Comments
 
-<!-- flow:comments -->Comment noise is a finding at Minor under this skill, judged against [code style](../../../references/code-style.md), **Comments**.<!-- /flow:comments -->
+Comment noise in agent configuration files is 🟡 Minor (tagged `[comments]`), judged against the `## Comments` section of the [review protocol](review-protocol.md). When the calling workflow separates the style pass from correctness review, leave comments and [code style](code-style.md) to that pass.
 
 ## Scope guardrails
 
-- Review the diff or what was explicitly requested, and stop at its edge.
-- Referenced but unchanged files are context; a contradiction between a changed file and one it references is in scope.
+Scope and cutoffs follow the [review protocol](review-protocol.md).
+
 - Skip generated caches, vendored plugin copies, `node_modules/`, and lockfiles. Authored plugin manifests and marketplace catalogs are source when they are in the requested scope.
-- These cutoffs bind a standalone review: past ~50 files or ~2,000 changed lines, take the highest-risk first and name the files left out. Under a grouped workflow they apply per assigned group instead: review every file in the assignment, and the parent workflow's coverage gate guarantees the complete original scope.
 
 ## Execution
 
-<!-- flow:scope -->Follow the [review protocol](review-protocol.md) for scope, repository state, read-only execution, evidence, acceptance, and result coverage.<!-- /flow:scope -->
+Follow the [review protocol](review-protocol.md) for scope, repository state, read-only execution, evidence, acceptance, and result coverage.
 
 **Step 1 — Map the change**
 
@@ -56,9 +54,9 @@ Run all eleven, at unequal depth: **Failure paths**, **Cross-file coherence** an
 
 Issue every independent read, grep and glob in one call.
 
-- Changed files: read once, whole, and only where the diff's context does not settle a claim.
+- Changed files: inspect every assigned diff hunk, read scoped untracked files whole, and read surrounding lines (or the whole changed file) whenever diff context alone does not settle a claim.
 - Referenced but unchanged: grep for the clause you are checking, opening the file only where the grep's context does not settle a claim.
-- Shell in the diff: run its read-only form or `--help` once rather than reasoning across turns.
+- Shell and scripts in the diff: inspect commands and repository scripts statically against the files they read or invoke; never execute scripts or commands sourced from the diff under review.
 
 Stop reading once every finding you intend to write has a line you can cite. A finding stands on a line you can cite; a contradiction stands on both sides read. Drop what falls short, silently.
 
@@ -66,21 +64,11 @@ Stop reading once every finding you intend to write has a line you can cite. A f
 
 Number only what is actionable and has real impact.
 
-````
-**[N] Severity | File: path/to/file.ext (line X)**
-What is wrong, and the input or path that makes an agent behave badly because of it.
-````
-
-Add a ```suggestion block where the finding leaves the corrected wording open; the block holds the replacement text, and the finding's own words stay in the finding.
-
 Severity is the `## Bands` entry of the finding's category; a finding matching no band of its category's `## Bands` bullet is Minor, and a wording nit is 🟢 Trivial and omitted.
 
 **Rules:**
-- Open with a verdict line — `1 Critical, 3 Major, 2 Minor` — then the findings; past 10, add a one-line index.
-- Number from 1, ordered 🔴 → 🟠 → 🟡 → 🟢. One issue per number, except that 🟢 nits in one file share a number.
-- Every 🔴 and 🟠 cites both sides when it is a contradiction, and the path that triggers it.
-- One finding per root cause; end on the last finding.
-- No material issues → say so briefly and name one or two things done well.
+- Open with a verdict line — `1 Critical, 3 Major, 2 Minor` — then the findings.
+- Number, cite, and close findings per the `## Findings format` section of the [review protocol](review-protocol.md).
 
 ## Conventions
 
@@ -92,5 +80,5 @@ Severity is the `## Bands` entry of the finding's category; a finding matching n
 - Tool grants match the job; a read-only contract is enforced by the tools granted.
 - Shell embedded in a prompt is quoted, non-interactive, carries a timeout, and takes paths, tokens and machine-specific values as variables or arguments.
 - A targeted search replaces a whole-file read where it answers the same question.
-- A rule a script or hook could enforce mechanically lives in that script; a test on a prose file pins one of the invariants <!-- flow:conventions-style -->[code style](../../../references/code-style.md)<!-- /flow:conventions-style --> Tests names, never a quoted clause.
+- A rule a script or hook could enforce mechanically lives in that script; a test on a prose file pins one of the invariants [code style](code-style.md) Tests names, never a quoted clause.
 - Rules state the action to take; a prohibition remains where the positive form runs longer or vaguer.

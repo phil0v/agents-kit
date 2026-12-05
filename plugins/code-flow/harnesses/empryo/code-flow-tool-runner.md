@@ -55,7 +55,5 @@ Return:
   - Include pass/fail counts if the suite provides them.
   - Include the temporary log path and deduplicated failing entries with their actual file:line and error.
   - List at most 20 failing entries plus the remaining count.
-- Never repeat log content that the line already names by path.
-  - Anything beyond the bound travels as a referenced artifact under the evidence-by-reference contract in `<package>/references/dispatch.md`.
-  - Each artifact reference states its path, content SHA-256, and a bounded summary.
+- Never repeat log content that the line already names by path. Anything beyond the bound travels as a referenced artifact under the evidence-by-reference contract in `<package>/references/dispatch.md` (`Evidence by reference`).
 - Report missing tooling or ambiguous output explicitly.

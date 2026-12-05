@@ -9,7 +9,8 @@ metrics_status=ok
 
 metrics_cache_recorder() {
     local candidate name part numeric key best
-    recorder= best=
+    recorder=""
+    best=""
     for candidate in "$guard_dir/../../../usage-metrics/"*/scripts/metrics.py; do
         [ -f "$candidate" ] || continue
         name=${candidate%/scripts/metrics.py}
@@ -48,9 +49,18 @@ metrics_record() {
         fi
         [ -f "$recorder" ] || return 0
     fi
+    local elapsed=0
     now=$(date +%s 2>/dev/null) || now=$metrics_start
+    case $metrics_start:$now in
+        *[!0-9:]* | :* | *:) ;;
+        *)
+            if [ "$metrics_start" -gt 0 ] && [ "$now" -ge "$metrics_start" ]; then
+                elapsed=$((now - metrics_start))
+            fi
+            ;;
+    esac
     python3 "$recorder" record --plugin local-guards --event deny-git-push \
-        --status "$metrics_status" --seconds $((now - metrics_start)) >/dev/null 2>&1 || :
+        --status "$metrics_status" --seconds "$elapsed" >/dev/null 2>&1 || :
 }
 
 GUARD_HOOK_FORMAT=${LOCAL_GUARDS_HOOK_FORMAT:-}

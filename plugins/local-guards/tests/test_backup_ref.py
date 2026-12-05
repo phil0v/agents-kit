@@ -27,6 +27,8 @@ class BackupRefTests(unittest.TestCase):
             GIT_CONFIG_NOSYSTEM="1",
         )
         self.environment.pop("AGENTS_METRICS", None)
+        self.environment.pop("AGENTS_RUN_ID", None)
+        self.environment.pop("LOCAL_GUARDS_HOOK_FORMAT", None)
         self.git("init", "-q", "-b", "main")
         (self.root / "file").write_text("initial\n")
         self.git("add", "file")
@@ -547,3 +549,127 @@ class BackupRefTests(unittest.TestCase):
         plain_backups = self.backups()
         self.assertEqual(len(plain_backups), 2)
         self.assertEqual(plain_backups[0], resolved_backups[0])
+
+    def test_line_continuation_bypass_variants_still_back_up_rewrites(self):
+        main_sha = self.git("rev-parse", "main")
+        commands = (
+            "# note \\\ngit merge feature",
+            "# note\\\ngit merge feature",
+            "cat <<'EOF'\nx\\\nEOF\ngit merge feature",
+            'cat <<"EOF"\nx\\\nEOF\ngit merge feature',
+            "cat <<\\EOF\nx\\\nEOF\ngit merge feature",
+            "cat <<EOF\nx\\\nEOF\ngit merge feature",
+            '"\\\\"\n; git merge feature # "',
+            "echo $'\\''; git merge feature # '",
+        )
+        for index, command in enumerate(commands, start=1):
+            with self.subTest(command=command):
+                result = self.hook(command)
+                self.assertEqual(
+                    (result.returncode, result.stdout, result.stderr), (0, "", "")
+                )
+                self.assertEqual(len(self.backups()), index)
+                self.assertEqual(
+                    self.backups()[0], f"local-guards: backup main {main_sha}"
+                )
+
+    def test_expanded_arguments_to_guarded_subcommands_are_denied(self):
+        for command in (
+            'B=feature; git branch -D "$B"',
+            'B=feature; git merge "$B"',
+            'B=feature; git rebase main "$B"',
+            'B=feature; git checkout "$B" && git merge main',
+            'B=feature; git switch "$B" && git merge main',
+            "X=-x; git rebase $X 'git push origin main'",
+        ):
+            with self.subTest(command=command):
+                result = self.hook(command)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                self.assertEqual(
+                    json.loads(result.stdout)["hookSpecificOutput"][
+                        "permissionDecision"
+                    ],
+                    "deny",
+                )
+        self.assertEqual(self.backups(), [])
+
+    def test_rebase_trailer_and_clustered_options_back_up_current_branch(self):
+        self.git("checkout", "-q", "feature")
+        (self.root / "file").write_text("feature\n")
+        self.git("commit", "-qam", "Feature")
+        feature_sha = self.git("rev-parse", "feature")
+        for command in (
+            'git rebase --trailer "Acked-by: Dev" main',
+            "git rebase -mX theirs main",
+            "git rebase -ms ort main",
+        ):
+            with self.subTest(command=command):
+                before = len(self.backups())
+                result = self.hook(command)
+                self.assertEqual(
+                    (result.returncode, result.stdout, result.stderr), (0, "", "")
+                )
+                self.assertEqual(len(self.backups()), before + 1)
+                self.assertEqual(
+                    self.backups()[0], f"local-guards: backup feature {feature_sha}"
+                )
+
+    def test_branch_negated_options_update_namespace_and_action(self):
+        head = self.git("rev-parse", "HEAD")
+        tree = self.git("rev-parse", "HEAD^{tree}")
+        remote = self.git("commit-tree", tree, "-p", head, "-m", "Remote only")
+        self.git("update-ref", "refs/remotes/origin/feature", remote)
+
+        result = self.hook("git branch -r --no-remotes -D feature")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+        self.assertEqual(self.backups(), [f"local-guards: backup feature {head}"])
+
+        no_force = self.hook("git branch -D --no-force feature")
+        self.assertEqual(
+            (no_force.returncode, no_force.stdout, no_force.stderr), (0, "", "")
+        )
+        self.assertEqual(len(self.backups()), 1)
+
+        no_move = self.hook("git branch -M --no-move -D feature")
+        self.assertEqual(
+            (no_move.returncode, no_move.stdout, no_move.stderr), (0, "", "")
+        )
+        self.assertEqual(len(self.backups()), 2)
+
+        no_copy = self.hook("git branch -C --no-copy -D feature")
+        self.assertEqual(
+            (no_copy.returncode, no_copy.stdout, no_copy.stderr), (0, "", "")
+        )
+        self.assertEqual(len(self.backups()), 3)
+
+        no_delete = self.hook("git branch -D --no-delete feature")
+        self.assertEqual(
+            (no_delete.returncode, no_delete.stdout, no_delete.stderr), (0, "", "")
+        )
+        self.assertEqual(len(self.backups()), 4)
+
+        no_delete_no_force = self.hook("git branch -D --no-delete --no-force feature")
+        self.assertEqual(
+            (
+                no_delete_no_force.returncode,
+                no_delete_no_force.stdout,
+                no_delete_no_force.stderr,
+            ),
+            (0, "", ""),
+        )
+        self.assertEqual(len(self.backups()), 4)
+
+    def test_checkout_with_double_dash_and_no_pathspecs_records_branch(self):
+        main_sha = self.git("rev-parse", "main")
+        feature_sha = self.git("rev-parse", "feature")
+        result = self.hook("git checkout feature -- && git merge main")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+        self.assertEqual(
+            self.backups(), [f"local-guards: backup feature {feature_sha}"]
+        )
+
+        pathspec = self.hook("git checkout feature -- file && git merge feature")
+        self.assertEqual(
+            (pathspec.returncode, pathspec.stdout, pathspec.stderr), (0, "", "")
+        )
+        self.assertEqual(self.backups()[0], f"local-guards: backup main {main_sha}")

@@ -5,6 +5,7 @@
       "worker": {"model": "runtime-default", "effort": null, "effort_policy": "unsupported", "tools": ["read", "write", "edit", "grep", "glob", "bash"]},
       "reviewer": {"model": "runtime-default", "effort": null, "effort_policy": "unsupported", "tools": ["read", "grep", "glob", "bash"]},
       "style-reviewer": {"model": "runtime-default", "effort": null, "effort_policy": "unsupported", "tools": ["read", "grep", "glob", "bash"]},
+      "design-reviewer": {"model": "runtime-default", "effort": null, "effort_policy": "unsupported", "tools": ["read", "grep", "glob", "bash"]},
       "plan-reviewer": {"model": "runtime-default", "effort": null, "effort_policy": "unsupported", "tools": ["read", "grep", "glob", "bash"]},
       "spec-reviewer": {"model": "runtime-default", "effort": null, "effort_policy": "unsupported", "tools": ["read", "grep", "glob", "bash"]},
       "tool-runner": {"model": "runtime-default", "effort": null, "effort_policy": "unsupported", "tools": ["read", "grep", "glob", "bash", "write"]}
@@ -16,6 +17,7 @@
       "worker": {"model": "opus", "effort": "medium", "effort_policy": "explicit", "tools": ["read", "write", "edit", "grep", "glob", "bash"]},
       "reviewer": {"model": "opus", "effort": "high", "effort_policy": "explicit", "tools": ["read", "grep", "glob", "bash"]},
       "style-reviewer": {"model": "sonnet", "effort": "medium", "effort_policy": "explicit", "tools": ["read", "grep", "glob", "bash"]},
+      "design-reviewer": {"model": "opus", "effort": "high", "effort_policy": "explicit", "tools": ["read", "grep", "glob", "bash"]},
       "plan-reviewer": {"model": "opus", "effort": "high", "effort_policy": "explicit", "tools": ["read", "grep", "glob", "bash"]},
       "spec-reviewer": {"model": "opus", "effort": "high", "effort_policy": "explicit", "tools": ["read", "grep", "glob", "bash"]},
       "tool-runner": {"model": "haiku", "effort": "low", "effort_policy": "explicit", "tools": ["read", "grep", "glob", "bash", "write"]}
@@ -27,6 +29,7 @@
       "worker": {"model": "runtime-default", "effort": null, "effort_policy": "unsupported", "tools": ["read", "write", "edit", "grep", "glob", "bash"]},
       "reviewer": {"model": "runtime-default", "effort": null, "effort_policy": "unsupported", "tools": ["read", "grep", "glob", "bash"]},
       "style-reviewer": {"model": "runtime-default", "effort": null, "effort_policy": "unsupported", "tools": ["read", "grep", "glob", "bash"]},
+      "design-reviewer": {"model": "runtime-default", "effort": null, "effort_policy": "unsupported", "tools": ["read", "grep", "glob", "bash"]},
       "plan-reviewer": {"model": "runtime-default", "effort": null, "effort_policy": "unsupported", "tools": ["read", "grep", "glob", "bash"]},
       "spec-reviewer": {"model": "runtime-default", "effort": null, "effort_policy": "unsupported", "tools": ["read", "grep", "glob", "bash"]},
       "tool-runner": {"model": "runtime-default", "effort": null, "effort_policy": "unsupported", "tools": ["read", "grep", "glob", "bash", "write"]}
@@ -39,6 +42,7 @@
       "worker": {"model": "openai/gpt-6.2-sol", "effort": "high", "effort_policy": "explicit", "tools": ["read", "write", "edit", "grep", "glob", "bash"]},
       "reviewer": {"model": "openai/gpt-6.2-sol", "effort": "high", "effort_policy": "explicit", "tools": ["read", "grep", "glob", "bash"]},
       "style-reviewer": {"model": "openai/gpt-5.6-luna", "effort": "medium", "effort_policy": "explicit", "tools": ["read", "grep", "glob", "bash"]},
+      "design-reviewer": {"model": "openai/gpt-6.2-sol", "effort": "high", "effort_policy": "explicit", "tools": ["read", "grep", "glob", "bash"]},
       "plan-reviewer": {"model": "openai/gpt-6.2-sol", "effort": "high", "effort_policy": "explicit", "tools": ["read", "grep", "glob", "bash"]},
       "spec-reviewer": {"model": "openai/gpt-6.2-sol", "effort": "high", "effort_policy": "explicit", "tools": ["read", "grep", "glob", "bash"]},
       "tool-runner": {"model": "openai/gpt-5.6-luna", "effort": "low", "effort_policy": "explicit", "tools": ["read", "grep", "glob", "bash", "write"]}

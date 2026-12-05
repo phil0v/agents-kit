@@ -2,9 +2,9 @@ Read `<package>/standards/review-protocol.md` before this reference. Resolve `<p
 
 ## Routing
 
-React, Next.js, Vue, Nuxt and other frontend/UI code; `package.json`, build config (`vite.config.js`, `next.config.js`, `nuxt.config.ts`) and frontend CI; CSS, design systems and component libraries. Hand off: Symfony PHP → `symfony`; pure backend (Python, Go, Rust, Java) → `code-reviewer`; a diff that is nothing but AI agent configuration (`SKILL.md`, subagent, command and prompt markdown, `CLAUDE.md`/`AGENTS.md`, harness settings such as `settings.json`) → `agent-config`, though mixed with frontend code it stays here.
+Confirmed React, Next.js, Vue, and Nuxt projects: components, hooks, composables, pages, CSS, design systems, component libraries, and their `package.json`, build config (`vite.config.ts`, `next.config.js`, `nuxt.config.ts`), and frontend CI. Hand off: Symfony PHP → `symfony`; non-React/Vue `package.json`, Node backends, other UI stacks, and pure backend (Python, Go, Rust, Java) → `code-reviewer`; a diff that is nothing but AI agent configuration → `agent-config`, though mixed with frontend code it stays here.
 
-**Verify the project first:** `package.json` with `react`, `next`, `vue` or `nuxt`, plus `pages/`, `app/` or `components/` holding `.tsx`, `.jsx` or `.vue`. If none, stop and say this reference only applies to frontend projects.
+**Verify the project first:** `package.json` declaring `react`, `next`, `vue`, or `nuxt`, plus `.tsx`, `.jsx`, or `.vue` component source files in the repository. If this gate fails, fall back to [code-reviewer](code-reviewer.md) under general routing, or stop and report that this reference applies only to React, Next.js, Vue, and Nuxt projects when requested directly.
 
 ## Architecture & Components
 
@@ -59,17 +59,17 @@ React, Next.js, Vue, Nuxt and other frontend/UI code; `package.json`, build conf
 - **Vue:** `@testing-library/vue` or Vitest + `@vue/test-utils`. Prefer `getByRole` over `wrapper.find('.class')`.
 - **Snapshots:** only for intentionally stable UI primitives — not logic components.
 - **Coverage goal:** critical user flows (auth, form submission, data loading states) over 100% line coverage.
-- **Tests:** a behavior the diff adds or changes that no test asserts through what the user sees, or an edge it handles — an empty list, a loading or error state, a disabled control — that no test reaches, is 🟠 Major when the change introduced the path, 🟡 Minor when it only widened one that existed; name the assertion to add, the tag being `[tests]`. A test that would still pass with the change reverted is the same finding, and so is what [test quality](test-quality.md) bands — a test that cannot fail on the behavior it names, a bug fix with no test that fails without it, a flaky construct, a test left asserting superseded behavior — under its scope line's legacy exemption. Shape is [code style](code-style.md)'s Tests section and takes 🔵 Style, the band the scale gives every code-style breach, assigned to the style-reviewer when the calling workflow separates that pass.
+- **Tests:** Assert every added or changed behavior through user-visible output, including empty, loading, error, and disabled states. Band missing coverage as 🟠 Major on a newly introduced path and 🟡 Minor on a widened path, and band a test that still passes with the change reverted as 🟡 Minor; tag findings `[tests]` and name the assertion to add. Delegate test substance, bug-fix regressions, isolation, green-suite rules, and legacy exemptions to [test quality](test-quality.md), and delegate test shape to [code style](code-style.md).
 
 ## Comments
 
-Comment findings follow the policy in `<package>/standards/review-protocol.md`. Here they take 🔵 Style.
+Comment, naming, test-shape, and import findings belong to [code style](code-style.md) and the `style-reviewer`, never raised here.
 
 ## Scope guardrails
 
-- Review only the diff or the files explicitly requested; do not audit the tree. Referenced but unchanged files are context, and a contradiction between a changed file and one it references is in scope.
+Scope and cutoffs follow the [review protocol](review-protocol.md).
+
 - Skip generated and vendored trees: lockfiles, `node_modules/`, `dist/`, `.next/`, `.nuxt/`, compiled and minified assets.
-- Past ~50 files or ~2,000 changed lines, take the highest-risk first and say which were left out. Never silently truncate.
 
 ## Execution
 
@@ -83,29 +83,18 @@ Follow the scope and comparison rules in `<package>/standards/review-protocol.md
 
 **Step 3 — Verify in context**
 
-Issue every independent read, grep and glob in one call — serialized single-file reads are the slowest part of this review, and nothing here needs one file's contents to choose the next. Read around each suspicious hunk, not just the diff, and confirm the issue is reachable and not already mitigated by the framework, a library or the surrounding code. Stop once every finding you intend to write has a line you can cite; a finding you cannot point at a line for is not a finding. Drop what does not survive, silently.
+Follow the `## Verify in context` section of the [review protocol](review-protocol.md).
 
 **Step 4 — Numbered findings**
 
 Number only what is actionable and has real impact.
 
-````
-**[N] Severity | File: path/to/file.tsx (line X)**
-What is wrong and why it matters.
+🔴 **Critical** — XSS, exposed secret, broken behavior, accessibility blocker; fix before merge. 🟠 **Major** — re-render bug, missing type safety, bad practice, layout regression risk; fix before merge unless explicitly accepted. Style, naming, comments, test shape, and imports belong to [code style](code-style.md) and the `style-reviewer`, never raised here. 🟡 **Minor** — micro-optimization, missed abstraction; address if easy. 🟢 **Trivial** — formatting nit; omit if noisy.
 
-```suggestion
-// corrected code here
-```
-````
-
-🔴 **Critical** — XSS, exposed secret, broken behavior, accessibility blocker; fix before merge. 🟠 **Major** — re-render bug, missing type safety, bad practice, layout regression risk; fix before merge unless explicitly accepted. 🔵 **Style** — a breach of `<package>/standards/code-style.md`: comments, naming, tests, imports; fixed in the same run, never a reason for another pass. 🟡 **Minor** — style, micro-optimization, missed abstraction; address if easy. 🟢 **Trivial** — formatting nit; omit if noisy.
+Use the verdict and return format in `<package>/harnesses/codex/reviewer.toml` (`Critical`, `Major`, and `Minor` counts only).
 
 **Rules:**
-- Open with a verdict line — `1 Critical, 3 Major, 1 Style, 2 Minor` — then the findings; past 10, add a one-line index.
-- Number from 1, ordered 🔴 → 🟠 → 🔵 → 🟡 → 🟢. One issue per number, except that comment findings in one file share a number, as do 🟢 nits in one file.
-- Every 🔴 and 🟠 carries a code snippet or a concrete pointer; paths and line numbers accurate relative to the diff.
-- No duplicate findings for one root cause, no preamble, no restatement of the task, no closing summary.
-- No material issues → say so briefly and name one or two things done well.
+- Number, cite, and close findings per the `## Findings format` section of the [review protocol](review-protocol.md).
 
 ## Conventions
 

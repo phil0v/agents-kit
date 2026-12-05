@@ -2,10 +2,10 @@
 _GUARD_WORD_EDGE_BEFORE='(^|[^[:alnum:]_-])'
 _GUARD_WORD_EDGE_AFTER='($|[^[:alnum:]_-])'
 _GUARD_GIT_WORD_EDGE_BEFORE='(^|[^[:alnum:]_.-]|[^/]\.)'
-_GUARD_HEREDOC_OPERATOR='^[0-9]?<<(-?)$'
-_GUARD_HEREDOC_GLUED='^[0-9]?<<(-?)([^<-].*)$'
-_GUARD_REDIRECT_ALONE='^([0-9]?(>|>>|<|>&)|<<<|&>|&>>)$'
-_GUARD_REDIRECT_WORD='^([0-9]?[<>]|&>)'
+_GUARD_HEREDOC_OPERATOR='^[0-9]*<<(-?)$'
+_GUARD_HEREDOC_GLUED='^[0-9]*<<(-?)([^<-].*)$'
+_GUARD_REDIRECT_ALONE='^([0-9]*(>|>>|<|>&)|<<<|&>|&>>)$'
+_GUARD_REDIRECT_WORD='^([0-9]*[<>]|&>)'
 _GUARD_REDIRECT_PREFIX='^([0-9]*[<>]?|[0-9]*<<|&>?)$'
 
 _guard_resolve() {
@@ -22,7 +22,6 @@ _guard_has_words() {
 
 _guard_unquote() {
     local text=$1
-    text=${text//\\$'\n'/}
     text=${text//\"/}
     text=${text//\'/}
     text=${text//\\/}
@@ -31,13 +30,23 @@ _guard_unquote() {
     printf '%s' "$text"
 }
 
+_guard_prefilter_match() {
+    local text=$1
+    [[ $text == *"\$'"* ]] && return 0
+    [[ $text =~ ${_GUARD_GIT_WORD_EDGE_BEFORE}git(-[[:alnum:]_-]+)?${_GUARD_WORD_EDGE_AFTER} ]]
+}
+
 guard_prefilter() {
     local text
+    [[ $2 == *"\$'"* ]] && return 0
     text=$(_guard_unquote "$2")
-    [[ $text =~ ${_GUARD_GIT_WORD_EDGE_BEFORE}git${_GUARD_WORD_EDGE_AFTER} ]] && return 0
-    _guard_has_words "$text" "$1|xargs|alias" && return 0
-    [[ $text =~ ${_GUARD_WORD_EDGE_BEFORE}git-($1)${_GUARD_WORD_EDGE_AFTER} ]] && return 0
-    [[ $text == *[\$\`]* ]] && _guard_has_words "$text" git
+    _guard_prefilter_match "$text" && return 0
+    if [[ $2 == *\\$'\n'* ]]; then
+        text=${2//\\$'\n'/}
+        [[ $text == *"\$'"* ]] && return 0
+        _guard_prefilter_match "$(_guard_unquote "$text")" && return 0
+    fi
+    return 1
 }
 
 guard_mentions() {
@@ -324,6 +333,7 @@ _guard_resolve_cmd() {
 _guard_git_call() {
     local count=${#GUARD_WORDS[@]} word base arg dir j
     GUARD_ARGS=()
+    GUARD_ARGS_EXPANDED=()
     GUARD_GIT_OPTIONS=()
     _guard_strip
     while _guard_resolve_cmd; do
@@ -382,8 +392,8 @@ _guard_git_call() {
                 dir=$(_guard_resolve "${arg#-C}" "$dir")
                 j=$((j + 1))
                 ;;
-            -c* | --config-env | --config-env=*) return 2 ;;
-            --git-dir | --work-tree | --namespace | --exec-path | --super-prefix | --attr-source | --shallow-file)
+            -c* | --config-env | --config-env=* | --exec-path | --exec-path=*) return 2 ;;
+            --git-dir | --work-tree | --namespace | --super-prefix | --attr-source | --shallow-file)
                 [ $((j + 1)) -lt "$count" ] || return 2
                 GUARD_GIT_OPTIONS+=("$arg" "${GUARD_WORDS[$((j + 1))]}")
                 j=$((j + 2))
@@ -398,7 +408,11 @@ _guard_git_call() {
     [ "$j" -le "$count" ] || j=$count
     GUARD_DIR=$dir
     GUARD_ARGS=(${GUARD_WORDS[@]+"${GUARD_WORDS[@]:$j}"})
-    [ "$base" = git ] || GUARD_ARGS=("${base#git-}" ${GUARD_ARGS[@]+"${GUARD_ARGS[@]}"})
+    GUARD_ARGS_EXPANDED=(${GUARD_EXPANDED[@]+"${GUARD_EXPANDED[@]:$j}"})
+    if [ "$base" != git ]; then
+        GUARD_ARGS=("${base#git-}" ${GUARD_ARGS[@]+"${GUARD_ARGS[@]}"})
+        GUARD_ARGS_EXPANDED=("" ${GUARD_ARGS_EXPANDED[@]+"${GUARD_ARGS_EXPANDED[@]}"})
+    fi
     while [ "$j" -gt "$_strip_index" ]; do
         [ -z "${GUARD_EXPANDED[$j]-}" ] || return 2
         j=$((j - 1))
@@ -466,17 +480,35 @@ _guard_runs_handed_command() {
     local subcommand=${GUARD_ARGS[0]-} arg
     for arg in ${GUARD_ARGS[@]+"${GUARD_ARGS[@]:1}"}; do
         case $subcommand:$arg in
-            submodule:foreach | bisect:run | rebase:-x | rebase:--exec | rebase:--exec=* | difftool:-x | difftool:--extcmd | difftool:--extcmd=*) return 0 ;;
+            submodule:foreach | bisect:run | \
+                rebase:-x | rebase:-x?* | rebase:-[!-]*x* | rebase:--exec | rebase:--exec=* | \
+                difftool:-x | difftool:-x?* | difftool:-[!-]*x* | difftool:--extcmd | difftool:--extcmd=*)
+                return 0
+                ;;
         esac
     done
     [ "$subcommand" = filter-branch ]
+}
+
+_guard_has_expanded_args() {
+    local flag
+    for flag in ${GUARD_ARGS_EXPANDED[@]+"${GUARD_ARGS_EXPANDED[@]:1}"}; do
+        [ -z "$flag" ] || return 0
+    done
+    return 1
 }
 
 _guard_call_literal() {
     local subcommand=${GUARD_ARGS[0]-}
     if [[ $subcommand =~ ^($1)$ ]]; then
         [ -z "$GUARD_CWD_LOST" ] || return 1
+        ! _guard_has_expanded_args || return 1
     fi
+    case $subcommand in
+        config | subtree | submodule | stash | bisect | rebase | difftool)
+            ! _guard_has_expanded_args || return 1
+            ;;
+    esac
     if [ "$subcommand" = config ]; then
         ! _guard_config_writes ${GUARD_ARGS[@]+"${GUARD_ARGS[@]:1}"} || return 1
     fi
@@ -748,7 +780,7 @@ _guard_scan_stream() {
     local _scan_words=() _scan_expanded=() _scan_word="" _scan_in_word="" _scan_quoted="" _scan_redirect=""
     local _scan_name_quoted="" _scan_first_quoted_name="" _scan_prev_sep=""
     local _scan_ampersand="" _scan_pipe="" _scan_after_pipe="" _scan_quote="" _scan_cwds=() _scan_losts=()
-    local _scan_depth=0 _scan_dollar="" _scan_was_dollar="" _scan_dollar_at=-1 _scan_char="" _scan_escaped=""
+    local _scan_depth=0 _scan_dollar="" _scan_was_dollar="" _scan_dollar_at=-1 _scan_char="" _scan_escaped="" _scan_has_escaped=""
     local _scan_expand_at=-1 _scan_expand_last=-1
     local _scan_heredoc_next="" _scan_heredoc_delims=() _scan_heredoc_strips=() _scan_heredoc_states=()
     local _scan_heredoc_expands=() _scan_heredoc_head=0
@@ -764,6 +796,20 @@ _guard_scan_stream() {
                 _scan_line=""
             else
                 _scan_line+=$_scan_char
+            fi
+        fi
+        if [ "$_scan_char" = "\\" ] && { [ -z "$_scan_quote" ] || [ "$_scan_quote" = '"' ]; } &&
+            { [ -z "$_scan_body" ] || [ -n "$_scan_body_literal" ]; }; then
+            if IFS= read -r -n1 -u 3 _scan_escaped; then
+                if [ -z "$_scan_escaped" ]; then
+                    _scan_line=""
+                    _scan_dollar=$_scan_was_dollar
+                    continue
+                fi
+                _scan_has_escaped=1
+            else
+                _scan_escaped=""
+                _scan_has_escaped=1
             fi
         fi
         if [ -n "$_scan_ampersand" ]; then
@@ -800,11 +846,32 @@ _guard_scan_stream() {
                 if [ "$_scan_char" = "'" ]; then _scan_quote=""; else _scan_word+=$_scan_char; fi
                 continue
                 ;;
+            "\$'")
+                case $_scan_char in
+                    "'") _scan_quote="" ;;
+                    "\\")
+                        _guard_mark_expansion
+                        if IFS= read -r -n1 -u 3 _scan_escaped; then
+                            _scan_word+=$_scan_char$_scan_escaped
+                        else
+                            _scan_word+=$_scan_char
+                        fi
+                        ;;
+                    *) _scan_word+=$_scan_char ;;
+                esac
+                continue
+                ;;
             '"')
                 case $_scan_char in
                     '"') _scan_quote="" ;;
                     "\\")
-                        IFS= read -r -n1 -u 3 _scan_escaped
+                        if [ -n "$_scan_has_escaped" ]; then
+                            _scan_has_escaped=""
+                        elif IFS= read -r -n1 -u 3 _scan_escaped && [ -z "$_scan_escaped" ]; then
+                            _scan_line=""
+                            _scan_dollar=$_scan_was_dollar
+                            continue
+                        fi
                         case $_scan_escaped in
                             '"' | "\\" | '$' | '`') _scan_word+=$_scan_escaped ;;
                             *) _scan_word+=$_scan_char$_scan_escaped ;;
@@ -835,13 +902,26 @@ _guard_scan_stream() {
                 else
                     [[ $_scan_word == *=* ]] || _scan_name_quoted=1
                     _guard_split_operator
-                    _scan_quote=$_scan_char
+                    if [ "$_scan_char" = "'" ] && [ -n "$_scan_was_dollar" ]; then
+                        _scan_quote="\$'"
+                        _scan_word=${_scan_word%\$}
+                        _scan_dollar_at=-1
+                        _guard_mark_expansion
+                    else
+                        _scan_quote=$_scan_char
+                    fi
                     _scan_in_word=1
                     _scan_quoted=1
                 fi
                 ;;
             "\\")
-                IFS= read -r -n1 -u 3 _scan_escaped
+                if [ -n "$_scan_has_escaped" ]; then
+                    _scan_has_escaped=""
+                elif IFS= read -r -n1 -u 3 _scan_escaped && [ -z "$_scan_escaped" ]; then
+                    _scan_line=""
+                    _scan_dollar=$_scan_was_dollar
+                    continue
+                fi
                 [[ $_scan_word == *=* ]] || _scan_name_quoted=1
                 _guard_split_operator
                 _scan_word+=$_scan_escaped
@@ -1053,6 +1133,7 @@ _guard_reset_scan_state() {
     GUARD_WORDS=()
     GUARD_EXPANDED=()
     GUARD_ARGS=()
+    GUARD_ARGS_EXPANDED=()
     GUARD_BARE_WORD=""
     GUARD_UNBALANCED=""
     GUARD_UNPARSED_CAUSE=""
@@ -1076,7 +1157,6 @@ guard_scan() {
     fi
     GUARD_VAR_NAMES=()
     GUARD_VAR_VALUES=()
-    text=${text//\\$'\n'/}
     _guard_reset_scan_state "$3"
     _guard_scan_stream _guard_collect_segment "" 3<<<"$text"
     _guard_finalize_vars "$text"
@@ -1090,15 +1170,42 @@ emit_allow() {
     fi
 }
 
+_guard_json_escape() {
+    local s=$1 out="" i char
+    s=${s//\\/\\\\}
+    s=${s//\"/\\\"}
+    s=${s//$'\n'/\\n}
+    s=${s//$'\r'/\\r}
+    s=${s//$'\t'/\\t}
+    s=${s//$'\b'/\\b}
+    s=${s//$'\f'/\\f}
+    if [[ $s == *[[:cntrl:]]* ]]; then
+        i=0
+        while [ "$i" -lt "${#s}" ]; do
+            char=${s:$i:1}
+            if [[ $char == [[:cntrl:]] ]]; then
+                printf -v char '\\u%04x' "'$char"
+            fi
+            out+=$char
+            i=$((i + 1))
+        done
+        s=$out
+    fi
+    printf '%s' "$s"
+}
+
 emit_deny() {
+    local escaped
     if [ "${GUARD_HOOK_FORMAT-}" = antigravity ]; then
-        jq -nc --arg reason "$1" '{decision: "deny", reason: $reason}' 2>/dev/null ||
-            printf '{"decision":"deny","reason":"%s"}\n' "$1"
+        jq -nc --arg reason "$1" '{decision: "deny", reason: $reason}' 2>/dev/null && return 0
+        escaped=$(_guard_json_escape "$1")
+        printf '{"decision":"deny","reason":"%s"}\n' "$escaped"
         return 0
     fi
     jq -nc --arg reason "$1" \
-        '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $reason}}' 2>/dev/null ||
-        printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$1"
+        '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $reason}}' 2>/dev/null && return 0
+    escaped=$(_guard_json_escape "$1")
+    printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$escaped"
 }
 
 may_trigger() {
@@ -1108,10 +1215,10 @@ may_trigger() {
 
 unescape_json() {
     local text=$1
-    text=${text//'\\n'/ }
-    text=${text//'\\t'/ }
-    text=${text//'\\r'/ }
-    text=${text//'\\\/'/ }
+    text=${text//'\n'/ }
+    text=${text//'\t'/ }
+    text=${text//'\r'/ }
+    text=${text//'\/'/ }
     printf '%s' "$text"
 }
 
@@ -1129,7 +1236,7 @@ guard_bootstrap() {
     fi
     payload=$(cat)
     if ! command=$(jq -r "$jq_query" <<<"$payload" 2>/dev/null); then
-        if may_trigger "$trigger" "$(unescape_json "$payload")"; then
+        if [[ $payload == *'\u'* ]] || may_trigger "$trigger" "$(unescape_json "$payload")"; then
             emit_deny "$no_jq_reason"
         else
             emit_allow

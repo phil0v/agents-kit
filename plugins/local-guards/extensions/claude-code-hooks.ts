@@ -17,6 +17,7 @@ export function runHook(name: string, payload: unknown, cwd: string, timeoutMs =
   return new Promise((resolve) => {
     const child = spawn("bash", [join(hooksDir, name)], {
       cwd,
+      env: { ...process.env, LOCAL_GUARDS_HOOK_FORMAT: "" },
       stdio: ["pipe", "pipe", "pipe"],
       detached: process.platform !== "win32",
     });
@@ -37,7 +38,8 @@ export function runHook(name: string, payload: unknown, cwd: string, timeoutMs =
     const timer = setTimeout(() => {
       timedOut = true;
       kill("SIGTERM");
-      setTimeout(() => kill("SIGKILL"), 1_000);
+      const killTimer = setTimeout(() => kill("SIGKILL"), 1_000);
+      killTimer.unref();
       finish(1);
     }, timeoutMs);
     const finish = (code: number) => {
@@ -52,6 +54,11 @@ export function runHook(name: string, payload: unknown, cwd: string, timeoutMs =
     child.stderr.on("data", (chunk: Buffer) => {
       stderr += chunk.toString();
     });
+    child.stdin.on("error", (error: NodeJS.ErrnoException) => {
+      if (error.code !== "EPIPE") {
+        stderr += error.message;
+      }
+    });
     child.on("error", (error: Error) => {
       stderr += error.message;
       finish(1);
@@ -63,40 +70,42 @@ export function runHook(name: string, payload: unknown, cwd: string, timeoutMs =
   });
 }
 
-function denied(result: HookResult): string | undefined {
-  if (!result.stdout.trim()) return undefined;
-  try {
-    const parsed = JSON.parse(result.stdout) as {
-      hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string };
-    };
-    if (parsed.hookSpecificOutput?.permissionDecision === "deny") {
-      return parsed.hookSpecificOutput.permissionDecisionReason || "local-guards denied the command";
-    }
-  } catch {
-    return undefined;
-  }
-  return undefined;
-}
-
 function hookFailure(name: string, result: HookResult): string | undefined {
   if (result.code === 0 && !result.timedOut) return undefined;
   const detail = result.stderr.trim() || (result.timedOut ? "timed out" : `exited ${result.code}`);
   return `${name} failed: ${detail}`;
 }
 
+function evaluateHook(name: string, result: HookResult): { block: true; reason: string } | undefined {
+  const trimmed = result.stdout.trim();
+  if (trimmed) {
+    try {
+      const parsed = JSON.parse(trimmed) as {
+        hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string };
+      };
+      if (parsed.hookSpecificOutput?.permissionDecision === "deny") {
+        return {
+          block: true,
+          reason: parsed.hookSpecificOutput.permissionDecisionReason || "local-guards denied the command",
+        };
+      }
+    } catch {
+      return { block: true, reason: hookFailure(name, result) ?? `${name} returned malformed output` };
+    }
+    return { block: true, reason: hookFailure(name, result) ?? `${name} returned malformed output` };
+  }
+  const failure = hookFailure(name, result);
+  if (failure) return { block: true, reason: failure };
+  return undefined;
+}
+
 async function runBashGuards(event: ToolCallEvent, ctx: ExtensionContext): Promise<{ block: true; reason: string } | undefined> {
   if (event.toolName !== "bash") return undefined;
   const payload = { cwd: ctx.cwd, tool_input: event.input };
-  const denyResult = await runHook("deny-git-push.sh", payload, ctx.cwd);
-  const denyReason = denied(denyResult);
-  if (denyReason) return { block: true, reason: denyReason };
-  const denyFailure = hookFailure("deny-git-push.sh", denyResult);
-  if (denyFailure) return { block: true, reason: denyFailure };
-  const backupResult = await runHook("backup-ref.sh", payload, ctx.cwd);
-  const backupReason = denied(backupResult);
-  if (backupReason) return { block: true, reason: backupReason };
-  const backupFailure = hookFailure("backup-ref.sh", backupResult);
-  if (backupFailure) return { block: true, reason: backupFailure };
+  for (const name of ["deny-git-push.sh", "backup-ref.sh"]) {
+    const decision = evaluateHook(name, await runHook(name, payload, ctx.cwd));
+    if (decision) return decision;
+  }
   return undefined;
 }
 

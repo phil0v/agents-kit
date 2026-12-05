@@ -15,10 +15,11 @@ help:
 	  'make test                         root suite and every package suite' \
 	  'make test-root                    root suite only' \
 	  'make test-package PACKAGE=NAME    one package suite' \
-	  'make lint                         ruff on every tracked Python file' \
+	  'make test-packages                every package suite' \
+	  'make lint                         ruff on tracked Python files and shellcheck on shell scripts' \
 	  'make manifests                    every tracked JSON file parses' \
-	  'make links                        relative links in README and docs resolve' \
-	  'make sync                         regenerate agent forms and review standards in plugins/code-flow' \
+	  'make links                        relative links and anchors in every tracked Markdown file resolve' \
+	  'make sync                         regenerate agent forms, code-flow standards, and code-quality copies' \
 	  'make sync-check                   fail when generated agent forms or standards are stale' \
 	  'make validate                     claude plugin validate for the marketplace and every package' \
 	  'Variables: PYTHON (default: the newest python3 found), AGENTS_METRICS (default: off)'
@@ -44,19 +45,24 @@ test-packages:
 
 lint:
 	@command -v ruff >/dev/null 2>&1 || { echo 'ruff is required for lint'; exit 1; }
-	ruff check --no-cache $$(git ls-files '*.py')
+	$(PYTHON) -c 'import os, subprocess; from pathlib import Path; files = [f for f in subprocess.run(["git", "ls-files", "-z", "*.py"], capture_output=True, text=True, check=True).stdout.split("\0") if f and Path(f).is_file()]; files and os.execvp("ruff", ["ruff", "check", "--no-cache", *files])'
+	@if command -v shellcheck >/dev/null 2>&1; then \
+	  $(PYTHON) -c 'import os, subprocess; from pathlib import Path; files = [f for f in subprocess.run(["git", "ls-files", "-z", "*.sh"], capture_output=True, text=True, check=True).stdout.split("\0") if f and Path(f).is_file()]; files and os.execvp("shellcheck", ["shellcheck", *files])'; \
+	else \
+	  echo 'shellcheck not found: shell lint skipped'; \
+	fi
 
 manifests:
-	$(PYTHON) -c 'import json, subprocess; files = [f for f in subprocess.run(["git", "ls-files", "*.json"], capture_output=True, text=True, check=True).stdout.splitlines() if f]; [json.load(open(f, encoding="utf-8")) for f in files]; print(f"manifests ok: {len(files)} JSON files")'
+	$(PYTHON) -c 'import json, subprocess; from pathlib import Path; files = [f for f in subprocess.run(["git", "ls-files", "-z", "*.json"], capture_output=True, text=True, check=True).stdout.split("\0") if f and Path(f).is_file()]; [json.loads(Path(f).read_text(encoding="utf-8")) for f in files]; print(f"manifests ok: {len(files)} JSON files")'
 
 links:
 	$(PYTHON) -m unittest tests.test_docs -v
 
 sync:
-	cd plugins/code-flow && $(PYTHON) tools/sync-agents.py && $(PYTHON) tools/sync-standards.py
+	$(PYTHON) tools/sync-agents.py && $(PYTHON) tools/sync-standards.py
 
 sync-check:
-	cd plugins/code-flow && $(PYTHON) tools/sync-agents.py --check && $(PYTHON) tools/sync-standards.py --check
+	$(PYTHON) tools/sync-agents.py --check && $(PYTHON) tools/sync-standards.py --check
 
 validate:
 	@for target in . $$(for package in $(PACKAGES); do echo "plugins/$$package"; done); do \

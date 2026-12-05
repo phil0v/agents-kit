@@ -2,8 +2,7 @@
 
 Applies to Symfony PHP applications, and the TypeScript that ships alongside them in the same repository.
 
-**Verify the project first:** `composer.json` with `symfony/symfony` or `symfony/flex`, plus `config/`, `bin/console` or `symfony.lock`. If none, stop and say this reference only applies to Symfony projects.
-<!-- flow:header -->
+**Verify the project first:** `composer.json` with `symfony/symfony` or `symfony/flex`, plus `config/`, `bin/console`, or `symfony.lock`. If this gate fails, fall back to [code-reviewer](../SKILL.md) under general routing, or stop and report that this reference applies only to Symfony projects when requested directly.
 
 Review as a **senior Symfony developer** and **senior TypeScript developer**.
 
@@ -53,7 +52,7 @@ An equivalent simplification is 🟡 Minor; use the existing severity scale for 
 - DTOs immutable (`readonly` properties / constructor promotion).
 - Classes > 500 lines or > 10 methods → flag SRP violation.
 - **Test coverage:** unit tests for domain logic and services (mocked deps) plus integration tests for repositories and full request cycles — both required.
-- **Tests:** a behavior the diff adds or changes that no test asserts through its public surface — a request, a command, a handler, a service or repository method — or an edge it handles (empty input, a limit, an exception path) that no test reaches is 🟠 Major when the change introduced the path, 🟡 Minor when it only widened one that existed, the finding naming the assertion to add and tagged `[tests]`; a test that would still pass with the change reverted is the same finding, and so is what [test quality](test-quality.md) bands — a test that cannot fail on the behavior it names, a bug fix with no test that fails without it, a flaky construct, a test left asserting superseded behavior — under its scope line's legacy exemption. Shape is [code style](../../../references/code-style.md)'s Tests section and takes 🔵 Style, the band the scale gives every code-style breach, assigned to the style-reviewer when the calling workflow separates that pass.
+- **Tests:** Assert every added or changed behavior through its public surface (HTTP request, console command, Messenger handler, service, or repository method), including empty-input, limit, and exception edges. Band missing coverage as 🟠 Major on a newly introduced path and 🟡 Minor on a widened path, and band a test that still passes with the change reverted as 🟡 Minor; tag findings `[tests]` and name the assertion to add. Delegate test substance, bug-fix regressions, isolation, green-suite rules, and legacy exemptions to [test quality](test-quality.md), and delegate test shape to [code style](code-style.md).
 
 ## API Platform (if used)
 - Use DTOs as `ApiResource` — never raw Doctrine entities.
@@ -68,17 +67,17 @@ An equivalent simplification is 🟡 Minor; use the existing severity scale for 
 
 ## Comments
 
-<!-- flow:comments -->Comment noise is a reportable finding, not a style preference, and it takes 🔵 Style, the band [code style](../../../references/code-style.md) gives every section of its own. The standard is that skill's Comments section, all of it — its not-earned list and its earned cases alike, so a comment it allows (`// 8 MiB` on `1 << 23`) is allowed here. `@param`/`@return` duplicating a native type hint is not earned either. The fix is deletion, or a rename or extraction making it redundant; say which.<!-- /flow:comments -->
+Comment noise is a reportable finding that takes 🔵 Style here, judged against the `## Comments` section of the [review protocol](review-protocol.md). When the calling workflow separates the style pass from correctness review, leave comments and [code style](code-style.md) to that pass.
 
 ## Scope guardrails
 
-- Review only the diff or the files explicitly requested; do not audit the tree. Referenced but unchanged files are context, and a contradiction between a changed file and one it references is in scope.
+Scope and cutoffs follow the [review protocol](review-protocol.md).
+
 - Skip generated and vendored trees: lockfiles, `vendor/`, `node_modules/`, `var/`, compiled assets, Doctrine proxies.
-- These cutoffs bind a standalone review: past ~50 files or ~2,000 changed lines, take the highest-risk first and say which were left out. Never silently truncate. Under a grouped workflow they apply per assigned group instead: review every file in the assignment, and the parent workflow's coverage gate guarantees the complete original scope.
 
 ## Execution
 
-<!-- flow:scope -->Follow the [review protocol](review-protocol.md) for scope, repository state, read-only execution, evidence, acceptance, and result coverage.<!-- /flow:scope -->
+Follow the [review protocol](review-protocol.md) for scope, repository state, read-only execution, evidence, acceptance, and result coverage.
 
 **Step 1 — Architectural summary**
 
@@ -86,29 +85,20 @@ An equivalent simplification is 🟡 Minor; use the existing severity scale for 
 
 **Step 2 — Verify in context**
 
-Issue every independent read, grep and glob in one call — serialized single-file reads are the slowest part of this review, and nothing here needs one file's contents to choose the next. Read around each suspicious hunk, not just the diff, and confirm the issue is reachable and not already mitigated by the framework, a bundle or the surrounding code. Before reporting a missing `#[IsGranted]`, check `config/packages/security.yaml`: an `access_control` rule already covering the path makes its absence a deliberate "any authenticated user", not a finding — report only when the endpoint needs narrower access than that rule grants, or touches another user's data with no ownership check. An empty search result is not evidence of absence: before concluding a REMOVED behavior is gone or that no caller exists, rerun the pattern through a second mechanism — a terminal `grep -rn` over `src` and `tests` — before relying on the negative. Stop once every finding you intend to write has a line you can cite; a finding you cannot point at a line for is not a finding. Drop what does not survive, silently.
+Follow the `## Verify in context` section of the [review protocol](review-protocol.md).
 
+Before reporting a missing `#[IsGranted]`, check `config/packages/security.yaml`: an `access_control` rule already covering the path makes its absence a deliberate "any authenticated user", not a finding — report only when the endpoint needs narrower access than that rule grants, or touches another user's data with no ownership check. An empty search result is not evidence of absence: before concluding a REMOVED behavior is gone or that no caller exists, rerun the pattern through a second mechanism — a terminal `grep -rn` over `src` and `tests` — before relying on the negative.
 **Step 3 — Numbered findings**
 
 Number only what is actionable and has real impact.
 
-````
-**[N] Severity | File: path/to/file.php (line X)**
-What is wrong and why it matters.
+🔴 **Critical** — security vulnerability, data loss risk, broken behavior; fix before merge. 🟠 **Major** — real bug risk, potential future bug, bad practice; fix before merge unless explicitly accepted. 🔵 **Style** — style, naming, comments, test shape, imports per [code style](code-style.md); report with a concrete suggested correction while remaining read-only. 🟡 **Minor** — improvement, small optimization; address if easy. 🟢 **Trivial** — formatting nit; omit if noisy.
 
-```suggestion
-// corrected code here
-```
-````
-
-🔴 **Critical** — security vulnerability, data loss risk, broken behavior; fix before merge. 🟠 **Major** — real bug risk, potential future bug, bad practice; fix before merge unless explicitly accepted. 🔵 **Style** — a breach of <!-- flow:band-link -->[code style](../../../references/code-style.md)<!-- /flow:band-link -->: comments, naming, tests, imports<!-- flow:band-style -->; reported with a concrete suggested correction; a separate fix workflow owns edits.<!-- /flow:band-style --> 🟡 **Minor** — improvement, style, small optimization; address if easy. 🟢 **Trivial** — formatting nit; omit if noisy.
+Open with a verdict line — `1 Critical, 3 Major, 1 Style, 2 Minor` — then the findings.
 
 **Rules:**
-- Open with a verdict line — `1 Critical, 3 Major, 1 Style, 2 Minor` — then the findings; past 10, add a one-line index.
-- Number from 1, ordered 🔴 → 🟠 → 🔵 → 🟡 → 🟢; TypeScript findings continue the PHP numbering, never restart. One issue per number, except that comment findings in one file share a number, as do 🟢 nits in one file.
-- Every 🔴 and 🟠 carries a code snippet or a concrete pointer; paths and line numbers accurate relative to the diff.
-- No duplicate findings for one root cause, no preamble, no restatement of the task, no closing summary.
-- No material issues → say so briefly and name one or two things done well.
+- TypeScript findings continue the PHP numbering, never restart.
+- Number, cite, and close findings per the `## Findings format` section of the [review protocol](review-protocol.md).
 
 ## Conventions
 

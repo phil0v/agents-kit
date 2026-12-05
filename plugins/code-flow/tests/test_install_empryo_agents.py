@@ -49,16 +49,24 @@ class InstallEmpryoAgentsTest(unittest.TestCase):
             unrelated = agents_dir / 'custom.md'
             unrelated.write_text('# Unrelated custom agent\n')
             old_clone_link = agents_dir / 'code-flow-retired.md'
-            old_clone_link.symlink_to('/moved/clone/harnesses/empryo/code-flow-retired.md')
+            old_clone_link.symlink_to(
+                '/moved/clone/harnesses/empryo/code-flow-retired.md'
+            )
 
             second = self.run_installer(script, home)
             self.assertEqual(second.returncode, 0, second.stderr)
             self.assertEqual(unrelated.read_text(), '# Unrelated custom agent\n')
             self.assertTrue(old_clone_link.is_symlink())
-            self.assertEqual(os.readlink(old_clone_link), '/moved/clone/harnesses/empryo/code-flow-retired.md')
+            self.assertEqual(
+                os.readlink(old_clone_link),
+                '/moved/clone/harnesses/empryo/code-flow-retired.md',
+            )
             for role in self.roles:
                 name = f'code-flow-{role}.md'
-                self.assertEqual(os.readlink(agents_dir / name), str((package / 'harnesses/empryo' / name).resolve()))
+                self.assertEqual(
+                    os.readlink(agents_dir / name),
+                    str((package / 'harnesses/empryo' / name).resolve()),
+                )
 
     def test_link_follows_changed_source_contents(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -66,7 +74,9 @@ class InstallEmpryoAgentsTest(unittest.TestCase):
             home = Path(directory) / 'isolated home'
             home.mkdir()
 
-            result = self.run_installer(package / 'scripts/install-empryo-agents.py', home)
+            result = self.run_installer(
+                package / 'scripts/install-empryo-agents.py', home
+            )
             self.assertEqual(result.returncode, 0, result.stderr)
 
             source = package / 'harnesses/empryo/code-flow-worker.md'
@@ -94,7 +104,9 @@ class InstallEmpryoAgentsTest(unittest.TestCase):
                     elif case == 'unreadable':
                         source.chmod(0o000)
 
-                    result = self.run_installer(package / 'scripts/install-empryo-agents.py', home)
+                    result = self.run_installer(
+                        package / 'scripts/install-empryo-agents.py', home
+                    )
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn('code-flow-reviewer.md', result.stderr)
                     agents_dir = home / '.empryo/agents'
@@ -162,7 +174,9 @@ class InstallEmpryoAgentsTest(unittest.TestCase):
                 source = (package / 'harnesses/empryo/code-flow-reviewer.md').resolve()
 
                 expected = prepare(conflict, directory, source)
-                result = self.run_installer(package / 'scripts/install-empryo-agents.py', home)
+                result = self.run_installer(
+                    package / 'scripts/install-empryo-agents.py', home
+                )
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('code-flow-reviewer.md', result.stderr)
 
@@ -183,18 +197,33 @@ class InstallEmpryoAgentsTest(unittest.TestCase):
         cases = (
             ('.empryo', 'regular_file', prepare_regular_file, self.assert_regular_file),
             ('.empryo', 'dangling_link', prepare_dangling_link, self.assert_symlink),
-            ('.empryo/agents', 'regular_file', prepare_regular_file, self.assert_regular_file),
-            ('.empryo/agents', 'dangling_link', prepare_dangling_link, self.assert_symlink),
+            (
+                '.empryo/agents',
+                'regular_file',
+                prepare_regular_file,
+                self.assert_regular_file,
+            ),
+            (
+                '.empryo/agents',
+                'dangling_link',
+                prepare_dangling_link,
+                self.assert_symlink,
+            ),
         )
         for parent_rel, kind, prepare, assert_preserved in cases:
-            with self.subTest(parent=parent_rel, kind=kind), tempfile.TemporaryDirectory() as directory:
+            with (
+                self.subTest(parent=parent_rel, kind=kind),
+                tempfile.TemporaryDirectory() as directory,
+            ):
                 package = copy_package(directory, 'package with spaces')
                 home = Path(directory) / 'isolated home'
                 target = home / parent_rel
                 target.parent.mkdir(parents=True, exist_ok=True)
                 expected = prepare(target, directory)
 
-                result = self.run_installer(package / 'scripts/install-empryo-agents.py', home)
+                result = self.run_installer(
+                    package / 'scripts/install-empryo-agents.py', home
+                )
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('destination parent is not a directory', result.stderr)
                 self.assertNotIn('NotADirectoryError', result.stderr)
@@ -205,7 +234,9 @@ class InstallEmpryoAgentsTest(unittest.TestCase):
             package = copy_package(directory, 'package with spaces')
             home = Path(directory) / 'isolated home'
             home.mkdir()
-            result = self.run_installer(package / 'scripts/install-empryo-agents.py', home, '--force')
+            result = self.run_installer(
+                package / 'scripts/install-empryo-agents.py', home, '--force'
+            )
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse((home / '.empryo').exists())
 
@@ -225,7 +256,46 @@ class InstallEmpryoAgentsTest(unittest.TestCase):
                 name = f'code-flow-{role}.md'
                 link = home / '.empryo/agents' / name
                 self.assertTrue(link.is_symlink())
-                self.assertEqual(os.readlink(link), str((package / 'harnesses/empryo' / name).resolve()))
+                self.assertEqual(
+                    os.readlink(link),
+                    str((package / 'harnesses/empryo' / name).resolve()),
+                )
+
+    def test_malformed_mapping_json_exits_nonzero_without_creating_links(self):
+        with tempfile.TemporaryDirectory() as directory:
+            package = copy_package(directory, 'package with spaces')
+            (package / 'harnesses' / 'mapping.json').write_text(
+                '{broken', encoding='utf-8'
+            )
+            home = Path(directory) / 'isolated home'
+            home.mkdir()
+
+            result = self.run_installer(
+                package / 'scripts/install-empryo-agents.py', home
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('error:', result.stderr)
+            self.assertFalse((home / '.empryo').exists())
+
+    def test_readonly_agents_dir_reports_symlink_oserror(self):
+        if os.geteuid() == 0:
+            self.skipTest('root bypasses 0o555 directory permissions')
+        with tempfile.TemporaryDirectory() as directory:
+            package = copy_package(directory, 'package with spaces')
+            home = Path(directory) / 'isolated home'
+            agents_dir = home / '.empryo' / 'agents'
+            agents_dir.mkdir(parents=True)
+            agents_dir.chmod(0o555)
+            self.addCleanup(
+                lambda: agents_dir.chmod(0o755) if agents_dir.exists() else None
+            )
+
+            result = self.run_installer(
+                package / 'scripts/install-empryo-agents.py', home
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('error: failed to install link:', result.stderr)
+            self.assertNotIn('Traceback', result.stderr)
 
 
 if __name__ == '__main__':

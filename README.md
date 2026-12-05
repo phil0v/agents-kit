@@ -3,7 +3,8 @@
 Installable agent-plugin packages: a delegation workflow (`code-flow`), code
 review standards (`code-quality`), local Git safety hooks (`local-guards`), a
 local usage recorder (`usage-metrics`), Antigravity native subagent forms
-(`agy-agents`), plus two standalone skills, `retro` and `review-fix`.
+(`agy-agents`), plus four standalone skills, `research`, `diagnose-bug`,
+`retro`, and `review-fix`.
 The `phil0v` marketplace lists the four client packages in
 [`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json) for Claude
 Code and Codex; Antigravity installs `agy-agents` from a clone.
@@ -20,13 +21,14 @@ Code and Codex; Antigravity installs `agy-agents` from a clone.
 
 ## Skills
 
-Each package ships its skills in its `skills/` directory. Two standalone
+Each package ships its skills in its `skills/` directory. Four standalone
 skills ship in the root `skills/` directory. Every skill is a folder with a
 `SKILL.md` that states its arguments (`argument-hint`), required steps, and
 stop conditions.
 
 | Skill | Package | Purpose |
 |---|---|---|
+| [`design-new`](plugins/code-flow/skills/design-new/SKILL.md) | `code-flow` | Create and independently review a feature design |
 | [`plan-new`](plugins/code-flow/skills/plan-new/SKILL.md) | `code-flow` | Create and independently review an implementation plan |
 | [`plan-do`](plugins/code-flow/skills/plan-do/SKILL.md) | `code-flow` | Execute a reviewed plan from durable state and close out through `wrap-up` |
 | [`plan-revise`](plugins/code-flow/skills/plan-revise/SKILL.md) | `code-flow` | Amend remaining work in an accepted plan |
@@ -36,11 +38,14 @@ stop conditions.
 | [`spec-batch`](plugins/code-flow/skills/spec-batch/SKILL.md) | `code-flow` | Run several named OpenSpec changes through `spec-flow` |
 | [`wrap-up`](plugins/code-flow/skills/wrap-up/SKILL.md) | `code-flow` | Finish a change with one combined review round and an authorized commit |
 | [`project-rules`](plugins/code-flow/skills/project-rules/SKILL.md) | `code-flow` | Install or refresh repository-local project rules |
+| [`architecture-survey`](plugins/code-flow/skills/architecture-survey/SKILL.md) | `code-flow` | Survey the architecture and write a ranked report of refactoring candidates |
 | [`code-reviewer`](plugins/code-quality/skills/code-reviewer/SKILL.md) | `code-quality` | Severity-banded code review for backend, frontend, Symfony, agent configuration, and security |
 | [`setup`](plugins/local-guards/skills/setup/SKILL.md) | `local-guards` | Check dependencies and duplicate local hooks before you enable `local-guards` |
 | [`metrics-report`](plugins/usage-metrics/skills/metrics-report/SKILL.md) | `usage-metrics` | Analyze the local usage log: invocations, durations, review rounds, dispatches |
 | [`retro`](skills/retro/SKILL.md) | standalone | Analyze a session for improvements to skills and workflows |
 | [`review-fix`](skills/review-fix/SKILL.md) | standalone | Run a read-only review with `code-reviewer`, fix every finding, and re-review the fix diff |
+| [`diagnose-bug`](skills/diagnose-bug/SKILL.md) | standalone | Find the cause of a bug from a failing feedback loop and fix it with a regression test |
+| [`research`](skills/research/SKILL.md) | standalone | Research a question from primary sources and write one cited Markdown file |
 
 ## Installation
 
@@ -52,11 +57,8 @@ git clone https://github.com/phil0v/agents-kit.git
 ```
 
 Run every command below from the clone root; paths are relative to it.
-
-Set `AGENTS_HOME` to your clone path. Plugin-installed copies load the recorder
-from `$AGENTS_HOME/plugins/usage-metrics/`, and the usage log is
-`$AGENTS_HOME/metrics/usage.jsonl`. Without `AGENTS_HOME`, both default to
-`~/.agents`.
+`AGENTS_HOME` and the usage-log path are in
+[`docs/install.md`](docs/install.md#local-clone).
 
 ### Through an agent prompt
 
@@ -92,13 +94,9 @@ Add the marketplace from GitHub:
 codex plugin marketplace add phil0v/agents-kit
 ```
 
-With a local clone, add its path instead:
-`codex plugin marketplace add .` from the clone root.
-
 Install the packages. Codex asks for hook trust on the first `code-flow` and
-`local-guards` use. The `code-flow` plugin adds only edit checks; the
-`code-quality` plugin adds its `code-reviewer` skill; the `code-flow` workflow
-skills come from the [skills directory](#skills-directory).
+`local-guards` use. See the [Codex section](docs/install.md#codex) for the local
+clone and the package contents.
 
 ```sh
 codex plugin add code-quality@phil0v
@@ -109,28 +107,22 @@ codex plugin add usage-metrics@phil0v
 
 ### Pi
 
-Pi requires Node.js 22.19+. Install the dependency first, then the repository
-as one package:
+Install the dependency first, then the repository as one package:
 
 ```sh
 pi install npm:pi-subagents
 pi install git:github.com/phil0v/agents-kit
 ```
 
-With a local clone, install its root instead: `pi install .`. The root
-`package.json` lists the skills of all packages and the standalone skills, the
-`code-flow` roles, and the `local-guards` hooks extension. Do not also link the
-same skills into the [skills directory](#skills-directory): Pi would load two
-copies.
+The [Pi section](docs/install.md#pi) holds the Node.js requirement, the clone
+variant, and the rule against linking the same skills twice.
 
 ### Antigravity
 
-`agy plugin install` takes a directory only and copies each plugin, so run the
-commands again after `git pull`. Live registration through
-`~/.gemini/config/plugins.json` avoids the copies. The
-[`agy-agents`](plugins/agy-agents) package holds the six
-agent forms; Antigravity discovers them through its `agents/`
-folder, so install it together with `code-flow`.
+Install `agy-agents` together with `code-flow`: Antigravity discovers its agent
+forms through the package's `agents/` folder. The
+[Antigravity section](docs/install.md#antigravity) holds the copy behavior of
+`agy plugin install`, the rerun after `git pull`, and live registration.
 
 ```sh
 agy plugin install ./plugins/code-quality
@@ -154,22 +146,26 @@ ln -sfn "$PWD/skills/retro" ~/.agents/skills/retro
 
 ### Other Agent Plugins clients
 
-Each package contains a portable `plugin.json` manifest at its root. Use the
-client's own installation and discovery mechanism, then verify resource access
-and runtime capabilities separately.
+See the [Other Agent Plugins clients](docs/install.md#other-agent-plugins-clients)
+section of `docs/install.md`.
 
-Per-harness capability boundaries, update commands, and uninstall steps are in
-[`docs/install.md`](docs/install.md).
+Per-harness capability boundaries, [update](docs/install.md#update), and
+[uninstall](docs/install.md#uninstall) steps are in
+[`docs/install.md`](docs/install.md#workflow-installation-boundaries).
 
 ## Repository layout
 
 | Path | Contents |
 |---|---|
-| [`plugins/`](plugins) | The four installable packages |
+| [`plugins/`](plugins) | The four marketplace packages plus `agy-agents` |
+| [`roles/`](roles) | Canonical role definitions; `make sync` generates every harness form from them |
+| [`standards/`](standards) | Canonical review standards; `make sync` generates the `code-flow` and `code-quality` copies from them |
+| [`tools/`](tools) | The generators behind `make sync`: `sync-agents.py` and `sync-standards.py` |
 | [`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json) | Marketplace manifest for Claude Code and Codex |
-| [`skills/`](skills) | The standalone `retro` and `review-fix` skills |
+| [`skills/`](skills) | The standalone `research`, `diagnose-bug`, `retro`, and `review-fix` skills |
 | [`docs/install.md`](docs/install.md) | Installation runbook: capability boundaries, update, and uninstall steps |
-| [`tests/`](tests) | Marketplace and package packaging tests |
+| [`plans/`](plans) | Implementation plans, with `backlog/` and `archive/` |
+| [`tests/`](tests) | Marketplace and package packaging, standards sync and parity, agent-form, and documentation-link tests |
 | [`Makefile`](Makefile) | Verification entry points: `make test`, `make check` |
 | [`AGENTS.md`](AGENTS.md) | Repository instructions for coding agents |
 | [`LICENSE`](LICENSE) | MIT license |
@@ -180,8 +176,9 @@ Per-harness capability boundaries, update commands, and uninstall steps are in
 - **Skills** run inside your agent. Select one by name and pass arguments per
   its `argument-hint`, for example `/metrics-report` or
   `/plan-do plans/example.md --no-commit`. A typical change runs
-  `plan-new` → `plan-do` → `wrap-up`, or `spec-new` → `spec-flow` in
-  OpenSpec repositories.
+  `plan-new` → `plan-do` → `wrap-up`,
+  `design-new` → `plan-new` → `plan-do` → `wrap-up` for a change that starts
+  from a design, or `spec-new` → `spec-flow` in OpenSpec repositories.
 - **Guards** run as hooks with no invocation: `git push` is blocked, branch
   rewrites write a `refs/backup/<branch>-<timestamp>` ref first, JSON and
   TOML config writes are syntax-checked, and formatters and linters run

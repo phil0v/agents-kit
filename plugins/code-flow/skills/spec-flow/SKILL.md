@@ -8,25 +8,29 @@ argument-hint: "[<change-or-tasks-path>] [--no-commit] [--archive]"
 
 ## Package resources
 
-Resolve the package root from the absolute filesystem path used to load this `SKILL.md`: the file is under `skills/<skill>/SKILL.md`, so the package root is two directories above its containing skill directory. Resolve symlinks first.
+Resolve this package root from the absolute filesystem path used to load this `SKILL.md`: the file is under `skills/<skill>/SKILL.md`, so the package root is two directories above its containing skill directory. Resolve symlinks first. Keep that root separate from the target repository and its working directory. If the loader provides only a resource URI, use its package-location metadata. If that location is unavailable, block before you use this skill or its references.
 
 Read `<package>/references/dispatch.md` at that root. Use its `## Package resources` section to locate resources.
 
-Follow the load-once and compaction rules in that section. Resolve each role for the active harness with `<package>/scripts/role-profile.py` as specified in [Effective profiles](../../references/dispatch.md#effective-profiles).
+Follow the load-once and compaction rules in that section. Resolve each role for the active harness with `<package>/scripts/role-profile.py` as specified in `Effective profiles` in `<package>/references/dispatch.md`.
 
 ## Select the change
 
-Accept one change name or its `openspec/changes/<name>/tasks.md` path. Accept only `--no-commit` and `--archive` as flags. If no change is given, list active non-draft changes. Select the only eligible change or ask which to run. A batch always names its change.
+Accept one change name or its `openspec/changes/<name>/tasks.md` path. Accept only `--no-commit` and `--archive` as flags. If no change is given, use the project's declared source of draft status to list eligible active changes. If the project does not declare one, use no-argument preflight. Select the only eligible change or ask which to run. A batch always names its change.
 
 ## Preflight
 
-Complete preflight before edits. For a batch preflight-only request, apply nothing. Return the resolved name, capability paths, and any failures.
+Complete preflight before edits. In batch preflight-only mode, make no edits, do not prepare or switch branches, and do not start services. Return the resolved name, capability paths, branch requirements, live-check readiness, and any failures.
 
 ### Run the preflight script
 
-From the target repository's working directory, run `<package>/skills/spec-flow/scripts/spec-preflight.py` with `python3` and the change name or `tasks.md` path. With no argument, the script selects the only eligible change.
+From the planning repository's working directory, run `<package>/skills/spec-flow/scripts/spec-preflight.py` with `python3` and the selected change. No-argument discovery checks OpenSpec metadata only.
 
-The script finds the repository root and the change in `openspec/changes/`. It requires `tasks.md` and excludes `archive/`, drafts, archived changes, and symlinks that lead outside `openspec/changes/`. It runs strict validation and the apply instructions from the root. Stop and show the evidence for a failed command, blocked apply state, unreadable result, or zero tasks.
+Read project instructions before selection and preflight. Read project-declared values from the source those instructions name, such as native metadata or a generated tool. If the project declares values, pass `--project-input '<JSON object>'` with the named change or its `tasks.md` path. The optional keys are `draft` (boolean) and `repos` (object). Each `repos` key is an alias whose value has `path` (an absolute or planning-root-relative Git root) and, if declared, `branch` (the exact required branch). Do not add a project-specific parser or committed configuration. Do not guess branch names or repository mappings.
+
+Resolve alias-qualified artifact paths in the declared checkout. For an unqualified path, use the planning root if the path exists there, else the single execution checkout if there is one. With multiple execution checkouts, require a qualifier for ambiguous paths. Existing explicit sibling paths still work.
+
+The script finds the change in `openspec/changes/`. It requires `tasks.md` and excludes `archive/`, archived changes, and symlinks that lead outside `openspec/changes/`. It stops early on project `draft: true` or OpenSpec `x-draft`. It runs strict validation and the apply instructions from the planning root. It reports the current branch (or detached HEAD) and any required branch; it does not switch branches. Stop and show the evidence for a failed command, blocked apply state, unreadable result, or zero tasks.
 
 | Exit code | Action |
 | --- | --- |
@@ -38,22 +42,34 @@ The script finds the repository root and the change in `openspec/changes/`. It r
 
 ### Check integration and record the baseline
 
-1. Read the project instructions. Find and read the generated `openspec-apply-change` and `openspec-verify-change` skills in the project's configured locations or skill catalog. With `--archive`, also require `openspec-archive-change`.
-2. Require `<package>/skills/wrap-up/SKILL.md` and the bundled worker, reviewer, style-reviewer, plan-reviewer, and tool-runner. Follow Capability preflight and Role resources in the dispatch reference.
+1. Find and read the generated `openspec-apply-change` and `openspec-verify-change` skills in the project's configured locations or skill catalog. With `--archive`, also require `openspec-archive-change`.
+2. Require `<package>/skills/wrap-up/SKILL.md` and the bundled `worker`, `reviewer`, `style-reviewer`, and `tool-runner`. Follow `Capability preflight` and `Role resources` in `<package>/references/dispatch.md`.
 3. If an integration is missing, stop before artifact writes. Report the missing skill and the installed CLI's setup guidance: `openspec init --tools codex` for Codex; `openspec config profile` to enable missing workflows, then `openspec update`. Follow the generated skills and project schema. Do not reconstruct artifacts by hand.
-4. Record the starting branch, HEAD, and staged, unstaged, and untracked work. Stay on the current branch. Preserve unrelated edits and the index. Stop for overlap that prevents safe separation. Capability paths are the relative directories below the change's `specs/` with `spec.md`, including nested directories.
+4. Record the starting branch, HEAD, and staged, unstaged, and untracked work in each affected checkout. Preserve unrelated edits and the index. Stop for overlap that prevents safe separation. Capability paths are the relative directories below the change's `specs/` with `spec.md`, including nested directories.
 5. Before implementation, read and record the agreed requirements, acceptance criteria, and scenario meanings from the user's request and change artifacts. Keep this baseline through verification, wrap-up, and archive. Correct structure or clarify wording without changing meaning. Do not delete or weaken requirements or scenarios or reduce their coverage to pass implementation or verification. Change meaning only with explicit user authorization and an updated baseline. Otherwise, report the mismatch as unresolved.
+
+### Check required live dependencies
+
+Before edits, assess each named required live check as specified in `Required live checks` in `<package>/references/checks.md`.
+
+### Verify the task branch before apply
+
+Stay on the current branch unless this change declares a different required branch and the user and project workflow already authorize preparing or switching to it. Prepare only the declared task branch for this change. Do not push or land it.
+
+If the change declares a required branch, rerun the named preflight with the same project input and `--require-current-branch` before writing code. Verify the exact required branch in each checkout that has one. A mismatch stops apply. If you cannot safely prepare a required branch, or an explicit stay-current instruction conflicts with it, report `halted: <name> — <reason>` with the checkout, current branch or detached HEAD, and required branch.
 
 ## Apply and verify
 
 ### 1. Apply the change
+
+For each required live check, review the readiness assessment after branch preparation. Reassess only if relevant facts changed. Assign one setup owner before dispatch if needed. Follow `Required live checks` in `<package>/references/checks.md`.
 
 Follow `openspec-apply-change` for the selected change. If all tasks are complete, skip implementation and continue to verification.
 
 1. Use one `worker` per independent workstream, not per task.
 2. Just before dispatch, read the producing code once: the entities, serializer groups, and DTO field shapes that consumers use. Pin each contract's field names, types, nullability, and id kinds from the code in each consumer's prompt.
 3. Dispatch workstreams whose mutual dependencies are fully pinned in one wave, not in dependency order. If existing code cannot pin a dependency, run the producer first. With isolated workers, new code a consumer must compile against (such as an import or type) is never fully pinned: the consumer does not have it until merge.
-4. Pass each task group and the acceptance baseline. Follow the exact-check-argv rule in Role resources in `<package>/references/dispatch.md`. In each worker's validation argv, include task-named checks and the formatter and linter checks that close-out and review enforce on the worker's changed files.
+4. Pass each task group and the acceptance baseline. Follow the exact-check-argv rule in `Role resources` in `<package>/references/dispatch.md`. In each worker's validation argv, include task-named step checks and the formatter and linter checks that close-out and review enforce on the worker's changed files. Use `Required live checks` in `<package>/references/checks.md` for both step checks and final live acceptance.
 5. After rate limiting, retain successful results. Retry only failed or incomplete workstreams. For a wrong pin, stop the affected workstream, report the contract correction, and derive the corrected pin from the code before resuming.
 6. Apply artifact edits within the change directory as the schema directs. Tick only completed tasks. Pause for questions or blockers. Resume the same change after the answer.
 
@@ -61,18 +77,19 @@ Follow `openspec-apply-change` for the selected change. If all tasks are complet
 
 Follow `<package>/skills/wrap-up/SKILL.md` with `--no-commit`. Scope it to this change's implementation and artifact edits. Include pre-existing edits only if they belong to the change and ownership is clear. Use unrelated work only as context.
 
-- Give wrap-up the caller verification duty and agreed acceptance baseline. Use its fused initial round for verification as specified in Inspection groups and gates in `<package>/references/closeout.md`. If wrap-up edits code after Round 1, attach that duty to its post-fix verification round. Do not verify separately before wrap-up.
-- List the loaded references in the dispatch prompt: `references already loaded in this conversation, unchanged since load: <paths>`. Follow the inheritance rule in Package resources in the dispatch reference.
-- Follow Run step 1 in `<package>/references/closeout.md` for review dispatch waves and rate-limit fallback.
+- Give wrap-up the caller verification duty and agreed acceptance baseline. Use its fused initial round for verification as specified in `Inspection groups and gates` in `<package>/references/closeout.md`. If wrap-up edits code after Round 1, attach that duty to its post-fix verification round. Do not verify separately before wrap-up.
+- Give wrap-up the exact final live acceptance commands and their readiness records for the final gate. Carry step-check results separately as evidence. Follow `Required live checks` in `<package>/references/checks.md`.
+- List the loaded references in the dispatch prompt: `references already loaded in this conversation, unchanged since load: <paths>`. Follow the inheritance rule in `Package resources` in `<package>/references/dispatch.md`.
+- Follow `Run` step 1 in `<package>/references/closeout.md` for review dispatch waves and rate-limit fallback.
 
-Before continuing, require complete file coverage, a complete acceptance checklist with all affected criteria met against the agreed OpenSpec baseline (including post-fix verification if wrap-up edited code after Round 1), and passing available checks. A final style gap that wrap-up reports as a limitation does not make coverage incomplete. Stop for any unresolved or declined Critical or Major finding or unresolved or declined code-design finding from the final style pass.
+Before continuing, require complete file coverage, a complete acceptance checklist with all affected criteria met against the agreed OpenSpec baseline (including post-fix verification if wrap-up edited code after Round 1), and passing available checks. A final style gap that wrap-up reports as a limitation does not make coverage incomplete. Stop for any unresolved or declined Critical or Major finding or unresolved or declined code-design finding.
 
 ### 3. Rerun verification only if needed
 
 Skip the standalone `openspec-verify-change` rerun if `wrap-up` left the active change directory under `openspec/` untouched after Round 1 and completed post-fix verification with all affected criteria met against the agreed OpenSpec baseline. Rerun standalone `openspec-verify-change` against that baseline only if `wrap-up` edited any file in the change directory after Round 1 or left an OpenSpec artifact check unverified. Check the implementation against the change's artifacts. Do not repeat a completed review or verification pass if its scope and inputs have not changed.
 
 1. If the rerun reports a critical issue (a blocking result), do one correction round. Resolve supported code or artifact issues within scope. Use the project schema. If a requirement needs a user decision, pause.
-2. If that round changes files, run the linters and tests on the changed files before you rerun verification. Run the style gate as specified in Pre-round style gate in `<package>/references/closeout.md`. Use the files that the correction round changed as its file list. Write them as a JSON array file outside the worktree. Put reports, logs, and `TMPDIR` in wrap-up's run artifacts directory if it still exists. If it does not exist, use a new `mktemp -d` directory outside the worktree. Select, run, and reuse checks as specified in Selection, Execution, and Reuse within a run in `<package>/references/checks.md`. Fix failures through `worker` in the same correction round. If a failure cannot be fixed in scope, stop. Do not start a new review round.
+2. If that round changes files, run the linters and tests on the changed files before you rerun verification. Filter the correction round's changed file list to paths that currently exist on disk (`os.path.lexists`, omitting deleted or renamed-away paths). If existing paths remain, write them as a JSON array file outside the worktree and run the style gate as specified in `Pre-round style gate` in `<package>/references/closeout.md`; skip `style-gate.py` when zero existing paths remain. Put reports, logs, and `TMPDIR` in wrap-up's run artifacts directory if it still exists, else a new `mktemp -d` directory outside the worktree. Select, run, and reuse checks as specified in `Selection`, `Execution`, and `Reuse within a run` in `<package>/references/checks.md`. Fix failures through `worker` in the same correction round. If a failure cannot be fixed in scope, stop. Do not start a new review round.
 3. After that round, rerun verification.
 4. If a blocking result remains or appears after that round, or verification is incomplete, stop. Do not start another correction round. Report warnings and suggestions explicitly.
 
@@ -97,7 +114,7 @@ Otherwise, run these steps only with commit authorization:
 
 Archive only with `--archive` and an implementation commit from this run.
 
-1. Run `<package>/skills/spec-flow/scripts/spec-preflight.py` with `--archive-verdict` and the change name from the repository root.
+1. From the planning repository root, run `<package>/skills/spec-flow/scripts/spec-preflight.py` with `--archive-verdict`, the change name, and the same `--project-input` if supplied at preflight. Stop on a nonzero exit or a missing verdict.
 2. Use the verdict:
    - `archive: stop`: Stop the archive.
    - `archive: ask — <reasons>`: Ask the user once whether to archive regardless. If they decline, skip the archive.

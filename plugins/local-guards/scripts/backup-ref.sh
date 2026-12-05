@@ -8,7 +8,8 @@ metrics_status=ok
 
 metrics_cache_recorder() {
     local candidate name part numeric key best
-    recorder= best=
+    recorder=""
+    best=""
     for candidate in "$guard_dir/../../../usage-metrics/"*/scripts/metrics.py; do
         [ -f "$candidate" ] || continue
         name=${candidate%/scripts/metrics.py}
@@ -47,9 +48,18 @@ metrics_record() {
         fi
         [ -f "$recorder" ] || return 0
     fi
+    local elapsed=0
     now=$(date +%s 2>/dev/null) || now=$metrics_start
+    case $metrics_start:$now in
+        *[!0-9:]* | :* | *:) ;;
+        *)
+            if [ "$metrics_start" -gt 0 ] && [ "$now" -ge "$metrics_start" ]; then
+                elapsed=$((now - metrics_start))
+            fi
+            ;;
+    esac
     python3 "$recorder" record --plugin local-guards --event backup-ref \
-        --status "$metrics_status" --seconds $((now - metrics_start)) >/dev/null 2>&1 || :
+        --status "$metrics_status" --seconds "$elapsed" >/dev/null 2>&1 || :
 }
 
 GUARD_HOOK_FORMAT=${LOCAL_GUARDS_HOOK_FORMAT:-}
@@ -107,25 +117,35 @@ find_toplevel() {
 switched=""
 
 record_switch() {
-    local repo_dir=$1 subcommand=$2 arg branch="" take_next="" top
+    local repo_dir=$1 subcommand=$2 arg branch="" take_next="" saw_dashdash="" has_pathspecs="" top
+    local -a refs=()
     shift 2
     for arg in "$@"; do
-        [ "$arg" != -- ] || return 0
-    done
-    for arg in "$@"; do
-        if [ -n "$take_next" ]; then
-            branch=$arg
+        if [ -n "$saw_dashdash" ]; then
+            has_pathspecs=1
             break
         fi
+        if [ -n "$take_next" ]; then
+            branch=$arg
+            take_next=""
+            continue
+        fi
         case $subcommand:$arg in
+            *:--) saw_dashdash=1 ;;
             checkout:-b | checkout:-B | switch:-c | switch:-C) take_next=1 ;;
             *:-*) ;;
-            *)
-                git -C "$repo_dir" rev-parse --verify -q "refs/heads/$arg" >/dev/null 2>&1 && branch=$arg
-                break
-                ;;
+            *) refs+=("$arg") ;;
         esac
     done
+    if [ -n "$saw_dashdash" ]; then
+        [ -z "$has_pathspecs" ] || return 0
+        if [ -z "$branch" ]; then
+            [ "${#refs[@]}" -eq 1 ] || return 0
+            git -C "$repo_dir" rev-parse --verify -q "refs/heads/${refs[0]}" >/dev/null 2>&1 && branch=${refs[0]}
+        fi
+    elif [ -z "$branch" ] && [ "${#refs[@]}" -gt 0 ]; then
+        git -C "$repo_dir" rev-parse --verify -q "refs/heads/${refs[0]}" >/dev/null 2>&1 && branch=${refs[0]}
+    fi
     [ -n "$branch" ] || branch="?"
     top=$(find_toplevel "$repo_dir")
     [ -n "$top" ] || return 0
@@ -207,10 +227,15 @@ handle_branch() {
         case $arg in
             --) operands=1 ;;
             --delete) delete=1 ;;
+            --no-delete) delete="" ;;
             --move) move=1 ;;
+            --no-move) move="" ;;
             --copy) copy=1 ;;
+            --no-copy) copy="" ;;
             --force) forced=1 ;;
+            --no-force) forced="" ;;
             --rem | --remo | --remot | --remote | --remotes) namespace=refs/remotes ;;
+            --no-rem | --no-remo | --no-remot | --no-remote | --no-remotes) namespace=refs/heads ;;
             --*) ;;
             -?*)
                 letters=${arg#-}
@@ -256,7 +281,7 @@ handle_branch() {
 }
 
 handle_rebase() {
-    local repo_dir=$1 arg root="" skip_next="" branch
+    local repo_dir=$1 arg root="" skip_next="" operands="" branch
     local -a positionals=()
     shift
     for arg in "$@"; do
@@ -264,10 +289,16 @@ handle_rebase() {
             skip_next=""
             continue
         fi
+        if [ -n "$operands" ]; then
+            positionals+=("$arg")
+            continue
+        fi
         case $arg in
+            --) operands=1 ;;
             --continue | --abort | --skip | --quit | --show-current-patch | --edit-*) return 0 ;;
             --root) root=1 ;;
-            --onto | -s | --strategy | -X | --strategy-option | -x | --exec | -C | --empty | --whitespace) skip_next=1 ;;
+            --onto | -s | --strategy | -X | --strategy-option | -x | --exec | -C | --empty | --whitespace | --trailer) skip_next=1 ;;
+            -[!-]*[sXxC]) skip_next=1 ;;
             -*) ;;
             *) positionals+=("$arg") ;;
         esac
@@ -317,6 +348,11 @@ check_segment() {
     [ -z "$GUARD_UNBALANCED" ] || deny "a quote is left open in the git command — close it or run the command on its own"
     subcommand=${GUARD_ARGS[0]-}
     [ -n "$subcommand" ] || return 0
+    case $subcommand in
+        merge | branch | rebase | checkout | switch)
+            ! _guard_has_expanded_args || deny_unparsed_rewrite
+            ;;
+    esac
     rest=("${GUARD_ARGS[@]:1}")
     case $subcommand in
         merge)

@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -30,6 +31,10 @@ class StyleGateTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.directory = Path(self.temporary.name)
+        self.tmpdir = self.directory / 'tmp'
+        self.tmpdir.mkdir()
+        self.addCleanup(setattr, tempfile, 'tempdir', tempfile.tempdir)
+        tempfile.tempdir = str(self.tmpdir)
         self.repo = self.directory / 'repository'
         self.repo.mkdir()
         self.bin = self.directory / 'bin'
@@ -46,6 +51,7 @@ class StyleGateTests(unittest.TestCase):
         return dict(
             os.environ,
             PATH=str(self.bin),
+            TMPDIR=str(self.tmpdir),
             AGENTS_HOME=str(self.directory / 'metrics home'),
         )
 
@@ -757,42 +763,87 @@ class StyleGateTests(unittest.TestCase):
         self.assertEqual((self.repo / 'other.js').read_text(), 'formatted\n')
 
     def test_deadline_refusal_omits_unsubmitted_files(self):
-        self.stub('ruff', '/bin/sleep 5')
+        self.stub('ruff', 'exit 0')
         self.use_stub_path()
         names = ['first.py', 'second.py', 'third.py', 'fourth.py']
         for name in names:
             self.write(name, 'x = 1\n')
-        with patch.object(self.module, 'GATE_WORKERS', 2):
+        clock = [0.0]
+        second_started = threading.Event()
+        lock = threading.Lock()
+        entered = []
+
+        def fake_execute(entry, cwd, timeout, environment):
+            target = Path(entry.command[-1]).name
+            with lock:
+                entered.append(target)
+                first = len(entered) == 1
+                if not first:
+                    clock[0] = 10.0
+                    second_started.set()
+            if first:
+                self.assertTrue(second_started.wait(timeout=5))
+            log = self.tmpdir / f'{target}.log'
+            log.write_text('')
+            return {
+                'tool': entry.tool,
+                'mode': entry.mode,
+                'command': entry.command,
+                'exit_status': 0,
+                'timed_out': False,
+                'mutated': False,
+                'diagnostics': None,
+                'log_path': str(log),
+            }
+
+        with (
+            patch.object(self.module, 'GATE_WORKERS', 2),
+            patch.object(self.module, 'execute', side_effect=fake_execute),
+            patch.object(self.module.time, 'monotonic', side_effect=lambda: clock[0]),
+        ):
             report = self.module.run_gate(
-                self.repo, [self.repo / name for name in names], deadline_seconds=0.5
+                self.repo, [self.repo / name for name in names], deadline_seconds=10.0
             )
         self.assertEqual(
             [record['path'] for record in report['files']], ['first.py', 'second.py']
         )
         self.assertTrue(report['deadline_exceeded'])
-        for record in report['files']:
-            for outcome in record['tools']:
-                if outcome.get('log_path'):
-                    self.addCleanup(Path(outcome['log_path']).unlink, missing_ok=True)
 
     def test_deadline_refusal_keeps_input_order_prefix_for_straddled_duplicates(self):
-        self.stub('ruff', '/bin/sleep 5')
+        self.stub('ruff', 'exit 0')
         self.use_stub_path()
         names = ['a.py', 'b.py', 'twin.py']
         self.write('a.py', 'x = 1\n')
         self.write('b.py', 'x = 1\n')
         os.link(self.repo / 'a.py', self.repo / 'twin.py')
-        with patch.object(self.module, 'GATE_WORKERS', 1):
+        clock = [0.0]
+
+        def fake_execute(entry, cwd, timeout, environment):
+            clock[0] = 10.0
+            log = self.tmpdir / 'straddled.log'
+            log.write_text('timed out\n')
+            return {
+                'tool': entry.tool,
+                'mode': entry.mode,
+                'command': entry.command,
+                'exit_status': None,
+                'timed_out': True,
+                'mutated': False,
+                'diagnostics': 'ruff timed out',
+                'log_path': str(log),
+            }
+
+        with (
+            patch.object(self.module, 'GATE_WORKERS', 1),
+            patch.object(self.module, 'execute', side_effect=fake_execute),
+            patch.object(self.module.time, 'monotonic', side_effect=lambda: clock[0]),
+        ):
             report = self.module.run_gate(
-                self.repo, [self.repo / name for name in names], deadline_seconds=0.5
+                self.repo, [self.repo / name for name in names], deadline_seconds=10.0
             )
         self.assertEqual([record['path'] for record in report['files']], ['a.py'])
         self.assertTrue(report['deadline_exceeded'])
         self.assertTrue(report['files'][0]['tools'][0]['timed_out'])
-        for record in report['files']:
-            for outcome in record['tools']:
-                if outcome.get('log_path'):
-                    self.addCleanup(Path(outcome['log_path']).unlink, missing_ok=True)
 
     def test_task_exception_propagates_out_of_run_gate(self):
         with self.assertRaises(OSError):
@@ -1309,6 +1360,92 @@ class StyleGateTests(unittest.TestCase):
         self.assertEqual(report['uncovered'], ['goimports', 'ruff'])
         self.assertIsNone(report['gate_fingerprint']['tools']['ruff'])
         self.assertIsNone(report['gate_fingerprint']['tools']['goimports'])
+
+    def test_discovers_node_modules_and_vendor_bin_executables(self):
+        node_bin = self.repo / 'node_modules' / '.bin'
+        vendor_bin = self.repo / 'vendor' / 'bin'
+        node_bin.mkdir(parents=True)
+        vendor_bin.mkdir(parents=True)
+        eslint = node_bin / 'eslint'
+        eslint.write_text('#!/bin/sh\nexit 0\n')
+        eslint.chmod(0o755)
+        fixer = vendor_bin / 'php-cs-fixer'
+        fixer.write_text('#!/bin/sh\nexit 0\n')
+        fixer.chmod(0o755)
+        non_exec = node_bin / 'prettier'
+        non_exec.write_text('#!/bin/sh\nexit 0\n')
+        non_exec.chmod(0o644)
+
+        self.write('app.ts', 'export {};\n')
+        self.write('app.php', '<?php\n')
+        code, report = self.cli('--repo', self.repo, 'app.ts', 'app.php')
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            [outcome['tool'] for outcome in report['files'][0]['tools']], ['eslint']
+        )
+        self.assertEqual(report['files'][0]['uncovered'], ['prettier'])
+        self.assertEqual(
+            report['files'][0]['tools'][0]['command'],
+            [str(eslint.resolve()), str((self.repo / 'app.ts').resolve())],
+        )
+        self.assertEqual(
+            [outcome['tool'] for outcome in report['files'][1]['tools']],
+            ['php-cs-fixer'],
+        )
+        self.assertEqual(
+            report['files'][1]['tools'][0]['command'],
+            [
+                str(fixer.resolve()),
+                'fix',
+                '--quiet',
+                str((self.repo / 'app.php').resolve()),
+            ],
+        )
+
+    def test_invalid_config_fields_exit_two_including_fingerprint(self):
+        self.write('app.ts', 'export {};\n')
+        invalid_settings = [
+            (
+                'invalid_mode',
+                {'mode': 'check', 'extensions': ['.ts'], 'check': ['eslint', '{path}']},
+            ),
+            (
+                'empty_extensions',
+                {'mode': 'lint', 'extensions': [], 'check': ['eslint', '{path}']},
+            ),
+            (
+                'string_extensions',
+                {'mode': 'lint', 'extensions': '.ts', 'check': ['eslint', '{path}']},
+            ),
+            (
+                'empty_extension_item',
+                {'mode': 'lint', 'extensions': [''], 'check': ['eslint', '{path}']},
+            ),
+            (
+                'non_string_strip_prefix',
+                {
+                    'mode': 'lint',
+                    'extensions': ['.ts'],
+                    'strip_prefix': 123,
+                    'check': ['eslint', '{path}'],
+                },
+            ),
+            ('empty_write', {'mode': 'format', 'extensions': ['.ts'], 'write': []}),
+            ('empty_check', {'mode': 'lint', 'extensions': ['.ts'], 'check': ['   ']}),
+        ]
+        for label, settings in invalid_settings:
+            with self.subTest(label=label):
+                (self.repo / '.style-gate.json').write_text(
+                    json.dumps({'tools': {'eslint': settings}})
+                )
+                with self.assertRaises(ValueError):
+                    self.module.load_tool_config(self.repo)
+                code, report = self.cli('--repo', self.repo, 'app.ts')
+                self.assertEqual(code, 2)
+                self.assertIn('error', report)
+                fp_code, fp_report = self.cli('--fingerprint', '--repo', self.repo)
+                self.assertEqual(fp_code, 2)
+                self.assertIn('error', fp_report)
 
 
 if __name__ == '__main__':

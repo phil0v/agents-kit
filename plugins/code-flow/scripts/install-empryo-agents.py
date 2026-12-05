@@ -8,7 +8,7 @@ from pathlib import Path
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 RoleProfiles = runpy.run_path(str(PACKAGE_ROOT / 'scripts/role-profile.py'))['RoleProfiles']
-NATIVE_FORMS = runpy.run_path(str(PACKAGE_ROOT / 'tools/native_agent_forms.py'))
+NATIVE_FORMS = runpy.run_path(str(PACKAGE_ROOT / 'scripts/native_agent_forms.py'))
 
 
 def validate_source(source):

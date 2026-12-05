@@ -22,6 +22,7 @@ EMPRYO_MODES = {
     'tool-runner': 'code',
     'reviewer': 'explore',
     'style-reviewer': 'explore',
+    'design-reviewer': 'explore',
     'plan-reviewer': 'explore',
     'spec-reviewer': 'explore',
 }
@@ -65,7 +66,9 @@ def role_capabilities(profiles):
         canonical = next(iter(role_sets.values()))
         for harness, tools in role_sets.items():
             if tools != canonical:
-                raise ValueError(f'{role}: capability mismatch in {harness}: {tools} != {canonical}')
+                raise ValueError(
+                    f'{role}: capability mismatch in {harness}: {tools} != {canonical}'
+                )
         capabilities[role] = canonical
     return capabilities
 

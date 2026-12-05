@@ -38,11 +38,12 @@ parse_created = _openspec_metadata.parse_created
 
 
 TASK_LINE = re.compile(r"^\s*(?:[-*+]|\d{1,9}[.)])\s*\[\s*([xX]?)\s*\]")
-PRIORITY = re.compile(r"^x-priority:\s*[pP]([0-3])\s*(?:#.*)?$", re.MULTILINE)
+PRIORITY = re.compile(r"^x-priority:[ \t]*[pP]([0-3])[ \t\r]*(?:#.*)?$", re.MULTILINE)
 WHY_SECTION = re.compile(r"(?ms)^## Why\s*$(.*?)(?=^## |\Z)")
 SUMMARY_WIDTH = 80
 DESCRIPTION_WIDTH = 100
 DESCRIPTION_LIMIT = 180
+DEFAULT_PRIORITY = 2
 
 IN_PROGRESS, NOT_STARTED, READY_TO_ARCHIVE, DRAFT = range(4)
 GROUP_TITLES = {
@@ -167,6 +168,8 @@ def run_openspec_list(root):
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             env=dict(os.environ, OPENSPEC_TELEMETRY="0"),
         )
     except (OSError, FileNotFoundError):
@@ -188,9 +191,9 @@ def run_openspec_list(root):
 
 
 def check_metadata_errors(name, metadata, priority, created, errors):
-    if re.search(r"^x-priority:\s*", metadata, re.MULTILINE) and priority is None:
+    if re.search(r"^x-priority:[ \t]*", metadata, re.MULTILINE) and priority is None:
         errors.append(f"{name}: .openspec.yaml has invalid x-priority")
-    if re.search(r"^created:\s*", metadata, re.MULTILINE) and created is None:
+    if re.search(r"^created:[ \t]*", metadata, re.MULTILINE) and created is None:
         errors.append(f"{name}: .openspec.yaml has invalid created date")
 
 
@@ -258,8 +261,7 @@ def collect_changes(root):
     rows.sort(
         key=lambda row: (
             row[0],
-            row[1] is not None,
-            row[1] if row[1] is not None else 0,
+            row[1] if row[1] is not None else DEFAULT_PRIORITY,
             row[2],
             row[3],
         )
@@ -442,9 +444,7 @@ def run_set_metadata(argv):
         change_dir = resolve_change_dir(root, namespace.change)
         metadata_path = os.path.join(change_dir, ".openspec.yaml")
         if not os.path.isfile(metadata_path):
-            raise MetadataError(
-                f"change {namespace.change!r} has no .openspec.yaml"
-            )
+            raise MetadataError(f"change {namespace.change!r} has no .openspec.yaml")
         try:
             with open(metadata_path, "r", encoding="utf-8") as metadata_file:
                 text = metadata_file.read()

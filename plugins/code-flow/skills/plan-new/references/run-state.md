@@ -175,7 +175,7 @@ next authorized call advance the checkpoint without erasing history.
 Drift is checked when `watched_files` is supplied: the request maps relative
 paths to the expected SHA-256 hashes recorded in the latest checkpoint or
 close-out. For the plan file itself, the expected hash is the plan digest
-from `plan.py`; ticking a step-heading checkbox or moving an anchor line
+from `plan.py`; ticking a step-heading checkbox or re-pinning an anchor span
 therefore does not register as drift, while a semantic edit does. A watched
 path absent from the working tree is
 drift only while it is still tracked at the current HEAD — an uncommitted

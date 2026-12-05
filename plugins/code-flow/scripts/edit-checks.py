@@ -4,9 +4,18 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import time
+
+try:
+    _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+    if _SCRIPTS_DIR not in sys.path:
+        sys.path.insert(0, _SCRIPTS_DIR)
+    import _metrics
+except ImportError:
+    _metrics = None
 
 try:
     import tomllib
@@ -106,12 +115,12 @@ def patch_files(command, cwd, preview):
                 raise ValueError(f"invalid added file: {name}")
             files[destination] = "\n".join(line[1:] for line in block) + "\n"
             continue
-        if not preview:
+        if not preview or not is_config(destination):
             files[destination] = ""
             continue
         current = files.get(source)
         if current is None:
-            current = source.read_text()
+            current = source.read_text(encoding="utf-8")
         block = [line or " " for line in block]
         for line in block:
             if line.startswith("@@") or line == "*** End of File":
@@ -122,14 +131,17 @@ def patch_files(command, cwd, preview):
     return files
 
 
-def claude_files(tool_input, before):
-    path = Path(tool_input["file_path"])
-    if not before:
+def claude_files(tool_input, cwd, before):
+    raw_path = tool_input["file_path"]
+    if not isinstance(raw_path, str) or not raw_path:
+        raise ValueError("tool_input.file_path must be a non-empty string")
+    path = (cwd / raw_path).resolve()
+    if not before or not is_config(path):
         return {path: ""}
     if "content" in tool_input:
         return {path: tool_input["content"]}
     try:
-        current = path.read_text()
+        current = path.read_text(encoding="utf-8")
     except OSError:
         return {}
     old = tool_input["old_string"]
@@ -154,7 +166,7 @@ def antigravity_files(tool_call, cwd, before):
         raise ValueError("toolCall.args.Path must be a non-empty string")
     if name not in ("write_file", "edit_file"):
         raise ValueError(f"unsupported Antigravity tool: {name}")
-    path = cwd / raw_path
+    path = (cwd / raw_path).resolve()
     if not before:
         return {path: ""}
     if name == "write_file":
@@ -164,15 +176,19 @@ def antigravity_files(tool_call, cwd, before):
         append = args.get("Append")
         if append is not None and not isinstance(append, bool):
             raise ValueError("write_file args.Append must be a boolean")
+        if not is_config(path):
+            return {path: ""}
         if append is True and path.is_file():
-            return {path: path.read_text() + content}
+            return {path: path.read_text(encoding="utf-8") + content}
         return {path: content}
     target = args.get("Target")
     replacement = args.get("Replacement")
     if not isinstance(target, str) or not isinstance(replacement, str):
         raise ValueError("edit_file args.Target and args.Replacement must be strings")
+    if not is_config(path):
+        return {path: ""}
     try:
-        current = path.read_text()
+        current = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return {}
     if target not in current:
@@ -184,13 +200,16 @@ def reject_constant(value):
     raise ValueError(f"{value} is not valid JSON")
 
 
-def validate(path, content):
-    is_config = (
+def is_config(path: Path) -> bool:
+    return (
         path.name in ("config.toml", "hooks.json", "package.json", "pyproject.toml")
         or (path.parent.name == "agents" and path.suffix == ".toml")
         or (path.name.startswith("settings") and path.suffix == ".json")
     )
-    if not is_config:
+
+
+def validate(path, content):
+    if not is_config(path):
         return
     if path.suffix == ".json":
         json.loads(content, parse_constant=reject_constant)
@@ -215,7 +234,7 @@ def _ruff_configured(path):
         if not pyproject.is_file():
             continue
         try:
-            if "[tool.ruff" in pyproject.read_text():
+            if "[tool.ruff" in pyproject.read_text(encoding="utf-8"):
                 return True
         except OSError:
             continue
@@ -285,64 +304,43 @@ def _shared_commands():
 commands = _shared_commands() or _embedded_commands
 
 
-def _cache_recorder():
-    candidates = (
-        Path(__file__).resolve().parents[3].glob("usage-metrics/*/scripts/metrics.py")
-    )
-    return max(candidates, key=_version_key, default=None)
-
-
-def _version_key(path):
-    parts = path.parents[1].name.split(".")
-    if not all(part.isdigit() for part in parts):
-        return ()
-    return tuple(int(part) for part in parts)
-
-
-def _recorder_module():
-    explicit = os.environ.get("AGENTS_METRICS_MODULE")
-    if explicit:
-        source = Path(explicit).expanduser()
-        if not source.is_file():
-            return None
-    else:
-        source = (
-            Path(__file__).resolve().parents[2]
-            / "usage-metrics"
-            / "scripts"
-            / "metrics.py"
-        )
-        if not source.is_file():
-            source = _cache_recorder()
-            if source is None:
-                home = Path(
-                    os.environ.get("AGENTS_HOME") or str(Path.home() / ".agents")
-                )
-                source = home / "plugins" / "usage-metrics" / "scripts" / "metrics.py"
-            if not source.is_file():
-                return None
-    try:
-        specification = importlib.util.spec_from_file_location(
-            "usage_metrics_recorder", source
-        )
-        module = importlib.util.module_from_spec(specification)
-        specification.loader.exec_module(module)
-    except Exception:
-        return None
-    return module
-
-
 def _record_run(status, started):
-    if os.environ.get("AGENTS_METRICS") == "off":
-        return
+    if _metrics is not None:
+        _metrics.record_run("edit-checks", status, started, __file__)
+
+
+def _run_command(command, cwd, env, timeout):
+    proc = subprocess.Popen(
+        command,
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        start_new_session=os.name == "posix",
+    )
     try:
-        module = _recorder_module()
-        if module is not None:
-            module.record(
-                "code-flow", "edit-checks", status, time.monotonic() - started
-            )
-    except Exception:
-        pass
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired as error:
+        if os.name == "posix":
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        else:
+            proc.kill()
+        proc.communicate()
+        raise subprocess.TimeoutExpired(command, timeout) from error
+    finally:
+        if os.name == "posix":
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    return proc.returncode, stdout, stderr
 
 
 def check_files(files):
@@ -352,11 +350,12 @@ def check_files(files):
     for path, content in files.items():
         if content is None or not path.is_file():
             continue
-        try:
-            validate(path, path.read_text())
-        except (OSError, ValueError) as error:
-            diagnostics.append(f"{path}: {error}")
-            continue
+        if is_config(path):
+            try:
+                validate(path, path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as error:
+                diagnostics.append(f"{path}: {error}")
+                continue
         root = project_root(path)
         if root is None:
             continue
@@ -371,36 +370,32 @@ def check_files(files):
                     git = find_tool("git", root)
                     if git is None:
                         continue
-                    head = subprocess.run(
+                    head_code, _, _ = _run_command(
                         [git, "rev-parse", "--verify", "-q", "HEAD"],
-                        cwd=root,
-                        env=environment,
-                        capture_output=True,
-                        text=True,
-                        timeout=min(30, remaining),
+                        root,
+                        environment,
+                        min(30, remaining),
                     )
-                    if head.returncode:
+                    if head_code:
                         continue
                     directory = path.parent
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         diagnostics.append("edit checks exceeded 90 seconds")
                         return diagnostics
-                result = subprocess.run(
+                returncode, stdout, stderr = _run_command(
                     command,
-                    cwd=directory,
-                    env=environment,
-                    capture_output=True,
-                    text=True,
-                    timeout=min(30, remaining),
+                    directory,
+                    environment,
+                    min(30, remaining),
                 )
             except (OSError, subprocess.TimeoutExpired) as error:
                 diagnostics.append(f"{command[0]}: {error}")
                 continue
-            if result.returncode:
+            if returncode:
                 diagnostics.append(
-                    f"{path}: {Path(command[0]).name} exited {result.returncode}\n"
-                    + (result.stdout + result.stderr).strip()
+                    f"{path}: {Path(command[0]).name} exited {returncode}\n"
+                    + (stdout + stderr).strip()
                 )
     return diagnostics
 
@@ -454,15 +449,20 @@ def main():
             antigravity = True
         event_name = payload.get("hookEventName") or payload.get("hook_event_name")
         before = event_name == "PreToolUse"
-        cwd = Path(payload.get("cwd") or os.getcwd())
+        raw_cwd = payload.get("cwd")
+        if raw_cwd is not None and not isinstance(raw_cwd, str):
+            raise ValueError("cwd must be a string")
+        cwd = Path(raw_cwd or os.getcwd()).resolve()
         if antigravity:
             files = antigravity_files(payload["toolCall"], cwd, before)
         else:
             tool_input = payload["tool_input"]
+            if not isinstance(tool_input, dict):
+                raise ValueError("tool_input must be an object")
             if "command" in tool_input:
                 files = patch_files(tool_input["command"], cwd, before)
             elif "file_path" in tool_input:
-                files = claude_files(tool_input, before)
+                files = claude_files(tool_input, cwd, before)
             else:
                 raise ValueError(
                     "tool input carries neither a patch command nor a file path"

@@ -1,4 +1,3 @@
-import importlib.util
 import os
 import re
 import shutil
@@ -10,8 +9,18 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-SCRIPT = Path(__file__).resolve().parents[1] / "skills" / "spec-list" / "scripts" / "spec-list.py"
+from _support import load_script_module
+
+
+SCRIPT = (
+    Path(__file__).resolve().parents[1]
+    / "skills"
+    / "spec-list"
+    / "scripts"
+    / "spec-list.py"
+)
 
 
 class SpecListTests(unittest.TestCase):
@@ -73,7 +82,8 @@ class SpecListTests(unittest.TestCase):
 
     def change_row(self, group_rows, name):
         return [
-            line for line in self.header_lines(group_rows)
+            line
+            for line in self.header_lines(group_rows)
             if self.change_name(line) == name
         ][0]
 
@@ -100,7 +110,9 @@ class SpecListTests(unittest.TestCase):
     def test_no_openspec_directory(self):
         result = self.run_script()
         self.assertEqual(result.returncode, 0)
-        self.assertEqual(result.stdout.strip(), "no openspec/ directory in this repository")
+        self.assertEqual(
+            result.stdout.strip(), "no openspec/ directory in this repository"
+        )
         self.assertEqual(result.stderr, "")
 
     def test_no_active_changes(self):
@@ -108,7 +120,9 @@ class SpecListTests(unittest.TestCase):
         (self.repo / "openspec" / "changes").mkdir()
         result = self.run_script()
         self.assertEqual(result.returncode, 0)
-        self.assertEqual(result.stdout.strip(), "no active changes under openspec/changes/")
+        self.assertEqual(
+            result.stdout.strip(), "no active changes under openspec/changes/"
+        )
         self.assertEqual(result.stderr, "")
 
     def _build_group_fixture(self):
@@ -210,7 +224,10 @@ class SpecListTests(unittest.TestCase):
 
         groups, errors = self.parse_output(result.stdout)
         self.assertEqual(errors, ["grace: .openspec.yaml has invalid created date"])
-        self.assertEqual(list(groups.keys()), ["In progress", "Not started", "Ready to archive", "Draft"])
+        self.assertEqual(
+            list(groups.keys()),
+            ["In progress", "Not started", "Ready to archive", "Draft"],
+        )
 
         self.assertEqual(
             self.change_names(groups["In progress"]),
@@ -218,7 +235,7 @@ class SpecListTests(unittest.TestCase):
         )
         self.assertEqual(
             self.change_names(groups["Not started"]),
-            ["eve", "dave", "no_tasks", "longsum", "no_why", "frank", "grace"],
+            ["dave", "no_tasks", "longsum", "no_why", "frank", "eve", "grace"],
         )
         self.assertEqual(self.change_names(groups["Ready to archive"]), ["heidi"])
         self.assertEqual(self.change_names(groups["Draft"]), ["ivan"])
@@ -229,7 +246,9 @@ class SpecListTests(unittest.TestCase):
         self.assertIn("-", no_tasks_line)
         self.assertNotIn("0/0", no_tasks_line)
 
-        longsum_summary = self.row_summary(self.change_row(groups["Not started"], "longsum"))
+        longsum_summary = self.row_summary(
+            self.change_row(groups["Not started"], "longsum")
+        )
         self.assertEqual(len(longsum_summary), 80)
         self.assertTrue(longsum_summary.endswith("…"))
 
@@ -248,11 +267,14 @@ class SpecListTests(unittest.TestCase):
 
         groups, errors = self.parse_output(result.stdout)
         self.assertEqual(errors, ["grace: .openspec.yaml has invalid created date"])
-        self.assertEqual(list(groups.keys()), ["In progress", "Not started", "Ready to archive", "Draft"])
+        self.assertEqual(
+            list(groups.keys()),
+            ["In progress", "Not started", "Ready to archive", "Draft"],
+        )
 
         self.assertEqual(
             self.change_names(groups["Not started"]),
-            ["eve", "dave", "no_tasks", "longsum", "no_why", "frank", "grace"],
+            ["dave", "no_tasks", "longsum", "no_why", "frank", "eve", "grace"],
         )
 
         self.assertEqual(
@@ -277,7 +299,9 @@ class SpecListTests(unittest.TestCase):
             self.description_text(groups["Not started"], "dave"),
             dave_full[: dave_full.rfind(" ", 0, 180)] + "…",
         )
-        self.assertLessEqual(len(self.description_rows(groups["Not started"], "dave")), 2)
+        self.assertLessEqual(
+            len(self.description_rows(groups["Not started"], "dave")), 2
+        )
 
         self.assertEqual(
             self.description_rows(groups["Not started"], "longsum"),
@@ -299,20 +323,33 @@ class SpecListTests(unittest.TestCase):
 
         groups, errors = self.parse_output(result.stdout)
         self.assertEqual(errors, ["grace: .openspec.yaml has invalid created date"])
-        self.assertEqual(list(groups.keys()), ["In progress", "Not started", "Ready to archive", "Draft"])
+        self.assertEqual(
+            list(groups.keys()),
+            ["In progress", "Not started", "Ready to archive", "Draft"],
+        )
 
         self.assertEqual(groups["In progress"], ["alice", "charlie", "bob"])
         self.assertEqual(
             groups["Not started"],
-            ["eve", "dave", "no_tasks", "longsum", "no_why", "frank", "grace"],
+            ["dave", "no_tasks", "longsum", "no_why", "frank", "eve", "grace"],
         )
         self.assertEqual(groups["Ready to archive"], ["heidi"])
         self.assertEqual(groups["Draft"], ["ivan"])
 
     def test_batch_without_unfinished_changes_reports_nothing_runnable(self):
         self._build_group_fixture()
-        for name in ("alice", "charlie", "bob", "dave", "no_tasks", "longsum",
-                     "no_why", "frank", "grace", "eve"):
+        for name in (
+            "alice",
+            "charlie",
+            "bob",
+            "dave",
+            "no_tasks",
+            "longsum",
+            "no_why",
+            "frank",
+            "grace",
+            "eve",
+        ):
             shutil.rmtree(self.repo / "openspec" / "changes" / name)
         env = self.base_env.copy()
         env["PATH"] = "/usr/bin" + os.pathsep + "/bin"
@@ -325,7 +362,11 @@ class SpecListTests(unittest.TestCase):
         self._build_group_fixture()
         env = self.base_env.copy()
         env["PATH"] = "/usr/bin" + os.pathsep + "/bin"
-        for name, cap in (("alice", "caps-one"), ("dave", "caps-two"), ("heidi", "caps-three")):
+        for name, cap in (
+            ("alice", "caps-one"),
+            ("dave", "caps-two"),
+            ("heidi", "caps-three"),
+        ):
             specs = self.repo / "openspec" / "changes" / name / "specs" / cap / "inner"
             specs.mkdir(parents=True)
             (specs / "spec.md").write_text("", encoding="utf-8")
@@ -333,7 +374,7 @@ class SpecListTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertEqual(
             result.stdout,
-            "alice charlie bob eve dave no_tasks longsum no_why frank grace\n",
+            "alice charlie bob dave no_tasks longsum no_why frank eve grace\n",
         )
 
     def test_batch_splits_into_valid_lines_on_capability_conflicts(self):
@@ -353,7 +394,7 @@ class SpecListTests(unittest.TestCase):
         self.assertEqual(result.stderr, "")
         self.assertEqual(
             result.stdout,
-            "alice\ncharlie bob eve dave no_tasks longsum no_why frank grace\n",
+            "alice\ncharlie bob dave no_tasks longsum no_why frank eve grace\n",
         )
 
     def test_listing_mode_flags_are_mutually_exclusive(self):
@@ -386,7 +427,13 @@ class SpecListTests(unittest.TestCase):
         self.assertEqual(result.stderr, "")
         groups, errors = self.parse_output(result.stdout)
         self.assertIn("In progress", groups)
-        self.assertEqual(errors, ["openspec list --json failed with exit code 1", "grace: .openspec.yaml has invalid created date"])
+        self.assertEqual(
+            errors,
+            [
+                "openspec list --json failed with exit code 1",
+                "grace: .openspec.yaml has invalid created date",
+            ],
+        )
 
     def test_failing_openspec_cli_with_empty_changes_dir_reports_error(self):
         (self.repo / "openspec").mkdir()
@@ -404,7 +451,9 @@ class SpecListTests(unittest.TestCase):
         env["PATH"] = str(stub.parent) + os.pathsep + env["PATH"]
         result = self.run_script(env=env)
         self.assertEqual(result.returncode, 1)
-        self.assertIn("spec-list: openspec list --json failed with exit code 1", result.stderr)
+        self.assertIn(
+            "spec-list: openspec list --json failed with exit code 1", result.stderr
+        )
         self.assertEqual(result.stdout, "")
         self.assertNotIn("no active changes", result.stdout)
 
@@ -424,7 +473,9 @@ class SpecListTests(unittest.TestCase):
         env["PATH"] = str(stub.parent) + os.pathsep + env["PATH"]
         result = self.run_script(env=env)
         self.assertEqual(result.returncode, 1)
-        self.assertIn("spec-list: openspec list --json output is not valid JSON", result.stderr)
+        self.assertIn(
+            "spec-list: openspec list --json output is not valid JSON", result.stderr
+        )
         self.assertEqual(result.stdout, "")
         self.assertNotIn("no active changes", result.stdout)
 
@@ -527,14 +578,18 @@ class SpecListTests(unittest.TestCase):
         (self.repo / "openspec" / "changes").mkdir()
         outside = self.repo / "outside"
         outside.mkdir()
-        (outside / ".openspec.yaml").write_text("created: 2024-01-01\n", encoding="utf-8")
+        (outside / ".openspec.yaml").write_text(
+            "created: 2024-01-01\n", encoding="utf-8"
+        )
         (outside / "proposal.md").write_text("## Why\n\nOutside.\n", encoding="utf-8")
         (outside / "tasks.md").write_text("- [ ] todo\n", encoding="utf-8")
         (self.repo / "openspec" / "changes" / "outside-link").symlink_to(outside)
 
         inside = self.repo / "openspec" / "changes" / "real"
         inside.mkdir()
-        (inside / ".openspec.yaml").write_text("created: 2024-01-01\n", encoding="utf-8")
+        (inside / ".openspec.yaml").write_text(
+            "created: 2024-01-01\n", encoding="utf-8"
+        )
         (inside / "proposal.md").write_text("## Why\n\nInside.\n", encoding="utf-8")
         (inside / "tasks.md").write_text("- [ ] todo\n", encoding="utf-8")
         (self.repo / "openspec" / "changes" / "inside-link").symlink_to(inside)
@@ -546,7 +601,9 @@ class SpecListTests(unittest.TestCase):
         self.assertEqual(result.stderr, "")
         self.assertTrue(result.stdout.startswith("2 active changes\n\n"))
         groups, errors = self.parse_output(result.stdout)
-        self.assertEqual(self.change_names(groups["Not started"]), ["inside-link", "real"])
+        self.assertEqual(
+            self.change_names(groups["Not started"]), ["inside-link", "real"]
+        )
         self.assertEqual(errors, [])
 
     def test_cli_reported_outside_symlink_is_excluded(self):
@@ -554,14 +611,18 @@ class SpecListTests(unittest.TestCase):
         (self.repo / "openspec" / "changes").mkdir()
         outside = self.repo / "outside"
         outside.mkdir()
-        (outside / ".openspec.yaml").write_text("created: 2024-01-01\n", encoding="utf-8")
+        (outside / ".openspec.yaml").write_text(
+            "created: 2024-01-01\n", encoding="utf-8"
+        )
         (outside / "proposal.md").write_text("## Why\n\nOutside.\n", encoding="utf-8")
         (outside / "tasks.md").write_text("- [ ] todo\n", encoding="utf-8")
         (self.repo / "openspec" / "changes" / "outside-link").symlink_to(outside)
 
         inside = self.repo / "openspec" / "changes" / "real"
         inside.mkdir()
-        (inside / ".openspec.yaml").write_text("created: 2024-01-01\n", encoding="utf-8")
+        (inside / ".openspec.yaml").write_text(
+            "created: 2024-01-01\n", encoding="utf-8"
+        )
         (inside / "proposal.md").write_text("## Why\n\nInside.\n", encoding="utf-8")
         (inside / "tasks.md").write_text("- [ ] todo\n", encoding="utf-8")
         (self.repo / "openspec" / "changes" / "inside-link").symlink_to(inside)
@@ -587,9 +648,10 @@ class SpecListTests(unittest.TestCase):
         self.assertEqual(result.stderr, "")
         self.assertTrue(result.stdout.startswith("2 active changes\n\n"))
         groups, errors = self.parse_output(result.stdout)
-        self.assertEqual(self.change_names(groups["Not started"]), ["inside-link", "real"])
+        self.assertEqual(
+            self.change_names(groups["Not started"]), ["inside-link", "real"]
+        )
         self.assertEqual(errors, [])
-
 
     def test_cli_reported_archive_hidden_and_escape_names_are_excluded(self):
         (self.repo / "openspec").mkdir()
@@ -664,7 +726,9 @@ class SpecListTests(unittest.TestCase):
             tasks="- [ ] todo\n",
             proposal="## Why\n\nAlpha.\n",
         )
-        (self.repo / "openspec" / "changes" / "alpha" / "proposal.md").write_bytes(b"\xff\xfe")
+        (self.repo / "openspec" / "changes" / "alpha" / "proposal.md").write_bytes(
+            b"\xff\xfe"
+        )
         self.write_change(
             "beta",
             openspec_yaml="x-priority: P9\ncreated: bad\n",
@@ -677,13 +741,13 @@ class SpecListTests(unittest.TestCase):
             tasks="- [ ] todo\n",
             proposal="## Why\n\nGamma.\n",
         )
-        (self.repo / "openspec" / "changes" / "gamma" / "tasks.md").write_bytes(b"\xff\xfe")
+        (self.repo / "openspec" / "changes" / "gamma" / "tasks.md").write_bytes(
+            b"\xff\xfe"
+        )
 
         failing_stub = Path(self.tmp.name) / "openspec"
         failing_stub.write_text(
-            "#!/usr/bin/env python3\n"
-            "import sys\n"
-            "sys.exit(2)\n",
+            "#!/usr/bin/env python3\nimport sys\nsys.exit(2)\n",
             encoding="utf-8",
         )
         failing_stub.chmod(0o755)
@@ -743,9 +807,7 @@ class SpecListTests(unittest.TestCase):
             tasks="- [ ] todo\n",
             proposal="## Why\n\nAlpha.\n",
         )
-        spec = importlib.util.spec_from_file_location("spec_list_under_test", SCRIPT)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        module = load_script_module(SCRIPT, "spec_list_under_test")
 
         disk_read_started = threading.Event()
         original_try_read = module.try_read
@@ -756,12 +818,16 @@ class SpecListTests(unittest.TestCase):
 
         def synchronized_openspec_list(root):
             overlapped = disk_read_started.wait(timeout=0.5)
-            self.assertTrue(overlapped, "disk reads did not overlap with run_openspec_list")
+            self.assertTrue(
+                overlapped, "disk reads did not overlap with run_openspec_list"
+            )
             return {"alpha": (1, 1)}, None
 
         with (
             mock.patch.object(module, "try_read", side_effect=tracking_try_read),
-            mock.patch.object(module, "run_openspec_list", side_effect=synchronized_openspec_list),
+            mock.patch.object(
+                module, "run_openspec_list", side_effect=synchronized_openspec_list
+            ),
         ):
             rows, errors = module.collect_changes(str(self.repo))
 
@@ -826,6 +892,44 @@ class SpecListTests(unittest.TestCase):
             ],
         )
 
+    def test_created_comment_and_malformed_metadata_variants(self):
+        (self.repo / "openspec").mkdir()
+        (self.repo / "openspec" / "changes").mkdir()
+        self.write_change(
+            "attached_note",
+            openspec_yaml="created: 2024-01-01#note\nx-priority: P0\n",
+            tasks="- [ ] todo\n",
+            proposal="## Why\n\nAttached note.\n",
+        )
+        self.write_change(
+            "trailing_word",
+            openspec_yaml="created: 2024-01-01 extra\nx-priority: P0\n",
+            tasks="- [ ] todo\n",
+            proposal="## Why\n\nTrailing word.\n",
+        )
+        self.write_change(
+            "multiline_priority",
+            openspec_yaml="created: 2024-01-02\nx-priority:\np1\n",
+            tasks="- [ ] todo\n",
+            proposal="## Why\n\nMultiline priority.\n",
+        )
+        env = self.base_env.copy()
+        env["PATH"] = "/usr/bin" + os.pathsep + "/bin"
+        result = self.run_script(env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        groups, errors = self.parse_output(result.stdout)
+        self.assertEqual(
+            self.change_names(groups["Not started"]),
+            ["attached_note", "trailing_word", "multiline_priority"],
+        )
+        self.assertEqual(
+            errors,
+            [
+                "multiline_priority: .openspec.yaml has invalid x-priority",
+                "trailing_word: .openspec.yaml has invalid created date",
+            ],
+        )
+
 
 class SetMetadataTests(unittest.TestCase):
     def setUp(self):
@@ -843,7 +947,9 @@ class SetMetadataTests(unittest.TestCase):
             text=True,
         )
 
-    def make_change(self, name="alpha", metadata="created: 2024-01-01\nx-priority: P1\n"):
+    def make_change(
+        self, name="alpha", metadata="created: 2024-01-01\nx-priority: P1\n"
+    ):
         change_dir = self.repo / "openspec" / "changes" / name
         if change_dir.exists():
             shutil.rmtree(change_dir)
@@ -871,9 +977,7 @@ class SetMetadataTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertEqual(result.stderr, "")
         self.assertEqual(result.stdout, "Updated metadata for alpha.\n")
-        self.assertEqual(
-            self.metadata_text(), "created: 2024-01-01\nx-priority: P2\n"
-        )
+        self.assertEqual(self.metadata_text(), "created: 2024-01-01\nx-priority: P2\n")
         self.assertEqual(sorted(os.listdir(change_dir)), [".openspec.yaml"])
 
     def test_created_update_rewrites_value(self):
@@ -892,7 +996,8 @@ class SetMetadataTests(unittest.TestCase):
         result = self.run_set_metadata("alpha", "--draft", "false")
         self.assertEqual(result.returncode, 0)
         self.assertEqual(
-            self.metadata_text(), "created: 2024-01-01\nx-priority: P1\nx-draft: false\n"
+            self.metadata_text(),
+            "created: 2024-01-01\nx-priority: P1\nx-draft: false\n",
         )
 
     def test_combined_update_rewrites_each_requested_key(self):
@@ -929,9 +1034,7 @@ class SetMetadataTests(unittest.TestCase):
         self.make_change(metadata="x-priority: P1 #note\nx-draft: false\n")
         result = self.run_set_metadata("alpha", "--priority", "P2")
         self.assertEqual(result.returncode, 0)
-        self.assertEqual(
-            self.metadata_text(), "x-priority: P2 #note\nx-draft: false\n"
-        )
+        self.assertEqual(self.metadata_text(), "x-priority: P2 #note\nx-draft: false\n")
 
     def test_attached_comment_treated_as_comment(self):
         self.make_change(metadata="x-priority: P1#note\n")
@@ -979,7 +1082,9 @@ class SetMetadataTests(unittest.TestCase):
             ("x-priority: 'P1'\n", ["--priority", "P2"]),
             ('x-priority: "P1"\n', ["--priority", "P2"]),
             ("x-priority:\n", ["--priority", "P2"]),
+            ("x-priority:\np1\n", ["--priority", "P2"]),
             ("x-priority: P1 extra\n", ["--priority", "P2"]),
+            ("created: 2024-01-01 extra\n", ["--created", "2024-02-02"]),
             ("x-priority: |\n  P1\n", ["--priority", "P2"]),
             ("x-priority: |-\n  P1\n", ["--priority", "P2"]),
             ("x-draft: >2\n  true\n", ["--draft", "true"]),
@@ -991,7 +1096,9 @@ class SetMetadataTests(unittest.TestCase):
                 self.assert_rejected_unchanged(result, change_dir, original)
 
     def test_unrequested_supported_keys_preserved_byte_for_byte(self):
-        change_dir = self.make_change(metadata="x-priority: P1\ncreated: not-a-date\nx-draft: maybe\n")
+        change_dir = self.make_change(
+            metadata="x-priority: P1\ncreated: not-a-date\nx-draft: maybe\n"
+        )
         result = self.run_set_metadata("alpha", "--priority", "P2")
         self.assertEqual(result.returncode, 0)
         self.assertEqual(
@@ -1000,7 +1107,14 @@ class SetMetadataTests(unittest.TestCase):
         )
 
     def test_strict_date_enforcement(self):
-        rejected = ["20240101", "2024-W01-1", "2024-1-1", "2024-13-01", "2024-00-10", "2023-02-29"]
+        rejected = [
+            "20240101",
+            "2024-W01-1",
+            "2024-1-1",
+            "2024-13-01",
+            "2024-00-10",
+            "2023-02-29",
+        ]
         for value in rejected:
             with self.subTest(value=value):
                 change_dir = self.make_change(metadata="created: 2024-01-01\n")
@@ -1090,7 +1204,9 @@ class SetMetadataTests(unittest.TestCase):
     def test_parent_directory_name_rejected(self):
         result = self.run_set_metadata("..", "--priority", "P2")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("spec-list: change '..' resolves outside openspec/changes", result.stderr)
+        self.assertIn(
+            "spec-list: change '..' resolves outside openspec/changes", result.stderr
+        )
 
     def test_symlink_escaping_changes_dir_rejected_as_unsafe(self):
         self.make_change()
@@ -1135,11 +1251,11 @@ class SetMetadataTests(unittest.TestCase):
 
     def test_colon_adjacent_values_recognized_and_rewritten_canonically(self):
         self.make_change(metadata="x-priority:P1\ncreated:2024-01-01\n")
-        result = self.run_set_metadata("alpha", "--priority", "P2", "--created", "2024-05-05")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(
-            self.metadata_text(), "x-priority: P2\ncreated: 2024-05-05\n"
+        result = self.run_set_metadata(
+            "alpha", "--priority", "P2", "--created", "2024-05-05"
         )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.metadata_text(), "x-priority: P2\ncreated: 2024-05-05\n")
 
     def test_unrequested_colon_adjacent_line_preserved_byte_for_byte(self):
         self.make_change(metadata="x-priority:P1\ncreated:2024-01-01\n")
@@ -1171,6 +1287,7 @@ class SetMetadataTests(unittest.TestCase):
         result = subprocess.run(
             [sys.executable, str(SCRIPT)],
             cwd=self.repo,
+            env=dict(os.environ, PATH="/usr/bin" + os.pathsep + "/bin"),
             capture_output=True,
             text=True,
         )

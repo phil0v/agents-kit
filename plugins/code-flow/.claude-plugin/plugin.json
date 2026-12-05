@@ -1,11 +1,12 @@
 {
   "name": "code-flow",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "author": {"name": "phil0v"},
   "description": "Coordinate implementation, independent close-out review, and OpenSpec change workflows with bundled agent resources and local edit checks.",
   "hooks": "./hooks/claude.json",
   "agents": [
     "./harnesses/claude/worker.md",
+    "./harnesses/claude/design-reviewer.md",
     "./harnesses/claude/plan-reviewer.md",
     "./harnesses/claude/spec-reviewer.md",
     "./harnesses/claude/reviewer.md",

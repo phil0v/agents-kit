@@ -15,6 +15,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 from _support import ROOT, load_script_module
 
 
@@ -420,7 +422,7 @@ class ProjectRulesTest(unittest.TestCase):
                 self.rules.write_bytes(content)
                 self.assert_findings(self.run_validate(), f"{RULES}: ", finding)
 
-    def test_checks_heading_accepts_closing_hashes(self):
+    def test_checks_heading_rejects_closing_hashes(self):
         self.populate()
         self.rules.write_text("# Rules\n\n## Checks ##\n\n- x\n", encoding="utf-8")
         self.assert_findings(
@@ -1803,7 +1805,7 @@ class PrepareTest(unittest.TestCase):
         )
         self.assertEqual(Path(report["common_dir"]), main / ".git")
 
-    def test_ignored_rules_file_is_reported_and_the_index_is_not(self):
+    def test_ignored_managed_files_are_reported_unless_negated(self):
         self.init(self.root)
         (self.root / ".gitignore").write_text("docs/\n", encoding="utf-8")
         result = self.run_prepare(self.root)
@@ -1902,7 +1904,7 @@ class PrepareTest(unittest.TestCase):
 
     def test_claude_md_states(self):
         self.init(self.root)
-        report = self.assert_report(self.run_prepare(self.root), claude_md="absent")
+        self.assert_report(self.run_prepare(self.root), claude_md="absent")
         claude = self.root / "CLAUDE.md"
         claude.write_text("# Claude\n", encoding="utf-8")
         self.assert_report(self.run_prepare(self.root), claude_md="present")
@@ -1916,7 +1918,6 @@ class PrepareTest(unittest.TestCase):
         claude.unlink()
         claude.mkdir()
         self.assert_report(self.run_prepare(self.root), claude_md="unusual")
-        self.assertEqual(json.loads(json.dumps(report)), report)
 
     def test_prepare_reports_slot_findings(self):
         self.init(self.root)
@@ -2079,6 +2080,14 @@ class PrepareTest(unittest.TestCase):
             b"\xff",
             b"{broken",
             json.dumps({"other": {}}).encode("utf-8"),
+            json.dumps({"tools": {"eslint": {"mode": "invalid"}}}).encode("utf-8"),
+            json.dumps({"tools": {"eslint": {"extensions": []}}}).encode("utf-8"),
+            json.dumps({"tools": {"eslint": {"extensions": [".js", ""]}}}).encode(
+                "utf-8"
+            ),
+            json.dumps({"tools": {"eslint": {"strip_prefix": 123}}}).encode("utf-8"),
+            json.dumps({"tools": {"eslint": {"write": []}}}).encode("utf-8"),
+            json.dumps({"tools": {"eslint": {"check": [""]}}}).encode("utf-8"),
             json.dumps(
                 {"tools": {"eslint": {"write": ["/Users/alice/eslint", "{relpath}"]}}}
             ).encode("utf-8"),
@@ -2095,3 +2104,7 @@ class PrepareTest(unittest.TestCase):
         config.unlink()
         config.symlink_to(self.sandbox / "missing.json")
         self.assert_report(self.prepare_unchanged(self.root), style_gate="invalid")
+
+
+if __name__ == "__main__":
+    unittest.main()

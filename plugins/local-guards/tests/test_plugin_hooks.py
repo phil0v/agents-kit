@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -6,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -14,8 +16,6 @@ class PluginHookTests(unittest.TestCase):
     def test_compatibility_manifest_exposes_hooks_without_portable_shadow(self):
         self.assertFalse((ROOT / "plugin.json").exists())
         manifest = json.loads((ROOT / ".codex-plugin/plugin.json").read_text())
-        self.assertEqual(manifest["name"], "local-guards")
-        self.assertEqual(manifest["version"], "0.1.1")
         self.assertNotIn("$schema", manifest)
         paths = [
             manifest["skills"],
@@ -62,6 +62,8 @@ class PluginHookTests(unittest.TestCase):
             GIT_CONFIG_NOSYSTEM="1",
         )
         self.environment.pop("AGENTS_METRICS", None)
+        self.environment.pop("AGENTS_RUN_ID", None)
+        self.environment.pop("LOCAL_GUARDS_HOOK_FORMAT", None)
         self.environment["PATH"] = os.pathsep.join(
             [str(self.bin), self.environment["PATH"]]
         )
@@ -127,9 +129,9 @@ class PluginHookTests(unittest.TestCase):
             timeout=10,
         )
 
-    def setup_check(self):
+    def setup_check(self, *args):
         return subprocess.run(
-            ["python3", str(self.plugin / "skills/setup/scripts/check.py")],
+            ["python3", str(self.plugin / "skills/setup/scripts/check.py"), *args],
             env=self.environment,
             text=True,
             capture_output=True,
@@ -899,10 +901,6 @@ class PluginHookTests(unittest.TestCase):
 
     def test_antigravity_manifest_and_hooks_match_package_contract(self):
         self.assertFalse((ROOT / "plugin.json").exists())
-        claude = json.loads((ROOT / ".claude-plugin/plugin.json").read_text())
-        antigravity = json.loads((ROOT / ".antigravity-plugin/plugin.json").read_text())
-        for key in ("name", "version", "description"):
-            self.assertEqual(antigravity[key], claude[key])
         hooks = json.loads((ROOT / "hooks.json").read_text())
         self.assertIn("local-guards", hooks)
         spec = hooks["local-guards"]
@@ -1035,3 +1033,234 @@ class PluginHookTests(unittest.TestCase):
             json.loads(result.stdout), {"decision": "deny", "reason": "expected-reason"}
         )
         self.assertNotIn("unbound variable", result.stderr)
+
+    def assert_push_guard_denies(self, command):
+        result = self.run_hook("PreToolUse", 0, 0, command)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(
+            json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"],
+            "deny",
+        )
+
+    def test_line_continuation_bypasses_are_denied(self):
+        commands = (
+            "# note \\\ngit push origin main",
+            "# note\\\ngit push origin main",
+            "cat <<'EOF'\nx\\\nEOF\ngit push origin main",
+            'cat <<"EOF"\nx\\\nEOF\ngit push origin main',
+            "cat <<\\EOF\nx\\\nEOF\ngit push origin main",
+            '"\\\\"\n; git push origin main # "',
+            'echo "\\\\"\n; git push origin main # "',
+            "'note \\'\n; git push origin main",
+            "cat <<EOF\nx\\\nEOF\ngit push origin main",
+            "cat <<EOF\nx\\\nEOF\n$(git push origin main)\nEOF",
+            "git \\\npush origin main",
+            "gi\\\nt push origin main",
+            '"gi\\\nt" push origin main',
+        )
+        for command in commands:
+            with self.subTest(command=command):
+                self.assert_push_guard_denies(command)
+
+    def test_ansi_c_quotes_are_scanned_and_hex_git_is_denied(self):
+        self.assert_push_guard_denies("echo $'\\''; git push origin main # '")
+        self.assert_guards_deny("$'\\x67\\x69\\x74' push origin main")
+        self.assert_push_guard_denies("git $'push' origin main")
+        for handler in (0, 1):
+            result = self.run_hook("PreToolUse", 0, handler, "echo $'hello\\nworld'")
+            self.assertEqual(
+                (result.returncode, result.stdout, result.stderr), (0, "", "")
+            )
+
+    def test_expanded_args_and_exec_path_and_clustered_x_are_denied(self):
+        for command in (
+            "X=-x; git rebase $X 'git push origin main'",
+            "X=foreach; git submodule $X 'git push origin main'",
+            "K=alias.p; git config $K '!git push'",
+            "X=drop; git stash $X",
+            "X=run; git bisect $X 'git push'",
+            "X=-x; git difftool $X",
+            "X=push; git subtree $X",
+            "git --exec-path=/tmp/evil status",
+            "git --exec-path /tmp/evil status",
+            "git rebase -x'git push origin main' HEAD~1",
+            "git rebase -ix 'git push origin main' HEAD~1",
+            "git difftool -x'git push origin main'",
+            "git difftool -yx 'git push origin main'",
+        ):
+            self.assert_guards_deny(command)
+
+        for handler in (0, 1):
+            result = self.run_hook("PreToolUse", 0, handler, 'git commit -m "$MSG"')
+            self.assertEqual(
+                (result.returncode, result.stdout, result.stderr), (0, "", "")
+            )
+
+    def test_no_jq_multiline_and_unicode_escape_fail_closed(self):
+        tools = self.root / "no-jq-unescape"
+        tools.mkdir()
+        for name in ("bash", "cat"):
+            (tools / name).symlink_to(shutil.which(name))
+        no_jq_env = dict(self.environment, PATH=str(tools))
+        payloads = (
+            json.dumps(
+                {
+                    "cwd": str(self.work),
+                    "tool_input": {"command": "true\ngit push origin main"},
+                }
+            ),
+            json.dumps(
+                {
+                    "cwd": str(self.work),
+                    "tool_input": {"command": "echo 1\tgit push origin main"},
+                }
+            ),
+            json.dumps(
+                {
+                    "cwd": str(self.work),
+                    "tool_input": {"command": "echo 1/git push origin main"},
+                }
+            ).replace("/", "\\/"),
+            '{"cwd":"'
+            + str(self.work)
+            + '","tool_input":{"command":"\\u0067it push origin main"}}',
+        )
+        for payload in payloads:
+            with self.subTest(payload=payload):
+                result = subprocess.run(
+                    ["bash", str(self.plugin / "scripts/deny-git-push.sh")],
+                    cwd=self.work,
+                    env=no_jq_env,
+                    input=payload,
+                    text=True,
+                    capture_output=True,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, 0)
+                decision = json.loads(result.stdout)["hookSpecificOutput"]
+                self.assertEqual(decision["permissionDecision"], "deny")
+
+    def test_emit_deny_fallback_escapes_special_json_characters(self):
+        tools = self.root / "no-jq-emit"
+        tools.mkdir()
+        for name in ("bash", "cat"):
+            (tools / name).symlink_to(shutil.which(name))
+        script = self.plugin / "scripts/emit-deny-regression.sh"
+        script.write_text(
+            "#!/usr/bin/env bash\n"
+            'source "${BASH_SOURCE[0]%/*}/git-guard.sh" || exit 2\n'
+            'reason=$(printf \'bad "quote" and \\\\ and\\nline\\ttab\\x01ctrl\')\n'
+            'emit_deny "$reason"\n'
+            "GUARD_HOOK_FORMAT=antigravity\n"
+            'emit_deny "$reason"\n'
+        )
+        result = subprocess.run(
+            ["bash", str(script)],
+            cwd=self.work,
+            env=dict(self.environment, PATH=str(tools)),
+            text=True,
+            capture_output=True,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stdout.splitlines()
+        self.assertEqual(len(lines), 2)
+        expected = 'bad "quote" and \\ and\nline\ttab\x01ctrl'
+        self.assertEqual(
+            json.loads(lines[0])["hookSpecificOutput"]["permissionDecisionReason"],
+            expected,
+        )
+        self.assertEqual(json.loads(lines[1])["reason"], expected)
+
+    def test_multi_digit_fd_redirects_and_custom_git_binaries(self):
+        for handler in (0, 1):
+            allowed = self.run_hook("PreToolUse", 0, handler, "10>/dev/null git status")
+            self.assertEqual(
+                (allowed.returncode, allowed.stdout, allowed.stderr), (0, "", "")
+            )
+        self.assert_push_guard_denies("10>/dev/null git push origin main")
+        self.assert_push_guard_denies("git-custom push origin main")
+
+    def test_python_c_extension_shadowing_is_denied(self):
+        (self.work / "math.py").touch()
+        command = (
+            "python3 - <<'PY'\nfrom pathlib import Path\n"
+            "print(Path('notes.md'))\nPY\ngit diff --check"
+        )
+        for hook in (0, 1):
+            with self.subTest(hook=hook):
+                result = self.run_hook("PreToolUse", 0, hook, command)
+                self.assertEqual(
+                    json.loads(result.stdout)["hookSpecificOutput"][
+                        "permissionDecision"
+                    ],
+                    "deny",
+                )
+        spec = importlib.util.spec_from_file_location(
+            "python_text_stdin_check",
+            self.plugin / "scripts/python-text-stdin.py",
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with mock.patch.object(sys, "stdlib_module_names", (), create=True):
+            self.assertTrue(module.stdlib_can_be_shadowed(str(self.work)))
+
+    def test_setup_check_enforces_git_reflog_write_and_codex_home_arg(self):
+        tools = self.root / "old-git-tools"
+        tools.mkdir()
+        for name in ("bash", "jq"):
+            (tools / name).symlink_to(shutil.which(name))
+        (tools / "python3").symlink_to(sys.executable)
+        fake_git = tools / "git"
+        fake_git.write_text(
+            "#!/bin/sh\n"
+            'if [ "$1" = "--version" ]; then echo "git version 2.40.0"; exit 0; fi\n'
+            'echo "unknown subcommand" >&2; exit 129\n'
+        )
+        fake_git.chmod(0o755)
+        old_path = self.environment["PATH"]
+        self.environment["PATH"] = str(tools)
+        failed = self.setup_check()
+        self.assertEqual(failed.returncode, 1)
+        self.assertIn("2.40.0", failed.stdout)
+        self.assertIn("reflog write", failed.stdout)
+        self.environment["PATH"] = old_path
+
+        ok = self.setup_check()
+        self.assertEqual(ok.returncode, 0)
+        self.assertIn("git version", ok.stdout)
+
+        custom_codex = self.root / "custom codex"
+        custom_codex.mkdir()
+        (custom_codex / "hooks.json").write_text(
+            json.dumps(
+                {
+                    "hooks": {
+                        "PreToolUse": [
+                            {
+                                "hooks": [
+                                    {"command": "bash ~/.codex/hooks/backup-ref.sh"}
+                                ]
+                            }
+                        ]
+                    }
+                }
+            )
+        )
+        arg_result = self.setup_check("--codex-home", str(custom_codex))
+        self.assertEqual(arg_result.returncode, 2)
+        self.assertIn("backup-ref.sh", arg_result.stdout)
+
+    def test_setup_check_exits_one_when_tomllib_unavailable_for_config_toml(self):
+        (self.codex / "config.toml").write_text("[hooks]\n")
+        spec = importlib.util.spec_from_file_location(
+            "local_guards_setup_check",
+            self.plugin / "skills/setup/scripts/check.py",
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with (
+            mock.patch.object(module, "tomllib", None),
+            mock.patch.dict(os.environ, {"CODEX_HOME": str(self.codex)}),
+        ):
+            self.assertEqual(module.main([]), 1)

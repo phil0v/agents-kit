@@ -1,10 +1,22 @@
 import os
+from pathlib import Path
+import stat
 import subprocess
 
-EXCLUDED_DIRECTORY_NAMES = frozenset({
-    '.git', '.hg', '.svn', '.tox', '.venv', '__pycache__', 'build', 'dist',
-    'node_modules', 'vendor',
-})
+EXCLUDED_DIRECTORY_NAMES = frozenset(
+    {
+        '.git',
+        '.hg',
+        '.svn',
+        '.tox',
+        '.venv',
+        '__pycache__',
+        'build',
+        'dist',
+        'node_modules',
+        'vendor',
+    }
+)
 
 
 def is_openspec_repo(root):
@@ -15,14 +27,15 @@ def git_toplevel(cwd):
     try:
         result = subprocess.run(
             ["git", "-C", cwd, "rev-parse", "--show-toplevel"],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
-            text=True,
+            timeout=10,
         )
-    except FileNotFoundError:
+    except (OSError, subprocess.SubprocessError):
         return cwd
     if result.returncode != 0:
         return cwd
-    path = result.stdout.strip()
+    path = os.fsdecode(result.stdout.rstrip(b"\r\n"))
     return path if path else cwd
 
 
@@ -31,7 +44,16 @@ def _git_iter_files(root):
         return None
     try:
         result = subprocess.run(
-            ['git', '-C', root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'],
+            [
+                'git',
+                '-C',
+                root,
+                'ls-files',
+                '-z',
+                '--cached',
+                '--others',
+                '--exclude-standard',
+            ],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=10,
@@ -74,19 +96,49 @@ def iter_files(root):
         return
     for directory, subdirectories, names in os.walk(root):
         subdirectories[:] = sorted(
-            name for name in subdirectories if name not in EXCLUDED_DIRECTORY_NAMES)
+            name for name in subdirectories if name not in EXCLUDED_DIRECTORY_NAMES
+        )
         for name in sorted(names):
             yield os.path.join(directory, name)
 
 
 def iter_text_lines(root):
+    root_real = os.path.realpath(root)
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
     for path in iter_files(root):
         try:
-            with open(path, 'rb') as source:
+            metadata = os.lstat(path)
+        except OSError:
+            continue
+        if not stat.S_ISREG(metadata.st_mode):
+            continue
+        real = os.path.realpath(path)
+        try:
+            if os.path.commonpath([real, root_real]) != root_real or real == root_real:
+                continue
+        except ValueError:
+            continue
+        try:
+            fd = os.open(path, flags)
+        except OSError:
+            continue
+        try:
+            source = os.fdopen(fd, 'rb')
+        except BaseException:
+            os.close(fd)
+            continue
+        try:
+            with source:
+                opened = os.fstat(source.fileno())
+                if not stat.S_ISREG(opened.st_mode):
+                    continue
                 content = source.read()
         except OSError:
             continue
         if b'\0' in content:
             continue
-        yield os.path.relpath(path, root), [os.fsdecode(line) for line in content.splitlines()]
-
+        relpath = Path(os.path.relpath(path, root)).as_posix()
+        yield (
+            relpath,
+            [line.decode('utf-8', errors='replace') for line in content.splitlines()],
+        )

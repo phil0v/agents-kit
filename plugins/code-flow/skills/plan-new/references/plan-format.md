@@ -91,15 +91,15 @@ or committing; do not undo the archive. Invalid receipts, collisions or
 unresolved obligations block the commit and require recovery, not active
 execution of the archived plan.
 
-`plan.py` and `run_state.py` refuse OpenSpec projects — a repository whose
-root contains an `openspec/` directory — with the `openspec_project`
-diagnostic; use the native OpenSpec workflow or `<package>/skills/spec-flow/SKILL.md` there.
+`plan.py` and `run_state.py` refuse OpenSpec projects with the `openspec_project`
+diagnostic; see `<package>/references/dispatch.md` (`OpenSpec boundary`).
 
 ## Sections
 
 A plan carries these `##` sections, in this order:
 
-1. `Context` — repository facts the steps rely on; anchors are allowed here.
+1. `Context` — repository facts the steps rely on; anchors and an optional
+   `design:` pointer are allowed here.
 2. `Summary` — one row per file changed.
 3. `Steps` — the numbered steps (grammar below).
 4. `Acceptance` — `- A<n>. <criterion>` bullets with stable `A1`, `A2`, … identifiers.
@@ -116,6 +116,13 @@ sections present — a deviation fails validation with `section_order`.
 
 Fenced code blocks are examples: their contents are never parsed as sections,
 steps, paths, or anchors.
+
+### Design pointer
+
+If a plan implements a design, `## Context` carries one `design: <path> <sha256>`
+line matching `<package>/skills/design-new/references/design-format.md`
+(`Plan pointer`). `plan.py` validates that pointer and reports its diagnostics
+(`design_malformed`, `design_drift`, `unknown_story_reference`, `uncovered_story`).
 
 ### Migration from the removed Checklist section
 
@@ -145,7 +152,9 @@ Each step is one independently verifiable behavior:
   open, `N. [x] <title>` once it is done. The checkbox is required — a bare
   `N. <title>` heading fails validation with `missing_step_checkbox` — and
   its state is progress only: `inspect` reports it as the step's `done` flag
-  and the digest ignores it.
+  and the digest ignores it. Durable step statuses in `run_state.py` and the
+  caller-supplied `owed:` step list are authoritative over `[x]` ticks during
+  execution and plan review.
 - Step IDs are consecutive integers starting at 1. Amend IDs in place and append
   new ones; this release has no step-removal or supersession grammar.
 - `depends on: <IDs|none>` — comma-separated step IDs. Cycles, self-references,
@@ -160,6 +169,8 @@ Each step is one independently verifiable behavior:
   some step declares it as a creation.
 - `done when: <observable result>` and `test: <command|assertion>` are required.
   `test: none -- <reason>` (em dash accepted) records an explicit exemption.
+  Name the seam in `test:` and test through the highest existing public surface.
+  If no existing surface reaches the behavior, name the new seam in the step contract.
   When the deliverable is contract prose, pin short distinctive phrases plus placement
   in the `test:` greps rather than full sentences: a full-sentence pin makes every later
   style finding on that wording a plan amendment, while a phrase pin keeps the
@@ -168,6 +179,13 @@ Each step is one independently verifiable behavior:
   with the pin length chosen to fit, so prose wrapping never splits a pinned phrase.
 - Contract bullets are free prose read by the worker; everything a worker
   needs is in its step or the common content before `## Steps`.
+
+## Acceptance
+
+Each `- A<n>. <criterion>` bullet states observable behavior and is verifiable
+on its own. Include its proving command if one exists. If `## Context` carries
+a `design:` pointer, cite `S<k>` story IDs so every story in the design is
+covered.
 
 ## Prose
 
@@ -223,6 +241,9 @@ target each count as zero words.
   line; a quote that no longer appears is drift (`anchor_missing`), one that
   matches several lines is `anchor_ambiguous`, and a missing file is
   `anchor_source_missing`. Quotations are never rewritten by similarity.
+  Plan-do repairs drift by re-pinning the quotation to the current exact
+  source line under [anchor-amendment.md](anchor-amendment.md). The digest
+  ignores anchor spans, so a re-pin never invalidates review.
 - An anchor pins a claim about code the step does not change. A step that
   rewrites a line anchors a neighbouring line it leaves alone; a step that must
   rewrite the anchored line drops the anchor and states the claim without one.
@@ -232,17 +253,24 @@ target each count as zero words.
 
 ## Open questions
 
-A question is a bullet under `## Open questions`. Mark it `- [resolved] …` once
-answered. An unresolved question carrying a `step <n>` reference blocks that
-step (and only that step) until resolved.
+A question is open if it can be stated precisely and is not yet answered. A
+question that cannot be stated precisely is investigation, not an open question.
+Record each open question as a bullet under `## Open questions` and mark it
+`- [resolved] …` once answered. An unresolved question naming `step <n>` or `steps …`
+(case-insensitively) blocks each named step until resolved. An unresolved
+question with no step reference blocks all remaining steps until resolved.
 
 ## Digest and review
 
 `plan_digest` is SHA-256 over the plan text normalized in exactly two ways:
 checkbox state — a step heading or a bullet checkbox, `[x]` reads as `[ ]` —
-and anchor line numbers. Every other byte counts, so rewording a requirement,
-a dependency, a path, or a test invalidates review, while ticking a step
-heading or moving an anchor does not.
+and anchor spans — `` `path:line` "quote" `` reads as `` `path` ``. Every
+other byte counts, so rewording a requirement, a dependency, a path, or a
+test invalidates review, while ticking a step heading or re-pinning an anchor
+does not. A quotation is live evidence, not a reviewed requirement. The
+anchor checks against current source prove freshness at every preflight. The
+automatic re-pin in [anchor-amendment.md](anchor-amendment.md) therefore
+needs no new review or receipt.
 
 ## Run state
 
@@ -254,14 +282,15 @@ Durable execution state, identity, operations and recovery are defined in
 `plan.py` exposes read-only commands, printing JSON on stdout; exit 0 is
 success, 1 is invalid or blocked input, 2 is usage or I/O failure:
 
-- `validate <plan> [--steps <IDs>]` — parse and validate; diagnostics carry stable codes. When `--steps` is given, the unresolved-open-question check is scoped to those step IDs, exactly as `anchors --steps` scopes the anchor check.
+- `validate <plan> [--steps <IDs>]` — parse and validate; diagnostics carry stable codes. When `--steps` is given, the unresolved-open-question check is scoped to those step IDs (questions with no step reference still block), matching `anchors --steps`.
 - `inspect <plan>` — validation plus steps in dependency order, each with its
   `done` tick state, and the digest; the payload carries no checklist key.
 - `select [directory]` — the sole `plans/` candidate, or the sorted candidate
   list when zero or several exist; excludes archive directories at both root
   and ticket levels and never chooses the newest silently.
-- `anchors <plan> [--steps <IDs>]` — exact-anchor checks for the given steps
-  (all steps when omitted) plus the `Context` section.
+- `anchors <plan> [--steps <IDs> | --unfinished]` — exact-anchor checks for the
+  given steps, unfinished `[ ]` steps when `--unfinished` is set, or all steps
+  when omitted, plus the `Context` section.
 - `preflight <plan> [--steps <IDs>]` — the entry check combining the OpenSpec
   refusal, `validate`, and `anchors` in one payload under `stages`, in that
   order; a failing stage skips the remaining stages.
@@ -273,4 +302,4 @@ is not executable.
 `<package>/scripts/repository.py` helper. Install the complete package and
 preserve skill symlinks; copying an individual skill directory does not
 provide its package-level dependencies. See
-[package resources](../../../references/dispatch.md#package-resources).
+`<package>/references/dispatch.md` (`Package resources`).

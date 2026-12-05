@@ -6,9 +6,13 @@ argument-hint: "[<path-to-usage.jsonl>]"
 
 # Analyze usage metrics
 
+## Package resources
+
+Resolve this `SKILL.md` to its real path first: the skill directory is linked alone into `~/.agents/skills/` on some readers, so `../../scripts/metrics-report.py` resolves from the real path, never from the link.
+
 ## Run the report
 
-Run the report script with `python3`: resolve this `SKILL.md` to its real path and run `../../scripts/metrics-report.py` from there. Pass the requested log path as the only argument; without an argument the script reads `$AGENTS_HOME/metrics/usage.jsonl` (default `~/.agents/metrics/usage.jsonl`). Run the script as the only command of its terminal call, so the tool output contains nothing but the script's own output. The script only reads the log; never write to the log.
+Run the report script with `python3` from that real path. Pass the requested log path as the only argument; without an argument the script reads `$AGENTS_HOME/metrics/usage.jsonl` (default `~/.agents/metrics/usage.jsonl`). Run the script as the only command of its terminal call, so the tool output contains nothing but the script's own output. The script only reads the log; never write to the log.
 
 ## Reply
 
