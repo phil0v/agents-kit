@@ -1,0 +1,23 @@
+name = "local-guards"
+version = "0.1.3"
+description = "Local Git push protection, branch backups, and PreToolUse policy guards."
+license = "MIT"
+targets = ["claude", "codex", "antigravity", "pi"]
+
+[dependencies]
+
+[peer_dependencies]
+"@earendil-works/pi-coding-agent" = "*"
+
+[claude]
+hooks = "./hooks/claude.json"
+
+[codex]
+skills = "./skills/"
+hooks = "./hooks/codex.json"
+
+[codex.extensions."com.openai"]
+onboardingSkill = "./skills/setup/SKILL.md"
+
+[pi]
+extensions = ["./extensions/local-guards.ts"]

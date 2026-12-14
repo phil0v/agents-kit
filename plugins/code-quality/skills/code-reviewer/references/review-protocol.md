@@ -2,39 +2,41 @@
 
 ## Scope and comparison
 
-A scope the caller named — paths, a commit, a range, a branch, or the uncommitted work — is the scope: honor it exactly, and a named range keeps its supplied endpoints. Read the repository instructions and run `git status --porcelain` before resolving the comparison. Then get the scope from `scripts/review-scope.py` in the code-reviewer skill directory, the directory of its `SKILL.md`. Run it with `python3` from the repository root, or give `--repo PATH`. It writes one JSON manifest to stdout and changes no file. Select the flags from the scope:
+Honor the caller's named scope exactly: paths, a commit, a range, a branch, or uncommitted work. A named range keeps its supplied endpoints. Read the repository instructions and run `git status --porcelain` before resolving the comparison. Then get the scope from `scripts/review-scope.py` in the code-reviewer skill directory, the directory of its `SKILL.md`. Run it with `python3` from the repository root, or give `--repo PATH`. It writes one JSON manifest to stdout and changes no file. Select the flags from the scope:
 
 - Uncommitted work → `--worktree`, the default when you give no mode flag. It includes staged, unstaged, and untracked files, and it works on an unborn branch.
 - A single commit → `--commit <sha>`. It compares the commit with its parent, or with the empty tree for a root commit.
 - A range → `--from <start> --to <end>` with the supplied endpoints. It compares the merge-base of the two refs with `<end>`.
 - A branch → `--from <base> --to HEAD`, where `<base>` is the comparison branch that the next rules resolve.
 - Named paths → add them as pathspecs after the flags. They narrow every mode. A named file with no diff is listed as `reviewable` with zero line counts.
-- Skipped trees → add each skip-list entry of the selected reference that the defaults do not cover, such as `dist/`, `.next/`, `var/`, or Doctrine proxies, as an `--exclude PATTERN`. The manifest then marks those files `excluded`, and they do not go into a bundle.
+- Skipped trees → add each skip-list entry of the selected reference not covered by defaults (such as `dist/`, `.next/`, `var/`, or Doctrine proxies) as `--exclude PATTERN`. The manifest then marks those files `excluded`, and they do not go into a bundle.
 
 A non-zero exit means that the scope did not resolve: Git failed, or a pathspec matches no change and no file. Report the stderr message as blocked and do not review.
 
-With no explicit scope and local changes, review the uncommitted work. With a clean tree, resolve the default comparison branch in this order: `refs/remotes/origin/HEAD`, then `origin/main`, `origin/master`, `main`, `master`; a target branch passed as the argument sets the base instead. State the resolved comparison before reviewing its merge-base diff against HEAD. Validate a named branch instead of silently substituting another one: a named branch that is not a ref is reported, never replaced. No base and a clean tree → say so and stop. When no scope is supplied and no local change identifies the task, report what is missing and stop. An unresolved scope, a missing required reference, unreadable evidence, or an incomplete result is reported as blocked or incomplete, never as a clean verdict; a clean or empty diff alone does not prove every requested file was inspected.
+With no explicit scope and local changes, review the uncommitted work. With a clean tree, resolve the default comparison branch in order: `refs/remotes/origin/HEAD`, `origin/main`, `origin/master`, `main`, `master`. A target branch passed as the argument sets the base instead. State the resolved comparison before reviewing its merge-base diff against HEAD. Validate a named branch instead of substituting another one silently. Report a named branch that is not a ref, and never replace it. No base and a clean tree → say so and stop. When no scope is supplied and no local change identifies the task, report what is missing and stop. Report an unresolved scope, a missing reference, unreadable evidence, or an incomplete result as blocked or incomplete. Never report it as a clean verdict. A clean or empty diff alone does not prove every requested file was inspected.
 
 ## Ownership
 
-Read [code design](code-design.md) and [code style](code-style.md) before judging their respective categories. Read [test quality](test-quality.md) when the diff includes application code, infrastructure or config code, or tests; skip it only on pure AI agent-configuration diffs routed to [agent configuration review](agent-config.md) with no test files. Read [Go conventions](golang.md) only for Go code or `go.mod`. Standalone application review reports actionable style issues as 🔵 Style; agent configuration review retains its own Minor band for comment noise. When a calling workflow separates the style pass from correctness review, leave style to that pass and test quality with correctness. Design findings use the named design section's severity band. Acceptance failures are Major and tagged `[acceptance]`; configuration findings without a Tag column use their category name as the tag. Preserve the selected reference's specific category tags and stricter stack constraints.
+Read [code design](code-design.md) and [code style](code-style.md) before judging their respective categories. Read [test quality](test-quality.md) when the diff includes application code, infrastructure or config code, or tests. Skip it only on pure AI agent-configuration diffs routed to [agent configuration review](agent-config.md) with no test files. Read [Go conventions](golang.md) only for Go code or `go.mod`, and [Python conventions](python.md) only for Python code or `pyproject.toml`. Standalone application review reports actionable style issues as 🔵 Style; agent configuration review retains its own Minor band for comment noise. When a calling workflow separates the style pass from correctness review, leave style to that pass and test quality with correctness. Design findings use the named design section's severity band. Acceptance failures are Major and tagged `[acceptance]`; configuration findings without a Tag column use their category name as the tag. Preserve the selected reference's specific category tags and stricter stack constraints.
 
 ## Scope guardrails
 
 Review only the files in the manifest from `scripts/review-scope.py`; do not audit the tree. Referenced but unchanged files are context, and a contradiction between a changed file and one it references is in scope.
 
-- Review the manifest `bundles` in order, `bundle-1` first. Read every file of a bundle before you start the next bundle. Bundles hold only `reviewable` files. The script limits each bundle with `--max-files` (default 12) and `--max-lines` (default 1500), and a file larger than the line limit gets a bundle of its own.
+- Review the manifest `bundles` in order, `bundle-1` first. Read every file of a bundle before you start the next bundle. Bundles hold only `reviewable` files. The script limits each bundle with `--max-files` (default 24) and `--max-lines` (default 3000). A file larger than the line limit gets its own bundle.
 - Do not open, read, or diff a `blocked` file. An `excluded` file is out of review.
-- Report coverage per bundle: give each bundle `id` as reviewed or not reviewed, and the `coverage` counts of the manifest.
+- Report coverage for each bundle: its `id` as reviewed or not reviewed, and the manifest `coverage` counts.
 - Report each bundle that you did not review and each `blocked` file, with its matched pattern, as a limitation. Never report them as a clean verdict, and never truncate silently.
 
 ## Read-only execution
 
-A review is read-only: inspect files and repository state, and return findings without applying fixes, formatting files, changing branches or the index, or creating commits; those belong to a separately authorized implementation task or to the workflow's authorized owners. Existing tests are evidence: run them only when the user or the calling workflow explicitly includes execution in the review; otherwise inspect them and report the limit. Suggested code in the response is permitted.
+A review is read-only: inspect files and repository state, and return findings without editing files, changing branches or the index, or committing. Those actions belong to a separately authorized implementation task or to the workflow's authorized owners. Tests are evidence: run them only when the user or calling workflow explicitly includes execution in the review. If not, inspect them and report the limit. Suggested code in the response is permitted.
 
 ## Verify in context
 
-Read the diff of each manifest `reviewable` file with the command for the mode: uncommitted work `git diff HEAD -- <path>` (on an unborn branch, read the whole file, or `git show :<path>` when the file is not in the worktree); a commit `git diff <sha>^ <sha> -- <path>` (for a root commit, `git show <sha> -- <path>`); a range or a branch `git diff <from>...<to> -- <path>`. Read the whole file when it has no diff: an untracked file, which `git status --porcelain` shows as `??`, or a named file with zero line counts. The script does not detect renames, so a renamed file is one deleted file and one added file. Batch independent searches and reads: issue every independent read, grep and glob in one call — serialized single-file reads are the slowest part of a review, and nothing needs one file's contents to choose the next. Read around each suspicious hunk, not just the diff, and confirm the issue is reachable and not already mitigated by the framework, a library or the surrounding code. Inspect surrounding code and callers only as needed to establish a reachable finding; open referenced unchanged files as context, not additional audit scope. Stop once every finding you intend to write has a line you can cite; a finding you cannot point at a line for is not a finding. Drop what does not survive, silently.
+Read each manifest `reviewable` diff using the mode command. For uncommitted work, run `git diff HEAD -- <path>` (on an unborn branch, read the file, or run `git show :<path>` when the file is not in the worktree). For a commit, run `git diff <sha>^ <sha> -- <path>` (or `git show <sha> -- <path>` for a root commit). For a range or branch, run `git diff <from>...<to> -- <path>`. Read the whole file when it has no diff. This covers untracked files (`??`) and named files with zero line counts. The script does not detect renames, so a renamed file is one deleted file and one added file. Batch independent searches and reads in one call. Serialized single-file reads are the slowest part of a review, and nothing needs one file's contents to choose the next. Read around each suspicious hunk, not just the diff. Confirm the issue is reachable and not already mitigated by the framework, a library, or surrounding code. Inspect surrounding code and callers only as needed to establish a reachable finding. Open referenced unchanged files as context, not extra audit scope. Stop once every finding you intend to write has a line you can cite. A finding without a cited line is not a finding. Drop what does not survive, silently.
+
+Name the domain decisions that the change makes or moves. Locate the layer that holds the code of each decision, and flag a new import in that code that reaches past the layer below that layer as `DESIGN-ARCHITECTURE-4` in [code-design rules](code-design.md). Search the repository for each decision's domain term, and flag a second definition that the change adds or widens as `DESIGN-ARCHITECTURE-13`. Count the modules that one more value of the same decision must change, and flag a count above one as `DESIGN-ISOLATION-3`.
 
 Before you write the output, check each drafted finding again against the code:
 
@@ -49,18 +51,18 @@ Retain the caller's requirements and acceptance criteria with their sources. Mar
 
 ## Comments
 
-Comment noise is a reportable finding, not a style preference. The standard is the **Comments** section of [code style](code-style.md), all of it — its not-earned list and its earned cases alike, so a comment it allows (`// 8 MiB` on `1 << 23`) is allowed here. Type hints that duplicate an existing annotation (`@param`/`@return` duplicating a native type hint, JSDoc types duplicating a TypeScript annotation) are not earned either. The fix is deletion, or a rename or extraction making it redundant; say which.
+Comment noise is a reportable finding, not a style preference. The standard is the **Comments** section of [code style](code-style.md), both its not-earned list and its earned cases. A comment it allows (`// 8 MiB` on `1 << 23`) is allowed here. Type hints that duplicate an annotation (`@param` or `@return` duplicating a native type hint, JSDoc types duplicating a TypeScript annotation) are not earned either. The fix is deletion, or a rename or extraction making it redundant; say which.
 
 Each reference assigns the band for a comment finding through its own severity table.
 
 ## Findings format
 
-Number findings as follows; each reference's own severity bands, verdict line, and stack-specific rules stay authoritative. Follow the selected reference's result format unless the caller supplies a more specific return contract; include assigned-file coverage when requested.
+Number findings as follows. Each reference's own severity bands, verdict line, and stack-specific rules stay authoritative. Follow the selected reference's result format unless the caller supplies a more specific return contract; include assigned-file coverage when requested.
 
 - Past 10 findings, add a one-line index after the verdict line.
-- Number from 1, ordered by severity band, highest first. One issue per number, except that findings in one file share a number when they sit in the reference's lowest reported band or are comment findings banded by its severity table.
-- Every Critical and Major carries a code snippet or a concrete pointer, cites both sides when it is a contradiction, and names the path or input that triggers it; paths and line numbers are accurate relative to the diff.
-- One finding per root cause: no duplicate findings for one root cause, no preamble, no restatement of the task, no closing summary.
+- Number from 1, ordered by severity band, highest first. Use one issue for each number. Findings in one file share a number when they sit in the lowest reported band or are comment findings banded by its severity table.
+- Every Critical and Major carries a code snippet or concrete pointer and names the triggering path or input. Cite both sides for a contradiction; keep paths and line numbers accurate relative to the diff.
+- One finding for each root cause: no duplicate findings for one root cause, no preamble, no restatement of the task, no closing summary.
 - No material issues → say so briefly and name one or two things done well.
 
 A finding needs an actual file and line, the triggering input or path, and a concrete consequence; a contradiction needs evidence from both sides. Report a missing dependency, unreadable file, unresolved requirement, or incomplete inspection as a limitation rather than a clean verdict.
@@ -70,4 +72,4 @@ A finding needs an actual file and line, the triggering input or path, and a con
 What is wrong, why it matters, and the input or path that triggers it.
 ````
 
-Add a `suggestion` block where the finding leaves the correction open: the block holds the replacement text, and the finding's own words stay in the finding.
+Add a `suggestion` block where the finding leaves the correction open. The block holds the replacement text, and the finding's own words stay in the finding.

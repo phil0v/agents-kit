@@ -1,0 +1,33 @@
+name = "code-flow"
+version = "0.1.3"
+description = "Coordinate implementation, independent close-out review, and OpenSpec change workflows with bundled agent resources and local edit checks."
+license = "MIT"
+targets = ["claude", "codex", "antigravity", "pi"]
+
+[dependencies]
+pi-subagents = "^0.84.0"
+
+[peer_dependencies]
+
+[claude]
+hooks = "./hooks/claude.json"
+agents = [
+  "./harnesses/claude/worker.md",
+  "./harnesses/claude/design-reviewer.md",
+  "./harnesses/claude/plan-reviewer.md",
+  "./harnesses/claude/spec-reviewer.md",
+  "./harnesses/claude/reviewer.md",
+  "./harnesses/claude/style-reviewer.md",
+  "./harnesses/claude/tool-runner.md",
+]
+
+[codex]
+hooks = "./hooks/codex.json"
+
+[codex.extensions."com.openai".interface]
+displayName = "Code Flow"
+shortDescription = "Plan and coordinate software changes"
+longDescription = "Create and revise implementation plans, execute accepted plans, run OpenSpec workflows, and close out changes with independent review."
+
+[pi-subagents]
+agents = ["./harnesses/pi"]

@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _metrics
 
 try:
-    import tomllib
+    import tomllib  # novermin
 except ModuleNotFoundError:
     import _tomli as tomllib
 
@@ -36,28 +36,32 @@ def require_text(value, label):
     return value
 
 
+def require_tools(value, label):
+    if (
+        not isinstance(value, list)
+        or not value
+        or any(not isinstance(tool, str) or not tool.strip() for tool in value)
+    ):
+        raise ValueError(f'{label}: expected a nonempty list of strings')
+    return value
+
+
 class RoleProfiles:
     def __init__(self, package_root=PACKAGE_ROOT, roles_root=None):
         self.roles = {}
         self.role_sources = {}
-        for path in sorted(
-            (roles_root or package_root / 'harnesses' / 'codex').glob('*.toml')
-        ):
+        for path in sorted((roles_root or package_root / 'roles').glob('*.toml')):
             source = path.resolve()
             contents = source.read_bytes()
             role = tomllib.loads(contents.decode('utf-8'))
-            for key in (
-                'name',
-                'description',
-                'model',
-                'model_reasoning_effort',
-                'developer_instructions',
-            ):
+            unknown = set(role) - {'name', 'description', 'tools', 'instructions'}
+            if unknown:
+                raise ValueError(f'{path.name}: unexpected role keys {sorted(unknown)}')
+            for key in ('name', 'description', 'instructions'):
                 require_text(role.get(key), f'{path.name}.{key}')
+            require_tools(role.get('tools'), f'{path.name}.tools')
             if role['name'] != path.stem:
                 raise ValueError(f'role name mismatch: {path}')
-            if role['model_reasoning_effort'] not in EFFORTS['codex']:
-                raise ValueError(f'{path.name}: invalid Codex effort')
             self.roles[path.stem] = role
             self.role_sources[path.stem] = {
                 'path': str(source),
@@ -71,28 +75,22 @@ class RoleProfiles:
         if not isinstance(self.harnesses, dict) or set(self.harnesses) != {
             'antigravity',
             'claude',
+            'codex',
             'delta',
             'pi',
         }:
             raise ValueError(
-                'harness mapping must declare antigravity, claude, delta, and pi'
+                'harness mapping must declare antigravity, claude, codex, delta, and pi'
             )
-        self.profiles = {'codex': {}, 'agentic': {}}
+        self.profiles = {'agentic': {}}
         for name, role in self.roles.items():
-            shared_profile = {
+            self.profiles['agentic'][name] = {
                 'name': name,
                 'description': role['description'],
-                'developer_instructions': role['developer_instructions'],
-            }
-            self.profiles['codex'][name] = shared_profile | {
-                'model': role['model'],
-                'effort': role['model_reasoning_effort'],
-                'effort_policy': 'explicit',
-            }
-            self.profiles['agentic'][name] = shared_profile | {
                 'model': 'runtime-default',
                 'effort': None,
                 'effort_policy': 'unsupported',
+                'instructions': role['instructions'],
             }
         for harness, config in self.harnesses.items():
             self.profiles[harness] = self.resolve_mapping(harness, config)
@@ -106,12 +104,14 @@ class RoleProfiles:
             raise ValueError(
                 f'{harness}: mapping mismatch missing={sorted(missing)} extra={sorted(extra)}'
             )
-        tool_names = config.get('tool_names', {})
-        if not isinstance(tool_names, dict):
-            raise ValueError(f'{harness}: expected tool name mapping')
-        for tool, native_name in tool_names.items():
-            require_text(tool, f'{harness}.tool_names key')
-            require_text(native_name, f'{harness}.tool_names.{tool}')
+        has_tool_names = 'tool_names' in config
+        tool_names = config.get('tool_names') if has_tool_names else None
+        if has_tool_names:
+            if not isinstance(tool_names, dict):
+                raise ValueError(f'{harness}: expected tool name mapping')
+            for tool, native_name in tool_names.items():
+                require_text(tool, f'{harness}.tool_names key')
+                require_text(native_name, f'{harness}.tool_names.{tool}')
         defaults = config.get('frontmatter_defaults', {})
         if not isinstance(defaults, dict) or any(
             key
@@ -130,6 +130,9 @@ class RoleProfiles:
         label = f'{harness}.{name}'
         if not isinstance(mapping, dict):
             raise ValueError(f'{label}: expected role settings')
+        unknown = set(mapping) - {'model', 'effort', 'effort_policy'}
+        if unknown:
+            raise ValueError(f'{label}: unknown role keys {sorted(unknown)}')
         model = require_text(mapping.get('model'), f'{label}.model')
         policy = mapping.get('effort_policy')
         effort = mapping.get('effort')
@@ -147,18 +150,11 @@ class RoleProfiles:
             'model': model,
             'effort': effort,
             'effort_policy': policy,
-            'developer_instructions': self.roles[name]['developer_instructions'],
+            'instructions': self.roles[name]['instructions'],
         }
-        if 'tools' in mapping:
-            tools = mapping['tools']
-            if (
-                not isinstance(tools, list)
-                or not tools
-                or any(
-                    not isinstance(tool, str) or tool not in tool_names
-                    for tool in tools
-                )
-            ):
+        if tool_names is not None:
+            tools = self.roles[name]['tools']
+            if any(tool not in tool_names for tool in tools):
                 raise ValueError(f'{label}: invalid tool mapping')
             profile['tools'] = list(dict.fromkeys(tool_names[tool] for tool in tools))
         return profile

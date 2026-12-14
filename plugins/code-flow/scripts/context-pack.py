@@ -20,7 +20,71 @@ MAX_CALLER_NAMES = 10
 MAX_HITS_PER_SYMBOL = 5
 MAX_TESTS = 10
 MAX_OUTPUT_BYTES = 65536
+DEFAULT_MAX_STANDARD_BYTES = 16384
+TRUNCATION_TRAILER_RESERVE_BYTES = 20
+MIN_TRUNCATED_SECTION_BYTES = 40
+SIGNAL_MATCH_WEIGHT = 10
+CORE_HEADING_WEIGHT = 2
 TRUNCATED = '... truncated'
+
+SIGNAL_PATTERNS = {
+    'async': ('async ', 'await ', 'goroutine', 'go func', 'threading', 'Promise'),
+    'sql': ('SELECT ', 'INSERT ', 'UPDATE ', 'sqlalchemy', 'Doctrine', 'database/sql'),
+    'http': (
+        'fetch(',
+        'http.',
+        'Request',
+        'Response',
+        'Route',
+        'FastAPI',
+        'Flask',
+        'express',
+    ),
+    'security': (
+        'subprocess',
+        'eval(',
+        'exec(',
+        'os.system',
+        'innerHTML',
+        'dangerouslySetInnerHTML',
+        'pickle',
+        'yaml.load',
+    ),
+    'errors': ('except', 'try:', 'catch', 'if err != nil', 'panic('),
+    'state': ('useState', 'useEffect', 'ref(', 'reactive('),
+}
+
+SIGNAL_SECTION_KEYWORDS = {
+    'async': ('async', 'await', 'concurren', 'goroutine', 'race', 'promise', 'context'),
+    'sql': ('sql', 'query', 'n+1', 'transaction', 'doctrine', 'database', 'migration'),
+    'http': ('http', 'api', 'route', 'controller', 'request', 'response', 'endpoint'),
+    'security': (
+        'security',
+        'inject',
+        'xss',
+        'csrf',
+        'subprocess',
+        'command',
+        'secret',
+        'input',
+    ),
+    'errors': ('error', 'except', 'panic', 'failure', 'retry', 'cleanup', 'resource'),
+    'state': ('state', 'hook', 'effect', 'render', 'memo', 'reactive', 'component'),
+}
+
+CORE_HEADING_KEYWORDS = (
+    'core',
+    'overview',
+    'principle',
+    'structure',
+    'naming',
+    'import',
+    'function',
+    'boundar',
+    'simplicity',
+    'correctness',
+    'typing',
+)
 
 DECLARATION_PATTERNS = {
     '.go': (
@@ -81,15 +145,6 @@ for extension in TYPESCRIPT_EXTENSIONS:
     IMPORT_PATTERNS[extension] = TYPESCRIPT_IMPORTS
 IMPORT_PATTERNS['.bash'] = IMPORT_PATTERNS['.sh']
 
-TEST_NAME_PATTERNS = (
-    re.compile(r'^test_.+\.py$'),
-    re.compile(r'^.+_test\.py$'),
-    re.compile(r'^.+_test\.go$'),
-    re.compile(r'^.+Test\.php$'),
-    re.compile(r'^.+\.(?:test|spec)\.(?:ts|tsx|js|jsx|mjs|cjs)$'),
-)
-TEST_DIRECTORY_NAMES = {'test', 'tests', '__tests__', 'spec', 'specs'}
-
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
@@ -147,11 +202,10 @@ def related_contexts(root, analyses):
     for relpath, lines in repository.iter_text_lines(root):
         basename = os.path.basename(relpath)
         base_stem = Path(basename).stem
-        test_named = any(item.match(basename) for item in TEST_NAME_PATTERNS)
-        test_located = bool(set(Path(relpath).parts[:-1]) & TEST_DIRECTORY_NAMES)
+        is_test = repository.is_test_path(relpath)
         for relative, context in contexts.items():
             stem = context['stem']
-            if (test_named or test_located) and (stem == base_stem or stem in basename):
+            if is_test and (stem == base_stem or stem in basename):
                 context['candidates'].append(relpath)
             pattern = context['pattern']
             if pattern is None or relpath == relative:
@@ -168,6 +222,21 @@ def related_contexts(root, analyses):
 def blank_fenced_lines(lines):
     visible = dict(markdown_fences.unfenced_lines(lines))
     return [visible.get(number, '') for number in range(1, len(lines) + 1)]
+
+
+def _open_regular_bytes(path, relative):
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+    fd = os.open(path, flags)
+    try:
+        source = os.fdopen(fd, 'rb')
+    except BaseException:
+        os.close(fd)
+        raise
+    with source:
+        opened = os.fstat(source.fileno())
+        if not stat.S_ISREG(opened.st_mode):
+            raise ValueError(f'not a regular file: {relative}')
+        return source.read()
 
 
 def analyze(root, relative):
@@ -187,18 +256,7 @@ def analyze(root, relative):
         entry['supported'] = False
         return entry, {}
     entry['supported'] = True
-    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
-    fd = os.open(path, flags)
-    try:
-        source = os.fdopen(fd, 'rb')
-    except BaseException:
-        os.close(fd)
-        raise
-    with source:
-        opened = os.fstat(source.fileno())
-        if not stat.S_ISREG(opened.st_mode):
-            raise ValueError(f'not a regular file: {relative}')
-        content = source.read()
+    content = _open_regular_bytes(path, relative)
     lines = [line.decode('utf-8', errors='replace') for line in content.splitlines()]
     if extension == '.md':
         lines = blank_fenced_lines(lines)
@@ -246,6 +304,194 @@ def analyze_files(root, relative_paths):
     return [entry for entry, _ in analyses]
 
 
+def recommend_standards(relative_paths, standards_dir):
+    """Return [{standard, reason}] recommendations matched to existing standards."""
+    reasons = {}
+    for rel in relative_paths:
+        name = rel.rsplit('/', 1)[-1]
+        ext = os.path.splitext(name)[1].lower()
+        if ext == '.py':
+            reasons.setdefault('python.md', 'Python source files in scope')
+        elif ext == '.go':
+            reasons.setdefault('golang.md', 'Go source files in scope')
+        elif (
+            ext in TYPESCRIPT_EXTENSIONS
+            or ext in ('.vue', '.svelte')
+            or name == 'package.json'
+        ):
+            reasons.setdefault(
+                'frontend.md', 'Frontend source or package files in scope'
+            )
+        elif ext == '.php':
+            reasons.setdefault('symfony.md', 'PHP source files in scope')
+        if name in (
+            'SKILL.md',
+            'AGENTS.md',
+            'CLAUDE.md',
+            'hooks.json',
+            'hooks.toml',
+            'plugin.json',
+        ) or (rel.startswith(('roles/', 'agents/'))):
+            reasons.setdefault(
+                'agent-config.md', 'Agent configuration or skill files in scope'
+            )
+        if repository.is_test_path(rel):
+            reasons.setdefault('test-quality.md', 'Test files in scope')
+        if ext in (
+            '.py',
+            '.go',
+            '.php',
+            '.sh',
+            '.bash',
+            '.rs',
+            '.vue',
+            '.svelte',
+            *TYPESCRIPT_EXTENSIONS,
+        ):
+            reasons.setdefault('code-design.md', 'Executable code files in scope')
+            reasons.setdefault('code-style.md', 'Executable code files in scope')
+
+    std_root = Path(standards_dir)
+    recommended = []
+    for std_name, reason in reasons.items():
+        if (std_root / std_name).is_file():
+            recommended.append({'standard': std_name, 'reason': reason})
+    return recommended
+
+
+def _collect_file_contents(root, relative_paths):
+    contents = {}
+    for relative in relative_paths:
+        if relative in contents:
+            continue
+        path = os.path.join(root, relative)
+        try:
+            metadata = os.lstat(path)
+        except OSError:
+            continue
+        if not stat.S_ISREG(metadata.st_mode):
+            continue
+        raw = _open_regular_bytes(path, relative)
+        if b'\0' in raw:
+            continue
+        contents[relative] = raw.decode('utf-8', errors='replace')
+    return contents
+
+
+def detect_signals(contents_by_path):
+    combined = '\n'.join(contents_by_path.values())
+    found = [
+        signal
+        for signal, needles in SIGNAL_PATTERNS.items()
+        if any(needle in combined for needle in needles)
+    ]
+    return sorted(found)
+
+
+def parse_sections(markdown_text):
+    lines = markdown_text.splitlines()
+    visible = {number for number, _ in markdown_fences.unfenced_lines(lines)}
+    sections = []
+    current_heading = 'Overview'
+    current_lines = []
+    for number, line in enumerate(lines, start=1):
+        if number in visible and line.startswith('## '):
+            body = '\n'.join(current_lines).strip()
+            if body:
+                sections.append((current_heading, body))
+            current_heading = line[3:].strip()
+            current_lines = []
+        else:
+            current_lines.append(line)
+    tail = '\n'.join(current_lines).strip()
+    if tail:
+        sections.append((current_heading, tail))
+    return sections
+
+
+def _section_priority(heading, body, signals):
+    haystack = (heading + '\n' + body).lower()
+    score = 0
+    for signal in signals:
+        keywords = SIGNAL_SECTION_KEYWORDS.get(signal, ())
+        if any(keyword in haystack for keyword in keywords):
+            score += SIGNAL_MATCH_WEIGHT
+    heading_lower = heading.lower()
+    if any(keyword in heading_lower for keyword in CORE_HEADING_KEYWORDS):
+        score += CORE_HEADING_WEIGHT
+    return score
+
+
+def slice_standards(standards_dir, selected_standards, signals, max_bytes):
+    candidates = []
+    base_dir = Path(standards_dir)
+    for standard_index, standard_name in enumerate(selected_standards):
+        standard_path = base_dir / standard_name
+        if not standard_path.is_file():
+            continue
+        text = standard_path.read_text(encoding='utf-8', errors='replace')
+        for section_index, (heading, body) in enumerate(parse_sections(text)):
+            score = _section_priority(heading, body, signals)
+            candidates.append(
+                (score, standard_index, section_index, standard_name, heading, body)
+            )
+
+    candidates.sort(key=lambda item: (-item[0], item[1], item[2]))
+    chosen = []
+    used_bytes = 0
+    truncated = False
+    for score, _, _, standard_name, heading, body in candidates:
+        header = f'### {standard_name} :: {heading}\n'
+        chunk = f'{header}{body}\n'
+        chunk_bytes = len(chunk.encode('utf-8'))
+        if used_bytes + chunk_bytes > max_bytes:
+            remaining = (
+                max_bytes
+                - used_bytes
+                - len(header.encode('utf-8'))
+                - TRUNCATION_TRAILER_RESERVE_BYTES
+            )
+            if not chosen and remaining > MIN_TRUNCATED_SECTION_BYTES:
+                clipped_body = body.encode('utf-8')[:remaining].decode(
+                    'utf-8', errors='ignore'
+                )
+                chosen.append(
+                    {
+                        'standard': standard_name,
+                        'heading': heading,
+                        'priority': score,
+                        'body': clipped_body.rstrip() + f'\n{TRUNCATED}',
+                    }
+                )
+            truncated = True
+            break
+        chosen.append(
+            {
+                'standard': standard_name,
+                'heading': heading,
+                'priority': score,
+                'body': body,
+            }
+        )
+        used_bytes += chunk_bytes
+    return chosen, truncated
+
+
+def build_sliced_standards(root, relative_paths, standards_dir, max_bytes):
+    selected = [
+        item['standard'] for item in recommend_standards(relative_paths, standards_dir)
+    ]
+    contents = _collect_file_contents(root, relative_paths)
+    signals = detect_signals(contents)
+    sections, truncated = slice_standards(standards_dir, selected, signals, max_bytes)
+    return {
+        'selected_standards': selected,
+        'signals': signals,
+        'sections': sections,
+        'truncated': truncated,
+    }
+
+
 def render_text(result):
     lines = [f"repository: {result['repository']}"]
     for entry in result['files']:
@@ -270,6 +516,24 @@ def render_text(result):
             lines.append(f'    {test}')
         if entry.get('truncated'):
             lines.append(f"  {TRUNCATED}: {', '.join(entry['truncated'])}")
+    if 'recommended_standards' in result:
+        lines.append('recommended_standards:')
+        for rec in result['recommended_standards']:
+            lines.append(f"  {rec['standard']}: {rec['reason']}")
+    if 'sliced_standards' in result:
+        sliced = result['sliced_standards']
+        lines.append('sliced_standards:')
+        lines.append(
+            f"  selected_standards: {', '.join(sliced['selected_standards']) or 'none'}"
+        )
+        lines.append(f"  signals: {', '.join(sliced['signals']) or 'none'}")
+        for section in sliced['sections']:
+            lines.append('')
+            lines.append(f"### {section['standard']} :: {section['heading']}")
+            lines.append(section['body'])
+        if sliced['truncated']:
+            lines.append('')
+            lines.append('... truncated to max-standard-bytes')
     text = '\n'.join(lines) + '\n'
     encoded = text.encode('utf-8')
     if len(encoded) > MAX_OUTPUT_BYTES:
@@ -280,8 +544,20 @@ def render_text(result):
     return text
 
 
+def _serialize_json(result):
+    return json.dumps(result, ensure_ascii=True, indent=2, sort_keys=True)
+
+
 def bounded_json(result):
-    payload = json.dumps(result, ensure_ascii=True, indent=2, sort_keys=True)
+    payload = _serialize_json(result)
+    if len(payload.encode()) < MAX_OUTPUT_BYTES:
+        return payload
+    sliced = result.get('sliced_standards')
+    sections = sliced.get('sections', []) if sliced else []
+    while len(payload.encode()) >= MAX_OUTPUT_BYTES and sections:
+        sections.pop()
+        sliced['truncated'] = True
+        payload = _serialize_json(result)
     if len(payload.encode()) < MAX_OUTPUT_BYTES:
         return payload
     omitted = []
@@ -291,10 +567,10 @@ def bounded_json(result):
         dropped = result['files'].pop()
         omitted.append(dropped['path'])
         result['omitted_count'] = len(omitted)
-        payload = json.dumps(result, ensure_ascii=True, indent=2, sort_keys=True)
+        payload = _serialize_json(result)
     for path in omitted:
         result['omitted_files'].append(path)
-        candidate = json.dumps(result, ensure_ascii=True, indent=2, sort_keys=True)
+        candidate = _serialize_json(result)
         if len(candidate.encode()) >= MAX_OUTPUT_BYTES:
             result['omitted_files'].pop()
             break
@@ -354,11 +630,34 @@ def main():
     parser.add_argument('--format', choices=('text', 'json'), default='text')
     parser.add_argument('--role')
     parser.add_argument('--model')
+    parser.add_argument(
+        '--include-standards',
+        action='store_true',
+        help='include recommended_standards matched to the scoped files',
+    )
+    parser.add_argument(
+        '--slice-standards',
+        action='store_true',
+        help='include signal-ranked sliced_standards matched to the scoped files',
+    )
+    parser.add_argument(
+        '--max-standard-bytes',
+        type=int,
+        default=DEFAULT_MAX_STANDARD_BYTES,
+        help='maximum UTF-8 bytes for sliced_standards sections',
+    )
+    parser.add_argument(
+        '--standards-dir',
+        type=Path,
+        default=Path(__file__).resolve().parents[1] / 'standards',
+    )
     parser.add_argument('files', nargs='*')
     try:
         try:
             args = parser.parse_args()
             role, model = args.role, args.model
+            if args.max_standard_bytes <= 0:
+                raise ValueError('--max-standard-bytes must be positive')
             root = os.path.realpath(args.repo)
             if not os.path.isdir(root):
                 raise ValueError(f'not a directory: {args.repo}')
@@ -380,6 +679,17 @@ def main():
                 'repository': root,
                 'files': analyze_files(root, relative_paths),
             }
+            if args.include_standards:
+                result['recommended_standards'] = recommend_standards(
+                    relative_paths, args.standards_dir
+                )
+            if args.slice_standards:
+                result['sliced_standards'] = build_sliced_standards(
+                    root,
+                    relative_paths,
+                    args.standards_dir,
+                    args.max_standard_bytes,
+                )
             output = (
                 bounded_json(result) + '\n'
                 if args.format == 'json'

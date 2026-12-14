@@ -11,7 +11,7 @@ try:
 except ModuleNotFoundError:
     sys.path.insert(0, str(ROOT / 'scripts'))
     import _tomli as tomllib
-ROLES = ROOT / "harnesses" / "codex"
+ROLES = ROOT / "roles"
 SCRIPT = ROOT / "skills" / "plan-new" / "scripts" / "plan.py"
 RUN_STATE_SCRIPT = ROOT / "skills" / "plan-new" / "scripts" / "run_state.py"
 
@@ -23,7 +23,7 @@ def load_role(path):
 def copy_package(directory, name='package'):
     relocated = Path(directory) / name
     relocated.mkdir()
-    for entry in ('harnesses', 'standards', 'scripts'):
+    for entry in ('roles', 'harnesses', 'standards', 'scripts'):
         shutil.copytree(
             ROOT / entry,
             relocated / entry,

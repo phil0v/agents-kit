@@ -1,6 +1,6 @@
 {
   "name": "@phil0v/agents-kit",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Agent plugin marketplace: a delegation workflow, code review standards, local Git guards, a usage recorder, and standalone skills.",
   "license": "MIT",
   "dependencies": {
@@ -12,10 +12,12 @@
       "./plugins/*/skills/*"
     ],
     "extensions": [
-      "./plugins/local-guards/extensions/claude-code-hooks.ts"
+      "./plugins/local-guards/extensions/local-guards.ts"
     ]
   },
   "pi-subagents": {
-    "agents": ["./plugins/code-flow/harnesses/pi"]
+    "agents": [
+      "./plugins/code-flow/harnesses/pi"
+    ]
   }
 }

@@ -34,7 +34,7 @@ COMMANDS = {
     "release": {"required": ["owner"], "optional": ["reason", "watched_files"]},
     "takeover": {"required": ["previous_owner"], "optional": ["evidence"]},
     "recover": {"required": ["owner", "step", "outcome"], "optional": ["evidence"]},
-    "start": {"required": ["owner", "step"], "optional": ["watched_files"]},
+    "start": {"required": ["owner", "step"], "optional": ["parallel", "watched_files"]},
     "record": {
         "required": ["owner", "step", "handback"],
         "optional": ["changed_files", "checks", "hashes"],
@@ -895,7 +895,9 @@ def cmd_start(state, request):
         return state, error, 1, False
     if state["steps"][step]["status"] != "pending":
         return state, _error("step_not_pending", "step is not pending"), 1, False
-    if any(step_data["status"] == "running" for step_data in state["steps"].values()):
+    if not request.get("parallel", False) and any(
+        step_data["status"] == "running" for step_data in state["steps"].values()
+    ):
         return (
             state,
             _error("step_already_running", "another step is already running"),
@@ -1607,6 +1609,7 @@ def _validate_payload_fields(command, request):
         "checks": _is_check_list,
         "hashes": _is_string_map,
         "watched_files": _is_string_map,
+        "parallel": FIELD_TYPE_PREDICATES["bool"],
         "expected_revision": _is_nonnegative_integer,
     }
     for field in (

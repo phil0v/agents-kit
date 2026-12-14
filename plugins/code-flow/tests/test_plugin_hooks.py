@@ -50,6 +50,7 @@ class PluginHookTests(unittest.TestCase):
             PLUGIN_ROOT=str(self.plugin),
             CLAUDE_PLUGIN_ROOT=str(self.plugin),
             AGENTS_HOME=str(self.root / "metrics home"),
+            AGENTS_METRICS_DIR=str(self.root / "metrics"),
             AGENTS_METRICS_MODULE="",
         )
         for key in ("AGENTS_METRICS", "AGENTS_RUN_ID", "LOCAL_GUARDS_HOOK_FORMAT"):

@@ -61,7 +61,11 @@ class ReviewSnapshotTests(unittest.TestCase):
             capture_output=True,
             text=True,
             timeout=20,
-            env=dict(os.environ, AGENTS_HOME=str(self.directory / 'metrics home')),
+            env=dict(
+                os.environ,
+                AGENTS_HOME=str(self.directory / 'metrics home'),
+                AGENTS_METRICS_DIR=str(self.directory / 'metrics'),
+            ),
         )
 
     def capture(self, scope=None):

@@ -1,6 +1,8 @@
 {
   "name": "code-quality",
-  "version": "0.1.2",
-  "author": {"name": "phil0v"},
+  "version": "0.1.3",
+  "author": {
+    "name": "phil0v"
+  },
   "description": "Portable code standards and focused backend, frontend, Symfony, and agent-configuration review."
 }

@@ -99,18 +99,12 @@ def copy_repository(directory, tools, packages=()):
     ignore = shutil.ignore_patterns('__pycache__')
     shutil.copytree(ROLES, repository / 'roles', ignore=ignore)
     shutil.copytree(CANONICAL_STANDARDS, repository / 'standards', ignore=ignore)
-    for entry in ('harnesses', 'standards', 'scripts'):
+    for entry in ('roles', 'harnesses', 'standards', 'scripts'):
         shutil.copytree(
             FLOW_PACKAGE / entry,
             repository / 'plugins/code-flow' / entry,
             ignore=ignore,
         )
-    shutil.copytree(
-        ROLES,
-        repository / 'plugins/code-flow' / 'harnesses' / 'codex',
-        ignore=ignore,
-        dirs_exist_ok=True,
-    )
     for package in ('agy-agents', *packages):
         shutil.copytree(
             PLUGINS / package, repository / 'plugins' / package, ignore=ignore

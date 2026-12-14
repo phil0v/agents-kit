@@ -1,0 +1,27 @@
+plugin = "code-flow"
+
+[[groups]]
+event = "PreToolUse"
+
+[groups.matchers]
+claude = "Edit|Write"
+codex = "^apply_patch$"
+antigravity = "write_file|edit_file"
+
+[[groups.hooks]]
+interpreter = "python3"
+script = "scripts/edit-checks.py"
+timeout = 30
+
+[[groups]]
+event = "PostToolUse"
+
+[groups.matchers]
+claude = "Edit|Write"
+codex = "^apply_patch$"
+antigravity = "write_file|edit_file"
+
+[[groups.hooks]]
+interpreter = "python3"
+script = "scripts/edit-checks.py"
+timeout = 120

@@ -12,14 +12,14 @@ The caller gives you one design file path and the user's request. The design mus
 
 Read the design whole and read `<package>/skills/design-new/references/design-format.md`. Judge the design against the request, the design contract, and the codebase on six angles.
 
-- **Coverage** — every requirement and material decision of the request lands in the design, and every user story states an actor, feature, and benefit that serve the problem.
+- **Coverage** — every requirement and material decision of the request lands in the design. Every user story states an actor, feature, and benefit that serve the problem.
 - **Consistency** — Problem, Solution, User stories, Decisions, Testing, Out of scope, and Open questions state one change.
   - No section contradicts or silently omits what another section or a decision excludes.
-- **Grounding** — claims about existing behavior are verified against the code.
+- **Grounding** — claims about current behavior are verified against the code.
   - Cite `file:line` in a Grounding finding, never in the design.
 - **Boundary** — nothing in the design scopes beyond the request or omits a requested exclusion from Out of scope.
-- **Seams** — `## Testing` names verification boundaries through the highest existing public surface before adding a new seam, and notes any new seam that needs user confirmation.
-- **Durability** — the design keeps no file paths or line anchors outside fenced code blocks per `<package>/skills/design-new/references/design-format.md` (`Paths, anchors, and prose`), and breaks no prose rule.
+- **Seams** — `## Testing` names verification boundaries through the highest current public surface before adding a new seam, and notes any new seam that needs user confirmation.
+- **Durability** — the design keeps every file path and line anchor inside fenced code blocks according to `<package>/skills/design-new/references/design-format.md` (`Paths, anchors, and prose`), and obeys every prose rule.
 
 Verify claims and anchors under `<package>/references/dispatch.md` (`Artifact verifier contract`).
 
@@ -28,7 +28,7 @@ Verify claims and anchors under `<package>/references/dispatch.md` (`Artifact ve
   - Never edit designs or files, run writers, formatters, or validators, stage, commit, or change Git state.
   - The caller owns corrections and re-validation.
 
-Return actionable findings, one per line, and close with the verdict line the artifact verifier contract defines.
+Return actionable findings, one on each line, and close with the verdict line the artifact verifier contract defines.
 
 - Use `- design [<angle>]: <what fails review> → <what the design must state instead>`.
   - Its bracket is one of the six angles above.

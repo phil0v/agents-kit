@@ -22,6 +22,7 @@ class MetricsEmissionTests(unittest.TestCase):
         self.root = Path(temporary.name).resolve()
         self.home = self.root / 'agents-home'
         self.home.mkdir()
+        self.metrics_dir = self.root / 'metrics'
         self.repo = self.root / 'repository'
         (self.repo / 'src').mkdir(parents=True)
         (self.repo / 'src' / 'alpha.py').write_text('base\n')
@@ -44,6 +45,7 @@ class MetricsEmissionTests(unittest.TestCase):
         self.environment = dict(
             os.environ,
             AGENTS_HOME=str(self.home),
+            AGENTS_METRICS_DIR=str(self.metrics_dir),
             AGENTS_METRICS_MODULE='',
             TMPDIR=str(self.tmpdir),
         )
@@ -59,11 +61,19 @@ class MetricsEmissionTests(unittest.TestCase):
             timeout=30,
         )
 
+    def raw_metrics(self):
+        if not self.metrics_dir.is_dir():
+            return ''
+        return ''.join(
+            path.read_text(encoding='utf-8')
+            for path in sorted(self.metrics_dir.glob('usage-*.jsonl'))
+        )
+
     def events(self):
-        log = self.home / 'metrics' / 'usage.jsonl'
-        if not log.exists():
+        raw = self.raw_metrics()
+        if not raw:
             return []
-        return [json.loads(line) for line in log.read_text().splitlines()]
+        return [json.loads(line) for line in raw.splitlines()]
 
     def install_cache_layout(self):
         scripts = self.root / 'cache' / 'phil0v' / 'code-flow' / '0.3.0' / 'scripts'
@@ -139,7 +149,9 @@ class MetricsEmissionTests(unittest.TestCase):
         )
 
     def assert_event(self, event, name, status, run=None):
-        self.assertEqual(set(event) - {'round_kind', 'role', 'model'}, EVENT_FIELDS)
+        self.assertEqual(
+            set(event) - {'round_kind', 'role', 'model', 'command'}, EVENT_FIELDS
+        )
         self.assertEqual(
             (event['plugin'], event['event'], event['status']),
             ('code-flow', name, status),
@@ -166,6 +178,69 @@ class MetricsEmissionTests(unittest.TestCase):
                 events = self.events()
                 self.assertEqual(len(events), index)
                 self.assert_event(events[-1], name[:-3], 'ok')
+
+        run_dir = self.root / 'flow-one-event'
+        init_res = self.run_script(
+            'flow.py',
+            'init',
+            '--repo',
+            self.repo,
+            '--harness',
+            'claude',
+            '--mode',
+            'fast',
+            '--run-dir',
+            run_dir,
+            '--scope',
+            'docs.md',
+        )
+        self.assertEqual(init_res.returncode, 0, init_res.stdout + init_res.stderr)
+        run_id = json.loads(init_res.stdout)['run_id']
+        events = self.events()
+        self.assertEqual(len(events), len(invocations) + 1)
+        init_event = events[-1]
+        self.assertEqual(init_event['event'], 'flow:init')
+        self.assertEqual(init_event['status'], 'ok')
+        self.assertEqual(init_event['run'], run_id)
+        self.assertEqual(init_event['mode'], 'fast')
+        self.assertEqual(init_event['harness'], 'claude')
+
+        dispatch_res = self.run_script(
+            'flow.py',
+            'dispatch',
+            '--run-dir',
+            run_dir,
+            '--role',
+            'worker',
+            '--seconds',
+            '18.25',
+            '--model',
+            'claude-sonnet-4-6',
+            '--effort',
+            'medium',
+            '--round-kind',
+            'post-exit-correctness',
+            '--outcome',
+            'done',
+            '--tool-calls',
+            '11',
+        )
+        self.assertEqual(
+            dispatch_res.returncode, 0, dispatch_res.stdout + dispatch_res.stderr
+        )
+        events = self.events()
+        self.assertEqual(len(events), len(invocations) + 2)
+        dispatch_event = events[-1]
+        self.assertEqual(dispatch_event['event'], 'flow:dispatch')
+        self.assertEqual(dispatch_event['status'], 'ok')
+        self.assertEqual(dispatch_event['run'], run_id)
+        self.assertEqual(dispatch_event['seconds'], 18.25)
+        self.assertEqual(dispatch_event['role'], 'worker')
+        self.assertEqual(dispatch_event['model'], 'claude-sonnet-4-6')
+        self.assertEqual(dispatch_event['effort'], 'medium')
+        self.assertEqual(dispatch_event['round_kind'], 'post-exit-correctness')
+        self.assertEqual(dispatch_event['outcome'], 'done')
+        self.assertEqual(dispatch_event['tool_calls'], 11)
 
     @unittest.skipUnless(
         RECORDER.is_file(), 'usage-metrics package is not installed alongside'
@@ -391,11 +466,11 @@ class MetricsEmissionTests(unittest.TestCase):
         )
         self.assertRegex(json.loads(initialized.stdout)['run'], r'^[0-9a-f]{32}$')
         self.assertEqual(self.events(), [])
-        self.assertFalse((self.home / 'metrics').exists())
+        self.assertFalse(self.metrics_dir.exists())
 
     def local_recorder(self):
         stub = self.root / 'local_recorder.py'
-        log = self.home / 'metrics' / 'usage.jsonl'
+        log = self.metrics_dir / 'usage-2026-01-01.jsonl'
         stub.write_text(
             'import json, uuid\n'
             'from pathlib import Path\n'
@@ -436,7 +511,7 @@ class MetricsEmissionTests(unittest.TestCase):
             'review-snapshot.py', '--repo', self.repo, AGENTS_METRICS_MODULE=missing
         )
         self.assertEqual(self.events(), [])
-        self.assertFalse((self.home / 'metrics').exists())
+        self.assertFalse(self.metrics_dir.exists())
         recorder = self.local_recorder()
         gate_resolved = self.run_script(
             'style-gate.py',
@@ -712,7 +787,7 @@ class MetricsEmissionTests(unittest.TestCase):
         self.assertEqual(resolved.returncode, 0, resolved.stdout + resolved.stderr)
         self.assertEqual(packed.returncode, 0, packed.stdout + packed.stderr)
         self.assertEqual(self.events(), [])
-        self.assertFalse((self.home / 'metrics').exists())
+        self.assertFalse(self.metrics_dir.exists())
 
     def test_dispatch_unresolved_recorder_is_a_silent_no_op(self):
         missing_module = '/nonexistent/metrics-emission/metrics.py'
@@ -736,7 +811,7 @@ class MetricsEmissionTests(unittest.TestCase):
             AGENTS_METRICS_MODULE=missing_module,
         )
         self.assertEqual(self.events(), [])
-        self.assertFalse((self.home / 'metrics').exists())
+        self.assertFalse(self.metrics_dir.exists())
         recorder = self.local_recorder()
         profile_resolved = self.run_script(
             'role-profile.py',
@@ -803,7 +878,7 @@ class MetricsEmissionTests(unittest.TestCase):
         )
         self.assertEqual(resolved.returncode, 0, resolved.stdout + resolved.stderr)
         self.assertEqual(packed.returncode, 0, packed.stdout + packed.stderr)
-        raw = (self.home / 'metrics' / 'usage.jsonl').read_text()
+        raw = self.raw_metrics()
         self.assertNotIn(marker, raw)
         self.assertNotIn(str(self.root), raw)
         self.assertNotIn('src/alpha.py', raw)
@@ -821,7 +896,8 @@ class MetricsEmissionTests(unittest.TestCase):
             '--',
             sys.executable,
             '-c',
-            f'print("{marker}")',
+            'import os; print(os.environ["PAYLOAD_MARKER"])',
+            PAYLOAD_MARKER=marker,
         )
         self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
         self.clean_run_check_log(checked)
@@ -842,11 +918,623 @@ class MetricsEmissionTests(unittest.TestCase):
         self.assertEqual(
             initialized.returncode, 0, initialized.stdout + initialized.stderr
         )
-        raw = (self.home / 'metrics' / 'usage.jsonl').read_text()
+        raw = self.raw_metrics()
         self.assertNotIn(marker, raw)
         self.assertNotIn(str(self.root), raw)
         self.assertNotIn('src/alpha.py', raw)
         self.assertEqual(len(self.events()), 3)
+
+    def test_legacy_recorder_without_run_keyword_retries_once(self):
+        legacy = self.root / 'legacy_recorder.py'
+        log = self.root / 'legacy.log'
+        legacy.write_text(
+            'import json\n'
+            'from pathlib import Path\n'
+            'def record(plugin, event, status, seconds, outcome=None, error=None, command=None, role=None, model=None, round_kind=None):\n'
+            f'    with Path({str(log)!r}).open("a") as handle:\n'
+            '        handle.write(json.dumps({"plugin": plugin, "event": event, "status": status, "command": command}) + "\\n")\n',
+            encoding='utf-8',
+        )
+        result = self.run_script(
+            'run-check.py',
+            '--cwd',
+            self.repo,
+            '--run-id',
+            'legacy-run-1',
+            '--',
+            sys.executable,
+            '-c',
+            'print("ok")',
+            AGENTS_METRICS_MODULE=str(legacy),
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.clean_run_check_log(result)
+        rows = [
+            json.loads(line) for line in log.read_text(encoding='utf-8').splitlines()
+        ]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['event'], 'run-check')
+        self.assertEqual(rows[0]['status'], 'ok')
+        self.assertIn('print("ok")', rows[0]['command'])
+
+    @unittest.skipUnless(
+        RECORDER.is_file(), 'usage-metrics package is not installed alongside'
+    )
+    def test_flow_run_id_metrics_and_errors_without_agents_run_id_env(self):
+        run_dir = self.root / 'flow-run'
+        init_res = self.run_script(
+            'flow.py',
+            'init',
+            '--repo',
+            self.repo,
+            '--harness',
+            'claude',
+            '--run-dir',
+            run_dir,
+            '--scope',
+            'docs.md',
+        )
+        self.assertEqual(init_res.returncode, 0, init_res.stdout + init_res.stderr)
+        init_out = json.loads(init_res.stdout)
+        run_id = init_out['run_id']
+        self.assertEqual(init_out['scope_files'], 1)
+
+        prep_res = self.run_script('flow.py', 'prepare-round', '--run-dir', run_dir)
+        self.assertEqual(prep_res.returncode, 0, prep_res.stdout + prep_res.stderr)
+        prep_out = json.loads(prep_res.stdout)
+        self.assertEqual(prep_out['scope_files'], 1)
+        self.assertEqual(prep_out['groups'], 1)
+        self.assertEqual(prep_out['dispatch_count'], 1)
+        self.assertGreaterEqual(prep_out['scope_lines'], 0)
+
+        ingest_res = self.run_script(
+            'flow.py',
+            'ingest-round',
+            '--run-dir',
+            run_dir,
+            '--results',
+            json.dumps(
+                [
+                    {
+                        'group': 'g1',
+                        'read': ['docs.md'],
+                        'findings': [],
+                        'acceptance': [],
+                        'dispatch_seconds': 12.5,
+                    }
+                ]
+            ),
+        )
+        self.assertEqual(
+            ingest_res.returncode, 0, ingest_res.stdout + ingest_res.stderr
+        )
+        ingest_out = json.loads(ingest_res.stdout)
+        self.assertEqual(ingest_out['dispatch_count'], 1)
+        self.assertEqual(ingest_out['dispatch_seconds'], 12.5)
+        self.assertEqual(ingest_out['dispatch_seconds_max'], 12.5)
+
+        status_res = self.run_script('flow.py', 'status', '--run-dir', run_dir)
+        self.assertEqual(
+            status_res.returncode, 0, status_res.stdout + status_res.stderr
+        )
+
+        fail_res = self.run_script(
+            'flow.py',
+            'record-fixes',
+            '--run-dir',
+            run_dir,
+            '--dispositions',
+            json.dumps([{'id': 'F999'}]),
+        )
+        self.assertEqual(fail_res.returncode, 2)
+
+        flow_events = [
+            event for event in self.events() if event['event'].startswith('flow:')
+        ]
+        self.assertEqual(
+            [event['event'] for event in flow_events],
+            [
+                'flow:init',
+                'flow:prepare-round',
+                'flow:ingest-round',
+                'flow:status',
+                'flow:record-fixes',
+            ],
+        )
+        self.assertEqual({event['run'] for event in flow_events}, {run_id})
+        self.assertEqual(flow_events[0]['scope_files'], 1)
+        self.assertEqual(flow_events[0]['mode'], 'standard')
+        self.assertEqual(flow_events[0]['harness'], 'claude')
+        self.assertEqual(flow_events[1]['scope_files'], 1)
+        self.assertEqual(flow_events[1]['scope_lines'], prep_out['scope_lines'])
+        self.assertEqual(flow_events[1]['groups'], 1)
+        self.assertEqual(flow_events[1]['round_kind'], 'initial-correctness')
+        self.assertNotIn('mode', flow_events[1])
+        self.assertNotIn('dispatch_count', flow_events[1])
+        self.assertEqual(flow_events[2]['round_kind'], 'initial-correctness')
+        self.assertEqual(flow_events[2]['retries'], 0)
+        self.assertEqual(flow_events[2]['dispatch_count'], 1)
+        self.assertEqual(flow_events[2]['dispatch_seconds'], 12.5)
+        self.assertEqual(flow_events[2]['dispatch_seconds_max'], 12.5)
+        self.assertEqual(flow_events[4]['status'], 'fail')
+        self.assertIn('unknown finding id: F999', flow_events[4]['error'])
+
+    def test_empty_run_id_omits_run_keyword_when_recording(self):
+        result = self.run_script(
+            'run-check.py',
+            '--cwd',
+            self.repo,
+            '--run-id',
+            '',
+            '--',
+            sys.executable,
+            '-c',
+            'print("ok")',
+            AGENTS_METRICS_MODULE=self.local_recorder(),
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.clean_run_check_log(result)
+        events = self.events()
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]['event'], 'run-check')
+        self.assertEqual(events[0]['status'], 'ok')
+        self.assertNotIn('run', events[0])
+
+    def test_flow_empty_error_message_omits_error_field(self):
+        code = (
+            'import sys; '
+            f'sys.path.insert(0, {str(SCRIPTS)!r}); '
+            'import flow; '
+            'flow.HANDLERS["status"] = lambda _args: (_ for _ in ()).throw(ValueError("")); '
+            'sys.exit(flow.main(["status", "--run-dir", "unused"]))'
+        )
+        env = dict(self.environment, AGENTS_METRICS_MODULE=self.local_recorder())
+        proc = subprocess.run(
+            [sys.executable, '-c', code],
+            capture_output=True,
+            text=True,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            timeout=30,
+        )
+        self.assertEqual(proc.returncode, 2)
+        events = self.events()
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]['event'], 'flow:status')
+        self.assertEqual(events[0]['status'], 'fail')
+        self.assertNotIn('error', events[0])
+
+    @unittest.skipUnless(
+        RECORDER.is_file(), 'usage-metrics package is not installed alongside'
+    )
+    def test_flow_retry_ingest_omits_dispatch_metrics_until_closing_ingest(self):
+        cases = (
+            (
+                'retry_coverage',
+                (),
+                [
+                    {
+                        'group': 'g1',
+                        'read': [],
+                        'findings': [],
+                        'acceptance': [],
+                        'dispatch_seconds': 5.0,
+                    }
+                ],
+                [
+                    {
+                        'group': 'g1',
+                        'read': ['docs.md'],
+                        'findings': [],
+                        'acceptance': [],
+                        'dispatch_seconds': 12.5,
+                    }
+                ],
+                5.0,
+                12.5,
+            ),
+            (
+                'retry_acceptance',
+                (
+                    '--acceptance',
+                    json.dumps(
+                        [
+                            {
+                                'id': 'A1',
+                                'text': 'Docs cover change',
+                                'source': 'spec#1',
+                                'group': 'g1',
+                            }
+                        ]
+                    ),
+                ),
+                [
+                    {
+                        'group': 'g1',
+                        'read': ['docs.md'],
+                        'findings': [],
+                        'acceptance': [
+                            {
+                                'id': 'A1',
+                                'status': 'blocked',
+                                'reason': 'missing evidence',
+                            }
+                        ],
+                        'dispatch_seconds': 4.0,
+                    }
+                ],
+                [
+                    {
+                        'group': 'g1',
+                        'read': ['docs.md'],
+                        'findings': [],
+                        'acceptance': [
+                            {
+                                'id': 'A1',
+                                'status': 'met, untested',
+                                'source': 'docs.md:1',
+                            }
+                        ],
+                        'dispatch_seconds': 9.5,
+                    }
+                ],
+                4.0,
+                9.5,
+            ),
+        )
+        for (
+            retry_action,
+            init_extra,
+            retry_results,
+            closing_results,
+            retry_seconds,
+            closing_seconds,
+        ) in cases:
+            with self.subTest(retry_action=retry_action):
+                run_dir = self.root / f'flow-{retry_action}'
+                init_res = self.run_script(
+                    'flow.py',
+                    'init',
+                    '--repo',
+                    self.repo,
+                    '--harness',
+                    'claude',
+                    '--run-dir',
+                    run_dir,
+                    '--scope',
+                    'docs.md',
+                    *init_extra,
+                )
+                self.assertEqual(
+                    init_res.returncode, 0, init_res.stdout + init_res.stderr
+                )
+                run_id = json.loads(init_res.stdout)['run_id']
+
+                prep_res = self.run_script(
+                    'flow.py', 'prepare-round', '--run-dir', run_dir
+                )
+                self.assertEqual(
+                    prep_res.returncode, 0, prep_res.stdout + prep_res.stderr
+                )
+
+                retry_res = self.run_script(
+                    'flow.py',
+                    'ingest-round',
+                    '--run-dir',
+                    run_dir,
+                    '--results',
+                    json.dumps(retry_results),
+                )
+                self.assertEqual(
+                    retry_res.returncode, 0, retry_res.stdout + retry_res.stderr
+                )
+                retry_out = json.loads(retry_res.stdout)
+                self.assertEqual(retry_out['action'], retry_action)
+                self.assertEqual(retry_out['dispatch_count'], 1)
+                self.assertEqual(retry_out['dispatch_seconds'], retry_seconds)
+
+                closing_res = self.run_script(
+                    'flow.py',
+                    'ingest-round',
+                    '--run-dir',
+                    run_dir,
+                    '--results',
+                    json.dumps(closing_results),
+                )
+                self.assertEqual(
+                    closing_res.returncode,
+                    0,
+                    closing_res.stdout + closing_res.stderr,
+                )
+                closing_out = json.loads(closing_res.stdout)
+                self.assertEqual(closing_out['action'], 'checks_and_ready')
+
+                ingest_events = [
+                    event
+                    for event in self.events()
+                    if event['run'] == run_id and event['event'] == 'flow:ingest-round'
+                ]
+                self.assertEqual(len(ingest_events), 2)
+                retry_event, closing_event = ingest_events
+                self.assertEqual(retry_event['outcome'], retry_action)
+                self.assertEqual(retry_event['round_kind'], 'initial-correctness')
+                self.assertEqual(retry_event['retries'], 1)
+                for field in (
+                    'dispatch_count',
+                    'dispatch_seconds',
+                    'dispatch_seconds_max',
+                ):
+                    self.assertNotIn(field, retry_event)
+                self.assertEqual(closing_event['outcome'], 'checks_and_ready')
+                self.assertEqual(closing_event['round_kind'], 'initial-correctness')
+                self.assertEqual(closing_event['retries'], 0)
+                self.assertEqual(closing_event['dispatch_count'], 1)
+                self.assertEqual(closing_event['dispatch_seconds'], closing_seconds)
+                self.assertEqual(closing_event['dispatch_seconds_max'], closing_seconds)
+
+    @unittest.skipUnless(
+        RECORDER.is_file(), 'usage-metrics package is not installed alongside'
+    )
+    def test_flow_result_event_carries_profile_overrides_tool_calls_and_merge_retry(
+        self,
+    ):
+        run_dir = self.root / 'flow-result-events'
+        acceptance = [
+            {
+                'id': 'A1',
+                'text': 'Docs cover change',
+                'source': 'spec#1',
+                'group': 'g1',
+            }
+        ]
+        init_res = self.run_script(
+            'flow.py',
+            'init',
+            '--repo',
+            self.repo,
+            '--harness',
+            'codex',
+            '--mode',
+            'thorough',
+            '--run-dir',
+            run_dir,
+            '--scope',
+            'docs.md',
+            '--acceptance',
+            json.dumps(acceptance),
+        )
+        self.assertEqual(init_res.returncode, 0, init_res.stdout + init_res.stderr)
+        run_id = json.loads(init_res.stdout)['run_id']
+
+        prep_res = self.run_script('flow.py', 'prepare-round', '--run-dir', run_dir)
+        self.assertEqual(prep_res.returncode, 0, prep_res.stdout + prep_res.stderr)
+        prep_out = json.loads(prep_res.stdout)
+        dispatch_info = prep_out['dispatches'][0]
+
+        before_result = len(self.events())
+        first_res = self.run_script(
+            'flow.py',
+            'result',
+            '--run-dir',
+            run_dir,
+            '--result',
+            json.dumps(
+                {
+                    'group': 'g1',
+                    'read': ['docs.md'],
+                    'findings': [],
+                    'acceptance': [
+                        {
+                            'id': 'A1',
+                            'status': 'blocked',
+                            'reason': 'missing check',
+                        }
+                    ],
+                    'dispatch_seconds': 11.25,
+                    'tool_calls': 7,
+                }
+            ),
+        )
+        self.assertEqual(first_res.returncode, 0, first_res.stdout + first_res.stderr)
+        self.assertEqual(len(self.events()), before_result + 1)
+
+        retry_ingest = self.run_script('flow.py', 'ingest-round', '--run-dir', run_dir)
+        self.assertEqual(
+            retry_ingest.returncode, 0, retry_ingest.stdout + retry_ingest.stderr
+        )
+        self.assertEqual(json.loads(retry_ingest.stdout)['action'], 'retry_acceptance')
+
+        before_merge = len(self.events())
+        merge_res = self.run_script(
+            'flow.py',
+            'result',
+            '--run-dir',
+            run_dir,
+            '--merge',
+            '--result',
+            json.dumps(
+                {
+                    'group': 'g1',
+                    'read': ['docs.md'],
+                    'findings': [],
+                    'acceptance': [
+                        {
+                            'id': 'A1',
+                            'status': 'met, untested',
+                            'source': 'docs.md:1',
+                        }
+                    ],
+                    'dispatch_seconds': 4.5,
+                    'model': 'custom-model',
+                    'effort': 'low',
+                    'tool_calls': 3,
+                }
+            ),
+        )
+        self.assertEqual(merge_res.returncode, 0, merge_res.stdout + merge_res.stderr)
+        self.assertEqual(len(self.events()), before_merge + 1)
+
+        result_events = [
+            event
+            for event in self.events()
+            if event['run'] == run_id and event['event'] == 'flow:result'
+        ]
+        self.assertEqual(len(result_events), 2)
+        first_event, retry_event = result_events
+        self.assertEqual(first_event['role'], dispatch_info['role'])
+        self.assertEqual(first_event['round_kind'], 'initial-correctness')
+        self.assertEqual(first_event['model'], dispatch_info['model'])
+        if dispatch_info['effort'] is not None:
+            self.assertEqual(first_event['effort'], dispatch_info['effort'])
+        self.assertEqual(first_event['dispatch_seconds'], 11.25)
+        self.assertEqual(first_event['tool_calls'], 7)
+
+        self.assertEqual(retry_event['role'], dispatch_info['role'])
+        self.assertEqual(retry_event['round_kind'], 'initial-correctness')
+        self.assertEqual(retry_event['model'], 'custom-model')
+        self.assertEqual(retry_event['effort'], 'low')
+        self.assertEqual(retry_event['dispatch_seconds'], 4.5)
+        self.assertEqual(retry_event['tool_calls'], 3)
+
+    @unittest.skipUnless(
+        RECORDER.is_file(), 'usage-metrics package is not installed alongside'
+    )
+    def test_flow_dispatch_validates_inputs_and_records_explicit_seconds_including_zero(
+        self,
+    ):
+        run_dir = self.root / 'flow-dispatch-run'
+        init_res = self.run_script(
+            'flow.py',
+            'init',
+            '--repo',
+            self.repo,
+            '--harness',
+            'claude',
+            '--run-dir',
+            run_dir,
+            '--scope',
+            'docs.md',
+        )
+        self.assertEqual(init_res.returncode, 0, init_res.stdout + init_res.stderr)
+        run_id = json.loads(init_res.stdout)['run_id']
+
+        before = len(self.events())
+        zero_res = self.run_script(
+            'flow.py',
+            'dispatch',
+            '--run-dir',
+            run_dir,
+            '--role',
+            'worker',
+            '--seconds',
+            '0',
+        )
+        self.assertEqual(zero_res.returncode, 0, zero_res.stdout + zero_res.stderr)
+        events = self.events()
+        self.assertEqual(len(events), before + 1)
+        zero_event = events[-1]
+        self.assertEqual(zero_event['event'], 'flow:dispatch')
+        self.assertEqual(zero_event['status'], 'ok')
+        self.assertEqual(zero_event['run'], run_id)
+        self.assertEqual(zero_event['role'], 'worker')
+        self.assertEqual(zero_event['seconds'], 0.0)
+        self.assertNotIn('outcome', zero_event)
+
+        missing_dir = self.root / 'missing-run-dir'
+        invalid_cases = (
+            (
+                'missing_run_dir',
+                ('--run-dir', missing_dir, '--role', 'worker', '--seconds', '1'),
+            ),
+            ('empty_role', ('--run-dir', run_dir, '--role', '   ', '--seconds', '1')),
+            (
+                'negative_seconds',
+                ('--run-dir', run_dir, '--role', 'worker', '--seconds', '-1'),
+            ),
+            (
+                'nan_seconds',
+                ('--run-dir', run_dir, '--role', 'worker', '--seconds', 'nan'),
+            ),
+            (
+                'inf_seconds',
+                ('--run-dir', run_dir, '--role', 'worker', '--seconds', 'inf'),
+            ),
+            (
+                'empty_model',
+                (
+                    '--run-dir',
+                    run_dir,
+                    '--role',
+                    'worker',
+                    '--seconds',
+                    '1',
+                    '--model',
+                    '',
+                ),
+            ),
+            (
+                'empty_effort',
+                (
+                    '--run-dir',
+                    run_dir,
+                    '--role',
+                    'worker',
+                    '--seconds',
+                    '1',
+                    '--effort',
+                    ' ',
+                ),
+            ),
+            (
+                'empty_round_kind',
+                (
+                    '--run-dir',
+                    run_dir,
+                    '--role',
+                    'worker',
+                    '--seconds',
+                    '1',
+                    '--round-kind',
+                    '',
+                ),
+            ),
+            (
+                'empty_outcome',
+                (
+                    '--run-dir',
+                    run_dir,
+                    '--role',
+                    'worker',
+                    '--seconds',
+                    '1',
+                    '--outcome',
+                    '',
+                ),
+            ),
+            (
+                'negative_tool_calls',
+                (
+                    '--run-dir',
+                    run_dir,
+                    '--role',
+                    'worker',
+                    '--seconds',
+                    '1',
+                    '--tool-calls',
+                    '-1',
+                ),
+            ),
+        )
+        for label, args in invalid_cases:
+            with self.subTest(case=label):
+                count_before = len(self.events())
+                res = self.run_script('flow.py', 'dispatch', *args)
+                self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+                all_events = self.events()
+                self.assertEqual(len(all_events), count_before + 1)
+                self.assertEqual(all_events[-1]['event'], 'flow:dispatch')
+                self.assertEqual(all_events[-1]['status'], 'fail')
+                self.assertIn('error', all_events[-1])
 
 
 if __name__ == '__main__':

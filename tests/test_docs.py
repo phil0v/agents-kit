@@ -167,7 +167,6 @@ class DocumentationLinksTest(unittest.TestCase):
         self.assertFalse(is_checked_markdown('plans/example.md'))
         self.assertTrue(is_checked_markdown('docs/install.md'))
         plan_files = list((REPOSITORY / 'plans').rglob('*.md'))
-        self.assertTrue(plan_files)
         checked_docs = set(tracked_markdown())
         for plan_file in plan_files:
             self.assertNotIn(plan_file, checked_docs)

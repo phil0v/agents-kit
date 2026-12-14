@@ -46,14 +46,25 @@ def recorder_module(anchor_file=None):
     return module
 
 
-def record_run(event, status, started, anchor_file=None, **fields):
+def record_run(
+    event, status, started, anchor_file=None, run_id=None, seconds=None, **fields
+):
     if os.environ.get('AGENTS_METRICS') == 'off':
         return
     try:
         module = recorder_module(anchor_file)
         if module is not None:
-            module.record(
-                'code-flow', event, status, time.monotonic() - started, **fields
+            elapsed = (
+                float(seconds) if seconds is not None else time.monotonic() - started
             )
+            if run_id:
+                try:
+                    module.record(
+                        'code-flow', event, status, elapsed, run=run_id, **fields
+                    )
+                except TypeError:
+                    module.record('code-flow', event, status, elapsed, **fields)
+            else:
+                module.record('code-flow', event, status, elapsed, **fields)
     except Exception:
         pass

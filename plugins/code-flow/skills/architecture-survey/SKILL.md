@@ -2,15 +2,13 @@
 name: architecture-survey
 description: Survey a repository or one direction for architecture refactoring candidates and write one ranked Markdown report to docs/architecture-survey.md. Edits no code and starts no design. Use when the user asks for an architecture survey, refactoring candidates, or deepening opportunities, or invokes `architecture-survey` directly.
 argument-hint: "[<direction>]"
-metadata:
-  credits: mattpocock/skills (MIT)
 ---
 
 # Survey the architecture for refactoring candidates
 
 ## Package resources
 
-Resolve this package root from the absolute filesystem path used to load this `SKILL.md`: the file is under `skills/<skill>/SKILL.md`, so the package root is two directories above its containing skill directory. Resolve symlinks first. Keep that root separate from the target repository and its working directory. If the loader provides only a resource URI, use its package-location metadata. If that location is unavailable, block before you use this skill or its references. Read `<package>/references/dispatch.md` at that root and apply its `## Package resources` section for resource locations.
+Resolve this package root from the absolute filesystem path used to load this `SKILL.md`. The file is under `skills/<skill>/SKILL.md`, so the package root is two directories above its containing skill directory. Resolve symlinks first. Keep that root separate from the target repository and its working directory. If the loader provides only a resource URI, use its package-location metadata. If that location is unavailable, block before you use this skill or its references. Read `<package>/references/dispatch.md` at that root and apply its `## Package resources` section for resource locations.
 
 Read `<package>/standards/code-design.md` for the design vocabulary and `<package>/skills/architecture-survey/references/lenses.md` for the survey lenses and the candidate card. Load them under the load-once and compaction rules of `Package resources` in `<package>/references/dispatch.md`.
 
@@ -42,15 +40,15 @@ If the agent fails, halt and write no report. The agent fails if it returns an e
 
 Write `docs/architecture-survey.md` as Markdown with no CDN assets. Replace the file on each run. If the file cannot be written, halt.
 
-- Write one candidate card per candidate in the form of the `lenses.md` card, with its strength and any ADR conflict.
-- Rank the cards by these keys in order: ADR conflict (cards without one first), then strength (`Strong`, then `Worth exploring`, then `Speculative`), then the sum of the touches of the card's files in the last 200 commits (highest first), then the first file path in byte order, then the candidate title in byte order.
+- Write one candidate card for each candidate. Use the form of the `lenses.md` card, with its strength and any ADR conflict.
+- Rank the cards by these keys in this order. First, ADR conflict: cards without one come first. Then strength: `Strong`, then `Worth exploring`, then `Speculative`. Then the sum of the touches of the card's files in the last 200 commits, highest first. Then the first file path in byte order. Then the candidate title in byte order.
 - End the report with the first-ranked card as the one top recommendation. Propose no interface yet.
 - If the agent returns no candidate, write that no candidate was found and give no top recommendation.
 
 ## Finish
 
-In the `surveyed:` and `halted:` lines, `<scope>` is `repository` if no direction is named. Otherwise it is the direction as given.
+In the `surveyed:` and `halted:` lines, `<scope>` is `repository` if no direction is named. If not, it is the direction as given.
 
 - No candidate: finish with `surveyed: <scope> — <path> — 0 candidates`. Ask no question about candidates and do not name the next design step.
 - One or more candidates: finish with `surveyed: <scope> — <path> — <n> candidates`. Then ask which candidate to explore, and name `design-new` (`<package>/skills/design-new/SKILL.md`) as the next step. Never start it.
-- Halt: finish with `halted: <scope> — <reason>` if the direction matches no tracked path, if no direction is named and the repository has no commit, if `Capability preflight` blocks the agent dispatch, if the scan agent fails, or if the report file cannot be written.
+- Halt: finish with `halted: <scope> — <reason>` in each of these cases. The direction matches no tracked path. No direction is named and the repository has no commit. `Capability preflight` blocks the agent dispatch. The scan agent fails. The report file cannot be written.

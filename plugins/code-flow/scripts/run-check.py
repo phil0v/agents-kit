@@ -14,6 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _metrics
 
+MAX_COMMAND_METRIC_CHARS = 200
+
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
@@ -57,16 +59,24 @@ def execute(command, cwd, timeout, result):
         result['exit_status'] = process.returncode
 
 
-def _record_run(status, started):
-    _metrics.record_run('run-check', status, started, __file__)
+def _record_run(status, started, run_id=None, command=None):
+    fields = {}
+    if command:
+        fields['command'] = command[:MAX_COMMAND_METRIC_CHARS]
+    _metrics.record_run('run-check', status, started, __file__, run_id=run_id, **fields)
 
 
-def main():
+def main(argv=None):
+    started = time.monotonic()
+    status = 'fail'
+    run_id = None
+    command_text = None
     parser = Parser(
         description='Run a bounded check once and save its combined output.'
     )
     parser.add_argument('--cwd', type=Path, required=True)
     parser.add_argument('--timeout', type=float, default=300)
+    parser.add_argument('--run-id')
     parser.add_argument('command', nargs=argparse.REMAINDER)
     result = {
         'command': None,
@@ -76,36 +86,35 @@ def main():
         'log_path': None,
     }
     try:
-        args = parser.parse_args()
-        if not args.command or args.command[0] != '--' or len(args.command) < 2:
-            raise ValueError('a command argv is required after --')
-        if not math.isfinite(args.timeout) or args.timeout <= 0:
-            raise ValueError('--timeout must be a finite positive number of seconds')
-        cwd = args.cwd.resolve(strict=True)
-        if not cwd.is_dir():
-            raise ValueError(f'--cwd must be a directory: {cwd}')
-        command = args.command[1:]
-        result.update(command=command, cwd=str(cwd))
-        execute(command, cwd, args.timeout, result)
-        code = int(result['timed_out'] or result['exit_status'] != 0)
-    except (OSError, ValueError) as error:
-        result['error'] = str(error)
-        code = 2
-    print(json.dumps(result, ensure_ascii=True, sort_keys=True))
-    return code
+        try:
+            args = parser.parse_args(argv)
+            run_id = args.run_id or None
+            if not args.command or args.command[0] != '--' or len(args.command) < 2:
+                raise ValueError('a command argv is required after --')
+            if not math.isfinite(args.timeout) or args.timeout <= 0:
+                raise ValueError(
+                    '--timeout must be a finite positive number of seconds'
+                )
+            cwd = args.cwd.resolve(strict=True)
+            if not cwd.is_dir():
+                raise ValueError(f'--cwd must be a directory: {cwd}')
+            command = args.command[1:]
+            command_text = ' '.join(command)
+            result.update(command=command, cwd=str(cwd))
+            execute(command, cwd, args.timeout, result)
+            code = int(result['timed_out'] or result['exit_status'] != 0)
+        except SystemExit as exit_request:
+            status = 'ok' if not exit_request.code else 'fail'
+            raise
+        except (OSError, ValueError) as error:
+            result['error'] = str(error)
+            code = 2
+        print(json.dumps(result, ensure_ascii=True, sort_keys=True))
+        status = 'ok' if not code else 'fail'
+        return code
+    finally:
+        _record_run(status, started, run_id=run_id, command=command_text)
 
 
 if __name__ == '__main__':
-    started = time.monotonic()
-    status = 'fail'
-    try:
-        code = main()
-    except SystemExit as exit_request:
-        code = exit_request.code
-        status = 'ok' if not exit_request.code else 'fail'
-        raise
-    else:
-        status = 'ok' if not code else 'fail'
-    finally:
-        _record_run(status, started)
-    sys.exit(code)
+    sys.exit(main())

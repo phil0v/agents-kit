@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 try:
-    import tomllib
+    import tomllib  # novermin
 except ModuleNotFoundError:
     sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
     try:
@@ -63,7 +63,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     missing = [
         command
-        for command in ("bash", "git", "jq", "python3")
+        for command in ("bash", "git", "python3")
         if shutil.which(command) is None
     ]
     if missing:
@@ -116,7 +116,12 @@ def main(argv=None):
                     continue
                 if "PLUGIN_ROOT" in command:
                     continue
-                for name in ("deny-git-push.sh", "backup-ref.sh", "edit-checks.py"):
+                for name in (
+                    "deny-git-push.sh",
+                    "backup-ref.sh",
+                    "edit-checks.py",
+                    "policy-guard.py",
+                ):
                     if name in command:
                         duplicates.append(f"{path}: {event}: {command}")
                         break

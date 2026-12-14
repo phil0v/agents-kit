@@ -1,3 +1,4 @@
+import fnmatch
 import json
 import os
 import shutil
@@ -33,7 +34,7 @@ def repository_files(pattern):
     return sorted(
         REPOSITORY / path
         for path in result.stdout.split('\0')
-        if path and Path(path).match(pattern) and (REPOSITORY / path).exists()
+        if path and fnmatch.fnmatch(path, pattern) and (REPOSITORY / path).exists()
     )
 
 
@@ -58,7 +59,7 @@ class YamlFrontmatterTest(unittest.TestCase):
                 self.assertIsInstance(data, dict)
 
     def test_skill_files_declare_matching_name_and_description(self):
-        for path in repository_files('SKILL.md'):
+        for path in repository_files('*SKILL.md'):
             data = frontmatter(path)
             with self.subTest(path=str(path.relative_to(REPOSITORY))):
                 self.assertIsInstance(data, dict)
@@ -78,7 +79,7 @@ class YamlFrontmatterTest(unittest.TestCase):
                 for path in sorted(
                     (REPOSITORY / 'plugins/code-flow/harnesses').iterdir()
                 )
-                if path.is_dir()
+                if path.is_dir() and path.name != 'opencode'
             ),
             REPOSITORY / 'plugins/agy-agents/agents',
         ]
@@ -120,23 +121,27 @@ class TomlAgentsTest(unittest.TestCase):
                     {
                         'name',
                         'description',
+                        'tools',
+                        'instructions',
+                    },
+                )
+        codex_forms = sorted(
+            repository_files('plugins/code-flow/harnesses/codex/*.toml')
+        )
+        self.assertEqual([p.name for p in codex_forms], [p.name for p in agents])
+        for path in codex_forms:
+            with self.subTest(codex_form=path.name):
+                values = tomllib.loads(path.read_text(encoding='utf-8'))
+                self.assertEqual(
+                    set(values),
+                    {
+                        'name',
+                        'description',
                         'model',
                         'model_reasoning_effort',
                         'developer_instructions',
                     },
                 )
-
-
-class ShellSyntaxTest(unittest.TestCase):
-    def test_shell_scripts_parse(self):
-        paths = repository_files('*.sh')
-        self.assertTrue(paths)
-        for path in paths:
-            with self.subTest(path=str(path.relative_to(REPOSITORY))):
-                result = subprocess.run(
-                    ['bash', '-n', str(path)], capture_output=True, text=True
-                )
-                self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class StyleGateTest(unittest.TestCase):

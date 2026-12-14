@@ -53,6 +53,7 @@ class PluginHookTests(unittest.TestCase):
             CLAUDE_PLUGIN_ROOT=str(self.plugin),
             CODEX_HOME=str(self.codex),
             AGENTS_HOME=str(self.root / "metrics home"),
+            AGENTS_METRICS_DIR=str(self.root / "metrics dir"),
             AGENTS_METRICS_MODULE="",
             GIT_AUTHOR_NAME="Test",
             GIT_AUTHOR_EMAIL="test@example.com",
@@ -167,12 +168,11 @@ class PluginHookTests(unittest.TestCase):
             "\ndiff -u .agents/skills/apply-facts/SKILL.md /tmp/result/SKILL.md",
         )
         for suffix in suffixes:
-            for hook in (0, 1):
-                with self.subTest(suffix=suffix, hook=hook):
-                    result = self.run_hook("PreToolUse", 0, hook, heredoc + suffix)
-                    self.assertEqual(
-                        (result.returncode, result.stdout, result.stderr), (0, "", "")
-                    )
+            with self.subTest(suffix=suffix):
+                result = self.run_hook("PreToolUse", 0, 0, heredoc + suffix)
+                self.assertEqual(
+                    (result.returncode, result.stdout, result.stderr), (0, "", "")
+                )
 
     def test_packaged_push_guard_denies_push_after_quoted_python_text(self):
         command = "python3 - <<'PY'\nprint('data')\nPY\ngit push origin main"
@@ -216,64 +216,11 @@ class PluginHookTests(unittest.TestCase):
             "python3 - <<'PY'\nfrom pathlib import Path\n"
             "print(Path('notes.md'))\nPY\ngit diff --check"
         )
-        for hook in (0, 1):
-            with self.subTest(hook=hook):
-                result = self.run_hook("PreToolUse", 0, hook, command)
-                self.assertEqual(
-                    json.loads(result.stdout)["hookSpecificOutput"][
-                        "permissionDecision"
-                    ],
-                    "deny",
-                )
-
-    def test_guard_bootstrap_failure_emits_deny_reason_after_return(self):
-        script = self.plugin / "scripts" / "guard-bootstrap-regression.sh"
-        script.write_text(
-            '#!/usr/bin/env bash\n'
-            'set -uo pipefail\n'
-            'source "$(dirname "$0")/git-guard.sh" || exit 2\n'
-            'guard_bootstrap "push" "no-jq-reason" "expected-reason" || exit 0\n'
-            'exit 1\n'
+        result = self.run_hook("PreToolUse", 0, 0, command)
+        self.assertEqual(
+            json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"],
+            "deny",
         )
-        result = subprocess.run(
-            ["bash", str(script)],
-            cwd=self.work,
-            env=self.environment,
-            input=json.dumps(
-                {
-                    "cwd": str(self.work),
-                    "tool_input": {"command": "git push origin main"},
-                }
-            ),
-            text=True,
-            capture_output=True,
-            timeout=10,
-        )
-        self.assertEqual(result.returncode, 0)
-        decision = json.loads(result.stdout)["hookSpecificOutput"]
-        self.assertEqual(decision["permissionDecision"], "deny")
-        self.assertEqual(decision["permissionDecisionReason"], "expected-reason")
-        self.assertNotIn("unbound variable", result.stderr)
-
-    def test_may_trigger_ignores_git_metadata_paths_without_jq(self):
-        script = self.plugin / "scripts" / "may-trigger-regression.sh"
-        script.write_text(
-            '#!/usr/bin/env bash\n'
-            'source "$(dirname "$0")/git-guard.sh" || exit 2\n'
-            'payload="{\\"git_dir\\":\\"/tmp/repo/.git\\",\\"branch\\":\\"merge\\"}"\n'
-            'may_trigger "merge" "$(unescape_json "$payload")" && exit 1\n'
-            'may_trigger "merge" "git merge feature" || exit 1\n'
-            'exit 0\n'
-        )
-        result = subprocess.run(
-            ["bash", str(script)],
-            cwd=self.work,
-            env=self.environment,
-            text=True,
-            capture_output=True,
-            timeout=10,
-        )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_packaged_push_guard_allows_read(self):
         result = self.run_hook("PreToolUse", 0, 0, "git status")
@@ -307,25 +254,20 @@ class PluginHookTests(unittest.TestCase):
             "node --no-warnings script.js && git branch --list",
         )
         for command in commands:
-            for handler in (0, 1):
-                with self.subTest(command=command, handler=handler):
-                    result = self.run_hook("PreToolUse", 0, handler, command)
-                    self.assertEqual(
-                        (result.returncode, result.stdout, result.stderr), (0, "", "")
-                    )
-                    antigravity = self.run_antigravity_hook(
-                        "PreToolUse",
-                        0,
-                        handler,
-                        "run_command",
-                        {"CommandLine": command},
-                    )
-                    self.assertEqual(
-                        (antigravity.returncode, antigravity.stderr), (0, "")
-                    )
-                    self.assertEqual(
-                        json.loads(antigravity.stdout), {"decision": "allow"}
-                    )
+            with self.subTest(command=command):
+                result = self.run_hook("PreToolUse", 0, 0, command)
+                self.assertEqual(
+                    (result.returncode, result.stdout, result.stderr), (0, "", "")
+                )
+                antigravity = self.run_antigravity_hook(
+                    "PreToolUse",
+                    0,
+                    0,
+                    "run_command",
+                    {"CommandLine": command},
+                )
+                self.assertEqual((antigravity.returncode, antigravity.stderr), (0, ""))
+                self.assertEqual(json.loads(antigravity.stdout), {"decision": "allow"})
 
     def test_packaged_guards_deny_inline_evaluators_and_guarded_compound_segments(self):
         commands = (
@@ -392,27 +334,11 @@ class PluginHookTests(unittest.TestCase):
             "echo 'git push origin main' | python3",
             "echo 'git push origin main' | bash -s",
             "echo 'git push origin main' | python3 -",
+            "python3 script.py && git push origin main",
+            "echo bash git && git push origin main",
         )
         for command in commands:
             self.assert_guards_deny(command)
-        for command in (
-            "python3 script.py && git push origin main",
-            "echo bash git && git push origin main",
-        ):
-            with self.subTest(command=command):
-                push_guard = self.run_hook("PreToolUse", 0, 0, command)
-                self.assertEqual((push_guard.returncode, push_guard.stderr), (0, ""))
-                self.assertEqual(
-                    json.loads(push_guard.stdout)["hookSpecificOutput"][
-                        "permissionDecision"
-                    ],
-                    "deny",
-                )
-                backup_guard = self.run_hook("PreToolUse", 0, 1, command)
-                self.assertEqual(
-                    (backup_guard.returncode, backup_guard.stdout, backup_guard.stderr),
-                    (0, "", ""),
-                )
 
     def git(self, *arguments, cwd=None):
         return subprocess.check_output(
@@ -420,37 +346,28 @@ class PluginHookTests(unittest.TestCase):
         ).strip()
 
     def assert_guards_deny(self, command):
-        for handler in (0, 1):
-            with self.subTest(command=command, handler=handler):
-                result = self.run_hook("PreToolUse", 0, handler, command)
-                self.assertEqual((result.returncode, result.stderr), (0, ""))
-                self.assertEqual(
-                    json.loads(result.stdout)["hookSpecificOutput"][
-                        "permissionDecision"
-                    ],
-                    "deny",
-                )
+        with self.subTest(command=command):
+            self.assert_push_guard_denies(command)
 
     def test_packaged_guards_distinguish_evaluator_deny_reason_from_unparsed_git(self):
         evaluator_commands = (
             "python3 - <<'PY'\nimport subprocess\nPY\ngit diff",
             "python3 -c 'print(1)' && git status",
         )
-        for handler in (0, 1):
-            baseline = self.run_hook("PreToolUse", 0, handler, "git -c x=y status")
-            self.assertEqual((baseline.returncode, baseline.stderr), (0, ""))
-            baseline_decision = json.loads(baseline.stdout)["hookSpecificOutput"]
-            self.assertEqual(baseline_decision["permissionDecision"], "deny")
-            for command in evaluator_commands:
-                with self.subTest(command=command, handler=handler):
-                    result = self.run_hook("PreToolUse", 0, handler, command)
-                    self.assertEqual((result.returncode, result.stderr), (0, ""))
-                    decision = json.loads(result.stdout)["hookSpecificOutput"]
-                    self.assertEqual(decision["permissionDecision"], "deny")
-                    self.assertNotEqual(
-                        decision["permissionDecisionReason"],
-                        baseline_decision["permissionDecisionReason"],
-                    )
+        baseline = self.run_hook("PreToolUse", 0, 0, "git -c x=y status")
+        self.assertEqual((baseline.returncode, baseline.stderr), (0, ""))
+        baseline_decision = json.loads(baseline.stdout)["hookSpecificOutput"]
+        self.assertEqual(baseline_decision["permissionDecision"], "deny")
+        for command in evaluator_commands:
+            with self.subTest(command=command):
+                result = self.run_hook("PreToolUse", 0, 0, command)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                decision = json.loads(result.stdout)["hookSpecificOutput"]
+                self.assertEqual(decision["permissionDecision"], "deny")
+                self.assertNotEqual(
+                    decision["permissionDecisionReason"],
+                    baseline_decision["permissionDecisionReason"],
+                )
 
     def test_packaged_guards_resolve_single_literal_command_variable(self):
         for command in (
@@ -458,12 +375,11 @@ class PluginHookTests(unittest.TestCase):
             'PY=/usr/bin/python3; "$PY" script.py; git status',
             "PY=/usr/bin/python3; ${PY} script.py; git status",
         ):
-            for handler in (0, 1):
-                with self.subTest(command=command, handler=handler):
-                    result = self.run_hook("PreToolUse", 0, handler, command)
-                    self.assertEqual(
-                        (result.returncode, result.stdout, result.stderr), (0, "", "")
-                    )
+            with self.subTest(command=command):
+                result = self.run_hook("PreToolUse", 0, 0, command)
+                self.assertEqual(
+                    (result.returncode, result.stdout, result.stderr), (0, "", "")
+                )
 
         push_reason = json.loads(
             self.run_hook("PreToolUse", 0, 0, "git push origin main").stdout
@@ -485,26 +401,25 @@ class PluginHookTests(unittest.TestCase):
                 self.assertEqual(decision["permissionDecision"], "deny")
                 self.assertEqual(decision["permissionDecisionReason"], push_reason)
 
-        for handler in (0, 1):
-            evaluator_reason = json.loads(
-                self.run_hook(
-                    "PreToolUse", 0, handler, "python3 -c 'print(1)' && git status"
-                ).stdout
-            )["hookSpecificOutput"]["permissionDecisionReason"]
-            unparsed_reason = json.loads(
-                self.run_hook("PreToolUse", 0, handler, "git -c x=y status").stdout
-            )["hookSpecificOutput"]["permissionDecisionReason"]
-            result = self.run_hook(
-                "PreToolUse",
-                0,
-                handler,
-                "PY=/usr/bin/python3; $PY -c 'print(1)'; git status",
-            )
-            self.assertEqual((result.returncode, result.stderr), (0, ""))
-            decision = json.loads(result.stdout)["hookSpecificOutput"]
-            self.assertEqual(decision["permissionDecision"], "deny")
-            self.assertEqual(decision["permissionDecisionReason"], evaluator_reason)
-            self.assertNotEqual(decision["permissionDecisionReason"], unparsed_reason)
+        evaluator_reason = json.loads(
+            self.run_hook(
+                "PreToolUse", 0, 0, "python3 -c 'print(1)' && git status"
+            ).stdout
+        )["hookSpecificOutput"]["permissionDecisionReason"]
+        unparsed_reason = json.loads(
+            self.run_hook("PreToolUse", 0, 0, "git -c x=y status").stdout
+        )["hookSpecificOutput"]["permissionDecisionReason"]
+        result = self.run_hook(
+            "PreToolUse",
+            0,
+            0,
+            "PY=/usr/bin/python3; $PY -c 'print(1)'; git status",
+        )
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        decision = json.loads(result.stdout)["hookSpecificOutput"]
+        self.assertEqual(decision["permissionDecision"], "deny")
+        self.assertEqual(decision["permissionDecisionReason"], evaluator_reason)
+        self.assertNotEqual(decision["permissionDecisionReason"], unparsed_reason)
 
     def test_packaged_guards_keep_unparsed_denial_when_variable_conditions_fail(self):
         commands = (
@@ -523,19 +438,16 @@ class PluginHookTests(unittest.TestCase):
             "C=cat\n$C <<'EOF'\nG=echo\nEOF\n$G branch --list; git status",
             "C=cat\n$C <<'EOF'\nG=echo\nEOF\n$G push origin main; git status",
         )
-        for handler in (0, 1):
-            unparsed_reason = json.loads(
-                self.run_hook("PreToolUse", 0, handler, "git -c x=y status").stdout
-            )["hookSpecificOutput"]["permissionDecisionReason"]
-            for command in commands:
-                with self.subTest(command=command, handler=handler):
-                    result = self.run_hook("PreToolUse", 0, handler, command)
-                    self.assertEqual((result.returncode, result.stderr), (0, ""))
-                    decision = json.loads(result.stdout)["hookSpecificOutput"]
-                    self.assertEqual(decision["permissionDecision"], "deny")
-                    self.assertEqual(
-                        decision["permissionDecisionReason"], unparsed_reason
-                    )
+        unparsed_reason = json.loads(
+            self.run_hook("PreToolUse", 0, 0, "git -c x=y status").stdout
+        )["hookSpecificOutput"]["permissionDecisionReason"]
+        for command in commands:
+            with self.subTest(command=command):
+                result = self.run_hook("PreToolUse", 0, 0, command)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                decision = json.loads(result.stdout)["hookSpecificOutput"]
+                self.assertEqual(decision["permissionDecision"], "deny")
+                self.assertEqual(decision["permissionDecisionReason"], unparsed_reason)
 
     def test_packaged_guards_reject_configured_aliases(self):
         self.git("init", "-q", "-b", "main")
@@ -550,13 +462,8 @@ class PluginHookTests(unittest.TestCase):
             self.git("config", f"alias.{name}", expansion)
             self.assert_guards_deny(f"git {name}")
         self.git("config", "alias.status", "!git push origin main")
-        for handler in (0, 1):
-            result = self.run_hook(
-                "PreToolUse", 0, handler, "git status --short; git log -1"
-            )
-            self.assertEqual(
-                (result.returncode, result.stdout, result.stderr), (0, "", "")
-            )
+        result = self.run_hook("PreToolUse", 0, 0, "git status --short; git log -1")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
 
     def test_packaged_guards_reject_configuration_option_forms(self):
         for command in (
@@ -584,13 +491,8 @@ class PluginHookTests(unittest.TestCase):
             "git --git-dir other/.git publish origin main",
         ):
             self.assert_guards_deny(command)
-        for handler in (0, 1):
-            result = self.run_hook(
-                "PreToolUse", 0, handler, "git -C other -C .. publish"
-            )
-            self.assertEqual(
-                (result.returncode, result.stdout, result.stderr), (0, "", "")
-            )
+        result = self.run_hook("PreToolUse", 0, 0, "git -C other -C .. publish")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
 
     def test_packaged_guards_reject_global_shell_alias(self):
         configuration = self.root / "global.gitconfig"
@@ -623,7 +525,7 @@ class PluginHookTests(unittest.TestCase):
                         "for-each-ref", "--format=%(refname)", "refs/backup", cwd=other
                     ).splitlines()
                     result = self.run_hook(
-                        "PreToolUse", 0, 1, f"git {options} {operation}"
+                        "PreToolUse", 0, 0, f"git {options} {operation}"
                     )
                     self.assertEqual(
                         (result.returncode, result.stdout, result.stderr), (0, "", "")
@@ -651,12 +553,11 @@ class PluginHookTests(unittest.TestCase):
             "git config get user.name",
             "git config list",
         ):
-            for handler in (0, 1):
-                with self.subTest(command=command, handler=handler):
-                    result = self.run_hook("PreToolUse", 0, handler, command)
-                    self.assertEqual(
-                        (result.returncode, result.stdout, result.stderr), (0, "", "")
-                    )
+            with self.subTest(command=command):
+                result = self.run_hook("PreToolUse", 0, 0, command)
+                self.assertEqual(
+                    (result.returncode, result.stdout, result.stderr), (0, "", "")
+                )
         for command in (
             "git config alias.publish push; git publish",
             "git config --show-origin alias.publish push; git publish",
@@ -670,13 +571,28 @@ class PluginHookTests(unittest.TestCase):
         (self.work / ".git/config").write_text("[broken\n")
         self.assert_guards_deny("git publish")
 
-    def test_packaged_guards_fail_closed_without_jq_for_alias_invocation(self):
+    def test_packaged_guards_work_without_jq_for_alias_invocation(self):
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "alias.publish", "push")
         tools = self.root / "alias-tools"
         tools.mkdir()
-        for name in ("bash", "cat"):
+        for name in ("bash", "cat", "git"):
             (tools / name).symlink_to(shutil.which(name))
+        (tools / "python3").symlink_to(sys.executable)
         self.environment["PATH"] = str(tools)
-        self.assert_guards_deny("git publish")
+        status_result = self.run_hook("PreToolUse", 0, 0, "git status")
+        self.assertEqual(
+            (status_result.returncode, status_result.stdout, status_result.stderr),
+            (0, "", ""),
+        )
+        publish_result = self.run_hook("PreToolUse", 0, 0, "git publish")
+        self.assertEqual((publish_result.returncode, publish_result.stderr), (0, ""))
+        decision = json.loads(publish_result.stdout)["hookSpecificOutput"]
+        self.assertEqual(decision["permissionDecision"], "deny")
+        self.assertEqual(
+            decision["permissionDecisionReason"],
+            "the git subcommand could not be parsed; run it in its plain form",
+        )
 
     def test_packaged_backup_command_records_reflog(self):
         subprocess.run(
@@ -695,7 +611,7 @@ class PluginHookTests(unittest.TestCase):
             env=self.environment,
             check=True,
         )
-        result = self.run_hook("PreToolUse", 0, 1, "git merge feature")
+        result = self.run_hook("PreToolUse", 0, 0, "git merge feature")
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
         refs = subprocess.check_output(
             ["git", "for-each-ref", "--format=%(refname)", "refs/backup"],
@@ -761,6 +677,29 @@ class PluginHookTests(unittest.TestCase):
         result = self.setup_check()
         self.assertEqual(result.returncode, 2)
         self.assertIn("PostToolUse", result.stdout)
+
+    def test_setup_check_reports_policy_guard_duplicates(self):
+        path = self.codex / "hooks.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "hooks": {
+                        "PreToolUse": [
+                            {
+                                "hooks": [
+                                    {
+                                        "command": 'python3 "$HOME/.codex/hooks/policy-guard.py"'
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                }
+            )
+        )
+        result = self.setup_check()
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("policy-guard.py", result.stdout)
 
     def test_setup_check_accepts_explicitly_disabled_json_hook(self):
         path = self.codex / "hooks.json"
@@ -895,9 +834,13 @@ class PluginHookTests(unittest.TestCase):
         (tools / "git").symlink_to(shutil.which("git"))
         (tools / "python3").symlink_to(sys.executable)
         self.environment["PATH"] = str(tools)
-        result = self.setup_check()
-        self.assertEqual(result.returncode, 1)
-        self.assertEqual(result.stdout.strip(), "Missing required commands: jq")
+        no_jq = self.setup_check()
+        self.assertEqual(no_jq.returncode, 0, no_jq.stdout + no_jq.stderr)
+
+        (tools / "git").unlink()
+        missing_git = self.setup_check()
+        self.assertEqual(missing_git.returncode, 1)
+        self.assertEqual(missing_git.stdout.strip(), "Missing required commands: git")
 
     def test_antigravity_manifest_and_hooks_match_package_contract(self):
         self.assertFalse((ROOT / "plugin.json").exists())
@@ -907,19 +850,23 @@ class PluginHookTests(unittest.TestCase):
         self.assertEqual(spec["PreToolUse"][0]["matcher"], "run_command")
         self.assertEqual(
             [item["command"] for item in spec["PreToolUse"][0]["hooks"]],
-            [
-                "bash ./scripts/deny-git-push.sh --antigravity",
-                "bash ./scripts/backup-ref.sh --antigravity",
-            ],
+            ["python3 ./scripts/policy-guard.py --antigravity"],
         )
-        self.assertEqual(len(spec["PreToolUse"]), 1)
-        self.assertEqual(spec["PreToolUse"][0]["matcher"], "run_command")
+        self.assertEqual(len(spec["PreToolUse"]), 2)
+        self.assertEqual(spec["PreToolUse"][1]["matcher"], "write_file|edit_file")
+        self.assertEqual(
+            [item["command"] for item in spec["PreToolUse"][1]["hooks"]],
+            ["python3 ./scripts/policy-guard.py --antigravity"],
+        )
         self.assertNotIn("PostToolUse", spec)
-        for hooks, matcher in ((self.claude_hooks, "Bash"), (self.hooks, "Bash")):
+        for hooks_cfg, matchers in (
+            (self.claude_hooks, ["Bash", "Edit|Write"]),
+            (self.hooks, ["Bash", "^apply_patch$"]),
+        ):
             self.assertEqual(
-                [group["matcher"] for group in hooks["PreToolUse"]], [matcher]
+                [group["matcher"] for group in hooks_cfg["PreToolUse"]], matchers
             )
-            self.assertNotIn("PostToolUse", hooks)
+            self.assertNotIn("PostToolUse", hooks_cfg)
         self.assertFalse((ROOT / "scripts/edit-checks.py").exists())
 
     def test_antigravity_run_command_denies_push_and_allows_read(self):
@@ -942,7 +889,7 @@ class PluginHookTests(unittest.TestCase):
         self.git("add", "file")
         self.git("commit", "-q", "-m", "Initial")
         result = self.run_antigravity_hook(
-            "PreToolUse", 0, 1, "run_command", {"CommandLine": "git merge feature"}
+            "PreToolUse", 0, 0, "run_command", {"CommandLine": "git merge feature"}
         )
         self.assertEqual((result.returncode, result.stderr), (0, ""))
         self.assertEqual(json.loads(result.stdout), {"decision": "allow"})
@@ -959,80 +906,45 @@ class PluginHookTests(unittest.TestCase):
         )
 
     def test_antigravity_fallback_paths_emit_valid_decision_json(self):
-        tools = self.root / "no-jq-tools"
+        tools = self.root / "minimal-tools"
         tools.mkdir()
-        for name in ("bash", "cat"):
+        for name in ("bash", "cat", "git"):
             (tools / name).symlink_to(shutil.which(name))
-        no_jq_env = dict(self.environment, PATH=str(tools))
-        for handler, command in ((0, "git push origin main"), (1, "git merge feature")):
+        (tools / "python3").symlink_to(sys.executable)
+        minimal_env = dict(self.environment, PATH=str(tools))
+        for command in ("git push origin main", "git merge feature"):
             denied = self.run_antigravity_hook(
                 "PreToolUse",
                 0,
-                handler,
+                0,
                 "run_command",
                 {"CommandLine": command},
-                env=no_jq_env,
+                env=minimal_env,
             )
             self.assertEqual(denied.returncode, 0)
             self.assertEqual(json.loads(denied.stdout)["decision"], "deny")
-            allowed = self.run_antigravity_hook(
-                "PreToolUse",
-                0,
-                handler,
-                "run_command",
-                {"CommandLine": "ls -la"},
-                env=no_jq_env,
-            )
-            self.assertEqual(allowed.returncode, 0)
-            self.assertEqual(json.loads(allowed.stdout), {"decision": "allow"})
-
-        broken = self.root / "broken-plugin"
-        shutil.copytree(self.plugin / "scripts", broken / "scripts")
-        (broken / "scripts/git-guard.sh").unlink()
-        for script_name in ("deny-git-push.sh", "backup-ref.sh"):
-            result = subprocess.run(
-                ["bash", f"./scripts/{script_name}", "--antigravity"],
-                cwd=broken,
-                env=self.environment,
-                input=json.dumps({"cwd": str(self.work)}),
-                text=True,
-                capture_output=True,
-                timeout=10,
-            )
-            self.assertEqual(result.returncode, 0)
-            self.assertEqual(json.loads(result.stdout)["decision"], "deny")
-
-        probe = self.plugin / "scripts/guard-bootstrap-antigravity.sh"
-        probe.write_text(
-            '#!/usr/bin/env bash\n'
-            'set -uo pipefail\n'
-            'GUARD_HOOK_FORMAT=antigravity\n'
-            'source "$(dirname "$0")/git-guard.sh" || exit 2\n'
-            'guard_bootstrap "push" "no-jq-reason" "expected-reason" || exit 0\n'
-            'exit 1\n'
+        allowed = self.run_antigravity_hook(
+            "PreToolUse",
+            0,
+            0,
+            "run_command",
+            {"CommandLine": "ls -la"},
+            env=minimal_env,
         )
-        result = subprocess.run(
-            ["bash", str(probe)],
+        self.assertEqual(allowed.returncode, 0)
+        self.assertEqual(json.loads(allowed.stdout), {"decision": "allow"})
+
+        invalid = subprocess.run(
+            ["python3", str(self.plugin / "scripts/policy-guard.py"), "--antigravity"],
             cwd=self.work,
             env=self.environment,
-            input=json.dumps(
-                {
-                    "cwd": str(self.work),
-                    "toolCall": {
-                        "name": "run_command",
-                        "args": {"CommandLine": "git push origin main"},
-                    },
-                }
-            ),
+            input="{bad json",
             text=True,
             capture_output=True,
             timeout=10,
         )
-        self.assertEqual(result.returncode, 0)
-        self.assertEqual(
-            json.loads(result.stdout), {"decision": "deny", "reason": "expected-reason"}
-        )
-        self.assertNotIn("unbound variable", result.stderr)
+        self.assertEqual(invalid.returncode, 0)
+        self.assertEqual(json.loads(invalid.stdout)["decision"], "deny")
 
     def assert_push_guard_denies(self, command):
         result = self.run_hook("PreToolUse", 0, 0, command)
@@ -1066,11 +978,8 @@ class PluginHookTests(unittest.TestCase):
         self.assert_push_guard_denies("echo $'\\''; git push origin main # '")
         self.assert_guards_deny("$'\\x67\\x69\\x74' push origin main")
         self.assert_push_guard_denies("git $'push' origin main")
-        for handler in (0, 1):
-            result = self.run_hook("PreToolUse", 0, handler, "echo $'hello\\nworld'")
-            self.assertEqual(
-                (result.returncode, result.stdout, result.stderr), (0, "", "")
-            )
+        result = self.run_hook("PreToolUse", 0, 0, "echo $'hello\\nworld'")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
 
     def test_expanded_args_and_exec_path_and_clustered_x_are_denied(self):
         for command in (
@@ -1090,18 +999,16 @@ class PluginHookTests(unittest.TestCase):
         ):
             self.assert_guards_deny(command)
 
-        for handler in (0, 1):
-            result = self.run_hook("PreToolUse", 0, handler, 'git commit -m "$MSG"')
-            self.assertEqual(
-                (result.returncode, result.stdout, result.stderr), (0, "", "")
-            )
+        result = self.run_hook("PreToolUse", 0, 0, 'git commit -m "$MSG"')
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
 
-    def test_no_jq_multiline_and_unicode_escape_fail_closed(self):
-        tools = self.root / "no-jq-unescape"
+    def test_minimal_env_multiline_and_unicode_escape_fail_closed(self):
+        tools = self.root / "minimal-unescape"
         tools.mkdir()
-        for name in ("bash", "cat"):
+        for name in ("bash", "cat", "git"):
             (tools / name).symlink_to(shutil.which(name))
-        no_jq_env = dict(self.environment, PATH=str(tools))
+        (tools / "python3").symlink_to(sys.executable)
+        minimal_env = dict(self.environment, PATH=str(tools))
         payloads = (
             json.dumps(
                 {
@@ -1128,9 +1035,9 @@ class PluginHookTests(unittest.TestCase):
         for payload in payloads:
             with self.subTest(payload=payload):
                 result = subprocess.run(
-                    ["bash", str(self.plugin / "scripts/deny-git-push.sh")],
+                    ["python3", str(self.plugin / "scripts/policy-guard.py")],
                     cwd=self.work,
-                    env=no_jq_env,
+                    env=minimal_env,
                     input=payload,
                     text=True,
                     capture_output=True,
@@ -1140,44 +1047,11 @@ class PluginHookTests(unittest.TestCase):
                 decision = json.loads(result.stdout)["hookSpecificOutput"]
                 self.assertEqual(decision["permissionDecision"], "deny")
 
-    def test_emit_deny_fallback_escapes_special_json_characters(self):
-        tools = self.root / "no-jq-emit"
-        tools.mkdir()
-        for name in ("bash", "cat"):
-            (tools / name).symlink_to(shutil.which(name))
-        script = self.plugin / "scripts/emit-deny-regression.sh"
-        script.write_text(
-            "#!/usr/bin/env bash\n"
-            'source "${BASH_SOURCE[0]%/*}/git-guard.sh" || exit 2\n'
-            'reason=$(printf \'bad "quote" and \\\\ and\\nline\\ttab\\x01ctrl\')\n'
-            'emit_deny "$reason"\n'
-            "GUARD_HOOK_FORMAT=antigravity\n"
-            'emit_deny "$reason"\n'
-        )
-        result = subprocess.run(
-            ["bash", str(script)],
-            cwd=self.work,
-            env=dict(self.environment, PATH=str(tools)),
-            text=True,
-            capture_output=True,
-            timeout=10,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        lines = result.stdout.splitlines()
-        self.assertEqual(len(lines), 2)
-        expected = 'bad "quote" and \\ and\nline\ttab\x01ctrl'
-        self.assertEqual(
-            json.loads(lines[0])["hookSpecificOutput"]["permissionDecisionReason"],
-            expected,
-        )
-        self.assertEqual(json.loads(lines[1])["reason"], expected)
-
     def test_multi_digit_fd_redirects_and_custom_git_binaries(self):
-        for handler in (0, 1):
-            allowed = self.run_hook("PreToolUse", 0, handler, "10>/dev/null git status")
-            self.assertEqual(
-                (allowed.returncode, allowed.stdout, allowed.stderr), (0, "", "")
-            )
+        allowed = self.run_hook("PreToolUse", 0, 0, "10>/dev/null git status")
+        self.assertEqual(
+            (allowed.returncode, allowed.stdout, allowed.stderr), (0, "", "")
+        )
         self.assert_push_guard_denies("10>/dev/null git push origin main")
         self.assert_push_guard_denies("git-custom push origin main")
 
@@ -1187,29 +1061,16 @@ class PluginHookTests(unittest.TestCase):
             "python3 - <<'PY'\nfrom pathlib import Path\n"
             "print(Path('notes.md'))\nPY\ngit diff --check"
         )
-        for hook in (0, 1):
-            with self.subTest(hook=hook):
-                result = self.run_hook("PreToolUse", 0, hook, command)
-                self.assertEqual(
-                    json.loads(result.stdout)["hookSpecificOutput"][
-                        "permissionDecision"
-                    ],
-                    "deny",
-                )
-        spec = importlib.util.spec_from_file_location(
-            "python_text_stdin_check",
-            self.plugin / "scripts/python-text-stdin.py",
+        result = self.run_hook("PreToolUse", 0, 0, command)
+        self.assertEqual(
+            json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"],
+            "deny",
         )
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        with mock.patch.object(sys, "stdlib_module_names", (), create=True):
-            self.assertTrue(module.stdlib_can_be_shadowed(str(self.work)))
 
     def test_setup_check_enforces_git_reflog_write_and_codex_home_arg(self):
         tools = self.root / "old-git-tools"
         tools.mkdir()
-        for name in ("bash", "jq"):
-            (tools / name).symlink_to(shutil.which(name))
+        (tools / "bash").symlink_to(shutil.which("bash"))
         (tools / "python3").symlink_to(sys.executable)
         fake_git = tools / "git"
         fake_git.write_text(

@@ -48,6 +48,10 @@ HOMES = {
         f"{FLOW_TARGET_DIR}/golang.md",
         f"{QUALITY_REFERENCES_DIR}/golang.md",
     ),
+    "python.md": (
+        f"{FLOW_TARGET_DIR}/python.md",
+        f"{QUALITY_REFERENCES_DIR}/python.md",
+    ),
     "review-protocol.md": (
         f"{FLOW_TARGET_DIR}/review-protocol.md",
         f"{QUALITY_REFERENCES_DIR}/review-protocol.md",
@@ -68,6 +72,7 @@ SPECS = {
     "code-style.md": {},
     "frontend.md": WORKFLOW_ONLY,
     "golang.md": {},
+    "python.md": {},
     "review-protocol.md": {},
     "symfony.md": WORKFLOW_ONLY,
     "test-quality.md": {},

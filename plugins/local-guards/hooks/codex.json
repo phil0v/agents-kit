@@ -6,12 +6,18 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${PLUGIN_ROOT}/scripts/deny-git-push.sh\""
-          },
+            "command": "python3 \"${PLUGIN_ROOT}/scripts/policy-guard.py\"",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "^apply_patch$",
+        "hooks": [
           {
             "type": "command",
-            "command": "bash \"${PLUGIN_ROOT}/scripts/backup-ref.sh\"",
-            "timeout": 30
+            "command": "python3 \"${PLUGIN_ROOT}/scripts/policy-guard.py\"",
+            "timeout": 15
           }
         ]
       }

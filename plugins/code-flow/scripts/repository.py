@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 
@@ -17,6 +18,83 @@ EXCLUDED_DIRECTORY_NAMES = frozenset(
         'vendor',
     }
 )
+TEST_DIRECTORY_NAMES = frozenset({'test', 'tests', '__tests__', 'spec', 'specs'})
+TEST_NAME_PATTERNS = (
+    re.compile(r'^test_.+\.py$'),
+    re.compile(r'^.+_test\.py$'),
+    re.compile(r'^.+_test\.go$'),
+    re.compile(r'^.+Test\.php$'),
+    re.compile(r'^.+\.(?:test|spec)\.(?:ts|tsx|js|jsx|mjs|cjs)$'),
+)
+GIT_ENV_STRIP = frozenset(
+    {
+        'GIT_DIR',
+        'GIT_WORK_TREE',
+        'GIT_INDEX_FILE',
+        'GIT_OBJECT_DIRECTORY',
+        'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+        'GIT_COMMON_DIR',
+    }
+)
+DIFF_ENV_STRIP = frozenset(
+    {
+        'GIT_EXTERNAL_DIFF',
+        'GIT_DIFF_OPTS',
+        'GIT_LITERAL_PATHSPECS',
+        'GIT_GLOB_PATHSPECS',
+        'GIT_NOGLOB_PATHSPECS',
+        'GIT_ICASE_PATHSPECS',
+    }
+)
+DEFAULT_GIT_TIMEOUT_SECONDS = 30
+
+
+def clean_git_env(*, strip=()):
+    blocked = GIT_ENV_STRIP | frozenset(strip)
+    env = {key: value for key, value in os.environ.items() if key not in blocked}
+    env['GIT_OPTIONAL_LOCKS'] = '0'
+    return env
+
+
+def run_git(repo, *args, text=True, timeout=DEFAULT_GIT_TIMEOUT_SECONDS):
+    label = args[0] if args else 'git'
+    try:
+        result = subprocess.run(
+            ['git', '-C', str(repo), *args],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=text,
+            timeout=timeout,
+            env=clean_git_env(),
+        )
+    except subprocess.TimeoutExpired as error:
+        raise ValueError(f'git {label}: timed out after {timeout}s') from error
+    if result.returncode != 0:
+        err = result.stderr if text else os.fsdecode(result.stderr)
+        raise ValueError(f'git {label}: {err.strip()}')
+    return result.stdout
+
+
+def repository_identity(repo):
+    root = Path(
+        os.fsdecode(run_git(repo, 'rev-parse', '--show-toplevel', text=False)).rstrip(
+            '\r\n'
+        )
+    ).resolve(strict=True)
+    git_dir = Path(
+        os.fsdecode(
+            run_git(repo, 'rev-parse', '--absolute-git-dir', text=False)
+        ).rstrip('\r\n')
+    ).resolve(strict=True)
+    return {'git_dir': str(git_dir), 'root': str(root)}
+
+
+def is_test_path(rel_path):
+    parts = rel_path.split('/')
+    if any(part in TEST_DIRECTORY_NAMES for part in parts[:-1]):
+        return True
+    name = parts[-1]
+    return any(pat.match(name) for pat in TEST_NAME_PATTERNS)
 
 
 def is_openspec_repo(root):

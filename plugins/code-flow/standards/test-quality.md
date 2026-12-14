@@ -1,41 +1,43 @@
 # Test quality
 
-Scope is the tests the change touches and the tests the change owes; a green run reported elsewhere does not replace a test that can fail.
+`TEST-QUALITY-1` Scope is the tests the change touches and the tests the change owes. A green run reported elsewhere does not replace a test that can fail.
 
-These rules and the review skill's Tests category do not apply to legacy code: a layer the project's test tooling does not reach — a legacy `lib/` layer, or a project carrying no test suite at all. A missing test in such a layer is a reported limitation, never a finding; a test the change does write or change there still answers to the sections below. Name the exemption in the review's limitations rather than dropping it silently.
+`TEST-QUALITY-2` These rules and the review skill's Tests category do not apply to legacy code. Legacy code is a layer that the project's test tooling does not reach: a legacy `lib/` layer, or a project with no test suite. A missing test in such a layer is a reported limitation, never a finding. A test that the change does write or change there still answers to the sections below. Name the exemption in the review's limitations; do not drop it silently.
 
-Each section's opening band line is its band, and a finding matching no clause of it is Minor. Shape and writing rules belong to [code style](code-style.md)'s Tests section and the `style-reviewer`; a construct that breaches both is reported once here, under this document's band.
+`TEST-QUALITY-3` Each section's opening band line is its band. A finding that matches no clause of it is Minor. Shape and writing rules belong to [code style](code-style.md)'s Tests section and the `style-reviewer`. Report a construct that breaches both once, here under this document's band.
 
 ## Substance
 
-Major when a test cannot fail on the behavior it names, asserts a value the tested code's own logic produced, or confirms a double's configuration instead of the unit's behavior; Minor when an assertion is weaker than the behavior the test's name claims.
+`TEST-SUBSTANCE-1` Major when a test cannot fail on the behavior it names. Major when it asserts a value that the tested code's own logic produced. Major when it confirms a double's configuration instead of the unit's behavior. Minor when an assertion is weaker than the behavior that the test's name claims.
 
-- A test asserts the behavior its name claims, through the public surface the caller uses, and fails when that behavior breaks — reasoned statically: the review is read-only, and running, reverting or mutating is not its evidence
-- The expected value is independent of the code under test: a literal, a table row, a hand-computed constant — never the same logic rerun, a mirror call, or the double's configured return
-- A test of a guard asserts the guarded failure — the error, the rejection, the empty result — not merely that no panic occurred
-- Boundaries are cases, not commentary: empty and single-element input, the limit and the limit plus one, the smallest and largest accepted value, the exact error boundary
-- A double stands in for a collaborator the unit does not own; the unit's own logic is never doubled — a mock of the unit under test tests the mock
-- An assertion lives where the test runs it: an assertion inside a helper the test never calls pins nothing
-- A guard against concurrent callers has a case that runs the callers in parallel and asserts the final state, under the language's race detector where one exists (`go test -race`, ThreadSanitizer); a single-caller test cannot fail on a race
-- A conflict path — a stale version, a lock timeout, a deadlock or serialization retry, a full pool queue — has a case that forces the conflict and asserts its outcome: the conflict error, the bounded retry count, the rejection
+- `TEST-SUBSTANCE-2` A test asserts the behavior that its name claims, through the public surface that the caller uses. It fails when that behavior breaks. The review reasons statically: it is read-only, and running, reverting or mutating is not its evidence
+- `TEST-SUBSTANCE-3` The expected value is independent of the code under test: a literal, a table row, a hand-computed constant. Never use the same logic rerun, a mirror call, or the double's configured return
+- `TEST-SUBSTANCE-4` A test of a guard asserts the guarded failure — the error, the rejection, the empty result — not merely that no panic occurred
+- `TEST-SUBSTANCE-5` Boundaries are cases, not commentary. Examples: empty and single-element input, the limit and the limit plus one, the smallest and largest accepted value, the exact error boundary
+- `TEST-SUBSTANCE-6` A double stands in for a collaborator that the unit does not own. Never double the unit's own logic: a mock of the unit under test tests the mock
+- `TEST-SUBSTANCE-7` An assertion lives where the test runs it: an assertion inside a helper the test never calls pins nothing
+- `TEST-SUBSTANCE-8` A guard against concurrent callers has a case that runs the callers in parallel and asserts the final state. Run it under the language's race detector where one exists (`go test -race`, ThreadSanitizer). A single-caller test cannot fail on a race
+- `TEST-SUBSTANCE-9` A conflict path has a case that forces the conflict. Conflict paths: a stale version, a lock timeout, a deadlock or serialization retry, a full pool queue. That case asserts its outcome: the conflict error, the bounded retry count, the rejection
+- `TEST-SUBSTANCE-10` Boundary and serialization tests assert the exact contract (status code, error code, wire shape), not only truthiness or non-empty output
+- `TEST-SUBSTANCE-11` Retry, async, and idempotency tests assert both the terminal outcome and the side-effect count (for example, one write on duplicate delivery)
 
 ## Bug fixes
 
-Major when a bug fix the change carries has no test that can fail without it.
+`TEST-BUG-FIXES-1` Major when a bug fix the change carries has no test that can fail without it.
 
-- A fix arrives with the test that reproduces the bug: without the fix it fails, with it it passes; the reviewer checks statically that the test reaches the fixed path with the reported input or an equivalent one and asserts the corrected outcome
-- A regression test that cannot have failed before the fix pins nothing; it is the same finding as a missing test
+- `TEST-BUG-FIXES-2` A fix arrives with the test that reproduces the bug: without the fix it fails, with it it passes. The reviewer checks statically that the test reaches the fixed path with the reported input or an equivalent one. The reviewer also checks that the test asserts the corrected outcome
+- `TEST-BUG-FIXES-3` A regression test that cannot have failed before the fix pins nothing; it is the same finding as a missing test
 
 ## Isolation
 
-Major when a test's outcome depends on timing, ordering or shared mutable state — a sleep synchronizing threads, a wall-clock or randomness read directly, a fixture mutated by an earlier test, a network call the suite does not own; Minor when the same risk is fully owned by the framework's fake-time or injection facility.
+`TEST-ISOLATION-1` Major when a test's outcome depends on timing, ordering or shared mutable state. Examples are a sleep that synchronizes threads and a direct read of the wall clock or of randomness. Other examples are a fixture that an earlier test mutated and a network call that the suite does not own. Minor when the framework's fake-time or injection facility fully owns the same risk.
 
-- Each test stands alone: the setup it depends on is its own, and no test leaves state a later test reads
-- Time, randomness and I/O arrive injected or stand in through the language's fake-time facility; a bare sleep synchronizes nothing
+- `TEST-ISOLATION-2` Each test stands alone: the setup it depends on is its own, and no test leaves state a later test reads
+- `TEST-ISOLATION-3` Time, randomness, external input and output arrive injected or stand in through the language's fake-time facility; a bare sleep synchronizes nothing
 
 ## Green suite
 
-Major when the change leaves behind a test asserting superseded behavior, or a skip or expected-failure marker without a named cause; Minor when a skipped case names its cause and what restores it.
+`TEST-GREEN-SUITE-1` Major when the change leaves behind a test that asserts superseded behavior. Major when it leaves a skip or expected-failure marker without a named cause. Minor when a skipped case names its cause and what restores it.
 
-- The suite the change leaves behind passes: a test still asserting the old behavior is a failing test committed as passing
-- A skip or expected-failure names the reason and the condition that restores it; a bare skip is a hole in the suite
+- `TEST-GREEN-SUITE-2` The suite the change leaves behind passes: a test still asserting the old behavior is a failing test committed as passing
+- `TEST-GREEN-SUITE-3` A skip or expected-failure names the reason and the condition that restores it; a bare skip is a hole in the suite

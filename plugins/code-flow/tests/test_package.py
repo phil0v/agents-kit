@@ -65,6 +65,7 @@ class PackageTests(unittest.TestCase):
                 "wrap-up",
                 "spec-flow",
                 "spec-new",
+                "spec-review",
                 "spec-batch",
                 "spec-list",
                 "design-new",
@@ -85,7 +86,7 @@ class PackageTests(unittest.TestCase):
 
     def test_agent_resources_keep_supported_models_and_efforts(self):
         expected = {
-            "worker": ("gpt-6.2-sol", "high"),
+            "worker": ("gpt-6.2-sol", "medium"),
             "reviewer": ("gpt-6.2-sol", "high"),
             "design-reviewer": ("gpt-6.2-sol", "high"),
             "plan-reviewer": ("gpt-6.2-sol", "high"),
@@ -95,23 +96,30 @@ class PackageTests(unittest.TestCase):
         }
         agents = {path.stem: load_role(path) for path in ROLES.glob("*.toml")}
         self.assertEqual(set(agents), set(expected))
+        mapping = json.loads((ROOT / "harnesses/mapping.json").read_text())
+        codex_roles = mapping["codex"]["roles"]
+        self.assertEqual(set(codex_roles), set(expected))
         for name, (model, effort) in expected.items():
             with self.subTest(role=name):
                 role = agents[name]
                 self.assertEqual(role["name"], name)
-                self.assertEqual(
-                    (role["model"], role["model_reasoning_effort"]), (model, effort)
-                )
-                self.assertTrue(role["developer_instructions"])
+                self.assertTrue(role["instructions"])
+                self.assertTrue(role["tools"])
                 self.assertEqual(
                     set(role),
-                    {
-                        "name",
-                        "description",
-                        "model",
-                        "model_reasoning_effort",
-                        "developer_instructions",
-                    },
+                    {"name", "description", "tools", "instructions"},
+                )
+                self.assertEqual(
+                    (codex_roles[name]["model"], codex_roles[name]["effort"]),
+                    (model, effort),
+                )
+                codex_form = load_role(ROOT / "harnesses/codex" / f"{name}.toml")
+                self.assertEqual(
+                    (codex_form["model"], codex_form["model_reasoning_effort"]),
+                    (model, effort),
+                )
+                self.assertEqual(
+                    codex_form["developer_instructions"], role["instructions"]
                 )
 
     def test_resources_resolve_from_a_relocated_skill_path(self):
@@ -146,6 +154,7 @@ class PackageTests(unittest.TestCase):
             list(package.glob("skills/**/*.md"))
             + list(package.glob("references/**/*.md"))
             + list(package.glob("standards/*.md"))
+            + list(package.glob("roles/*.toml"))
             + list(package.glob("harnesses/codex/*.toml"))
         )
         references = [
@@ -164,6 +173,7 @@ class PackageTests(unittest.TestCase):
             "skills/plan-new/scripts/run_state.py",
             "skills/project-rules/scripts/rules.py",
             "skills/spec-flow/scripts/spec-preflight.py",
+            "skills/spec-new/scripts/claim-sweep.py",
             "skills/spec-list/scripts/spec-list.py",
         ):
             with self.subTest(script=relative):
@@ -223,15 +233,15 @@ class PackageTests(unittest.TestCase):
                     self.assertEqual(profile["effort"], effort)
                     self.assertEqual(profile["effort_policy"], "explicit")
                     self.assertEqual(
-                        profile["developer_instructions"],
-                        canonical["developer_instructions"],
+                        profile["instructions"],
+                        canonical["instructions"],
                     )
 
     def test_relocated_resolver_blocks_missing_canonical_roles(self):
         with tempfile.TemporaryDirectory() as directory:
             relocated = Path(directory) / "incomplete plugin with spaces"
             shutil.copytree(
-                ROOT, relocated, ignore=shutil.ignore_patterns("codex", "__pycache__")
+                ROOT, relocated, ignore=shutil.ignore_patterns("roles", "__pycache__")
             )
             skill = relocated / "skills/plan-do/SKILL.md"
             package = skill.resolve(strict=True).parents[2]

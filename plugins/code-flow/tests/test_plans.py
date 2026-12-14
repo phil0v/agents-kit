@@ -1212,6 +1212,206 @@ class PlanCliTests(PlanTestBase):
             json.loads(bad_anchor_res.stdout)["diagnostics"][0]["code"], "io_error"
         )
 
+    def test_waves_groups_disjoint_ready_steps_and_respects_overlaps_and_deps(self):
+        (self.repo / "src" / "other.py").write_text(
+            "def helper():\n    return 1\n", encoding="utf-8"
+        )
+        wave_plan = """# Parallel waves
+
+## Context
+
+Code lives in `src/app.py` and `src/other.py`.
+
+## Summary
+
+| File | Change |
+| --- | --- |
+| `src/app.py` | Step 1 |
+| `src/other.py` | Step 2 |
+| `src/new_c.py` | Step 3 |
+
+## Steps
+
+1. [ ] Edit app — update app.
+   depends on: none
+   acceptance: A1
+   - Anchor `src/app.py:1` "def greet():".
+   done when: app updated
+   test: python3 -m unittest tests.test_app -v
+2. [ ] Edit other — update other in parallel.
+   depends on: none
+   acceptance: A1
+   - Anchor `src/other.py:1` "def helper():".
+   done when: other updated
+   test: python3 -m unittest tests.test_other -v
+3. [ ] Overlap app — also touches app.py.
+   depends on: none
+   acceptance: A1
+   creates: src/new_c.py
+   - Anchor `src/app.py:5` "def flag():".
+   done when: flag updated
+   test: python3 -m unittest tests.test_flag -v
+4. [ ] Finalize — depends on 1 and 2.
+   depends on: 1, 2
+   acceptance: A1
+   creates: src/final.py
+   - Finish up.
+   done when: final file created
+   test: python3 -m unittest tests.test_final -v
+
+## Acceptance
+
+- A1. all steps work
+
+## Decisions
+
+Keep existing defaults.
+
+## Out of scope
+
+Packaging.
+
+## Verification
+
+Run unit tests.
+"""
+        path = self.write_plan(wave_plan)
+        res = self.run_cli("waves", str(path))
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        payload = json.loads(res.stdout)
+        self.assertEqual(payload["diagnostics"], [])
+        waves = payload["waves"]
+        self.assertEqual(
+            [(w["steps"], w["parallel"]) for w in waves],
+            [([1, 2], True), ([3, 4], True)],
+        )
+
+    def test_waves_serializes_unowned_steps_and_unblocks_completed_steps(self):
+        unowned_and_done_plan = """# Unowned and completed steps
+
+## Context
+
+Code lives in `src/app.py`.
+
+## Summary
+
+| File | Change |
+| --- | --- |
+| `src/app.py` | Baseline |
+
+## Steps
+
+1. [x] Completed step — already finished.
+   depends on: none
+   acceptance: A1
+   creates: src/done.py
+   - Finish earlier work.
+   done when: done file exists
+   test: python3 -m unittest tests.test_done -v
+2. [ ] Unowned ready step — has no owned paths.
+   depends on: 1
+   acceptance: A1
+   - Coordinate configuration.
+   done when: config reviewed
+   test: none — manual review
+3. [ ] Disjoint created step — ready at the same time as step 2.
+   depends on: 1
+   acceptance: A1
+   creates: src/independent.py
+   - Create independent file.
+   done when: independent file exists
+   test: python3 -m unittest tests.test_independent -v
+
+## Acceptance
+
+- A1. all steps work
+
+## Verification
+
+Run unit tests.
+"""
+        path = self.write_plan(unowned_and_done_plan, name="unowned-done.md")
+        res = self.run_cli("waves", str(path))
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        payload = json.loads(res.stdout)
+        self.assertEqual(payload["diagnostics"], [])
+        self.assertEqual(
+            [(w["steps"], w["parallel"], w["owned_paths"]) for w in payload["waves"]],
+            [
+                ([2], False, {"2": []}),
+                ([3], False, {"3": ["src/independent.py"]}),
+            ],
+        )
+
+    def test_waves_separates_shared_unanchored_backticked_paths(self):
+        (self.repo / "src" / "shared.py").write_text("VALUE = 1\n", encoding="utf-8")
+        shared_plan = """# Shared backticked path
+
+## Context
+
+Shared code lives in `src/shared.py`.
+
+## Summary
+
+| File | Change |
+| --- | --- |
+| `src/shared.py` | Shared target |
+
+## Steps
+
+1. [ ] Update shared with creation — creates new file too.
+   depends on: none
+   acceptance: A1
+   creates: src/new_one.py
+   - Update `src/shared.py` alongside the new file.
+   done when: shared and new_one updated
+   test: python3 -m unittest tests.test_one -v
+2. [ ] Update shared with another creation — touches the same unanchored path.
+   depends on: none
+   acceptance: A1
+   creates: src/new_two.py
+   - Update `src/shared.py` alongside the second file.
+   done when: shared and new_two updated
+   test: python3 -m unittest tests.test_two -v
+3. [ ] Update shared with dot prefix — normalized to the same path.
+   depends on: none
+   acceptance: A1
+   creates: src/new_three.py
+   - Update `./src/shared.py` with relative prefix.
+   done when: shared normalized
+   test: python3 -m unittest tests.test_three -v
+
+## Acceptance
+
+- A1. all steps work
+
+## Verification
+
+Run unit tests.
+"""
+        path = self.write_plan(shared_plan, name="shared-backtick.md")
+        res = self.run_cli("waves", str(path))
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        payload = json.loads(res.stdout)
+        self.assertEqual(payload["diagnostics"], [])
+        self.assertEqual(
+            [(w["steps"], w["parallel"], w["owned_paths"]) for w in payload["waves"]],
+            [
+                ([1], False, {"1": ["src/new_one.py", "src/shared.py"]}),
+                ([2], False, {"2": ["src/new_two.py", "src/shared.py"]}),
+                ([3], False, {"3": ["src/new_three.py", "src/shared.py"]}),
+            ],
+        )
+
+    def test_waves_returns_empty_waves_and_diagnostics_on_invalid_plan(self):
+        invalid_plan = VALID_PLAN.replace("depends on: 1", "depends on: 99")
+        path = self.write_plan(invalid_plan, name="invalid-waves.md")
+        res = self.run_cli("waves", str(path))
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        payload = json.loads(res.stdout)
+        self.assertEqual(payload["waves"], [])
+        self.assertTrue(payload["diagnostics"])
+
 
 VALID_DESIGN = """# Greeting flag
 

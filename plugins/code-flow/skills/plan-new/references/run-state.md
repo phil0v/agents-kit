@@ -31,10 +31,10 @@ HEAD returns `head_changed` with the stored HEAD in `error.prior_head`.
 The CLI preserves this field in its stderr JSON. State from another
 worktree or a moved plan is never silently reused.
 
-`init` refuses to create state only when another state file already records
-the same `plan_realpath` under a different `worktree_root` or `git_dir`; that
-is the only case that would silently reuse one plan's state for a different
-identity. A second, different plan in the same repository gets its own keyed
+`init` refuses to create state in only one case: another state file already
+records the same `plan_realpath` under a different `worktree_root` or
+`git_dir`. That is the only case that would silently reuse one plan's state for
+a different identity. A second, different plan in the same repository gets its own keyed
 file. `init` holds a state-root lock.
 
 ## HEAD reconciliation
@@ -42,27 +42,29 @@ file. `init` holds a state-root lock.
 `reconcile-head` explicitly replaces only the stored HEAD. Its `identity` is
 the current target identity, and `prior_head` must match the stored HEAD.
 The worktree root, Git directory, branch, and plan realpath still have to
-match. The command requires the active owner token and current
-`expected_revision`, and refuses an unchanged HEAD or any running step.
+match. The command needs the active owner token and the current
+`expected_revision`. It refuses an unchanged HEAD or any running step.
 
 Before dispatch, acceptance or amendment mutations, reconcile a changed HEAD:
 
 1. Call `show` with the current target identity. Only on `head_changed`, read
    `error.prior_head` from stderr JSON and call `show` with a copy of that
    identity replacing only `head` with the reported stored HEAD.
-2. Use the stored revision and ownership: `claim` released ownership with that
-   stored identity, continue this session's active token, or `takeover` with
-   the stored identity and ended-run evidence under Ownership below. Without
-   evidence, ask the recovery question and stop dependent work.
+2. Use the stored revision and ownership. Either `claim` released ownership
+   with that stored identity, or continue this session's active token.
+   Alternatively, use `takeover` with the stored identity and ended-run
+   evidence under Ownership below. Without evidence, ask the recovery question
+   and stop dependent work.
 3. Call `reconcile-head` with the original current target identity, reported
    `prior_head`, active `owner`, and latest `expected_revision` returned by
    the stored-identity operations. Then call `show` with the current identity
    and inspect every `pending_revalidation` obligation under Checkpoints and drift.
 
 An `identity_mismatch` or `branch_changed` blocks reconciliation. A
-`step_already_running` refusal requires inspection and interrupted-call
-recovery under the stored identity before retrying; never rerun blindly.
-A `stale_state` refusal requires reloading and inspecting state before retrying.
+`step_already_running` refusal needs inspection and interrupted-call
+recovery under the stored identity before a retry; never rerun blindly.
+A `stale_state` refusal needs a reload and an inspection of state before a
+retry.
 Never recreate state, bypass ownership, change immutable identity fields, or
 replace the accepted baseline to resolve a refusal. Preserve review receipts,
 authorization proposals, evidence, checkpoints and identity history.
@@ -95,7 +97,7 @@ authorization proposals, evidence, checkpoints and identity history.
   increments it.
 - `identity_history` — append-only HEAD reconciliation records with `kind`,
   `prior_head`, target `head`, resulting `revision`, and active `owner`.
-  Older version 1 states may omit this list; reconciliation creates it.
+  Older version 1 states can omit this list; reconciliation creates it.
 - `steps.<id>.status` — one of `pending`, `running`, `done`, `blocked`,
   `needs-manual-check`.
 - `steps.<id>.evidence` — list of recorded attempts; each entry has `checks`,
@@ -115,7 +117,7 @@ authorization proposals, evidence, checkpoints and identity history.
   the acceptance baseline would change.
 - `pending_revalidation` — step IDs whose evidence needs verification after
   drift or HEAD reconciliation. These obligations survive amendments and
-  evidence resets. Older version 1 states may omit this list; loading them
+  evidence resets. Older version 1 states can omit this list; loading them
   infers unresolved obligations from evidence flags and step status.
   Completed steps with unresolved flags move to `needs-manual-check` so
   `recover` can verify them. Histories with clean latest evidence stay
@@ -125,7 +127,7 @@ authorization proposals, evidence, checkpoints and identity history.
 
 Every mutation acquires an exclusive `fcntl.flock` on the `.lock` file before
 validation and holds it through the atomic write.
-Mutations require `expected_revision`; a mismatch after the lock is acquired
+Mutations need `expected_revision`; a mismatch after the lock is acquired
 returns `stale_state`. Reads use a shared lock. The lock file is never
 removed, so atomic replacement never changes its inode.
 
@@ -134,26 +136,28 @@ removed, so atomic replacement never changes its inode.
 `claim` returns a new owner token and marks ownership `active`. The same
 owner token authorizes subsequent mutations without repeated approval. A
 second `claim` while ownership is active returns `owner_active`. `release`
-records a normal stop. `takeover` replaces an active owner after explicit
-evidence that the previous run ended (`ended_session` result or a
-`user_statement`); without evidence it returns `recovery_question_required`
+records a normal stop. `takeover` replaces an active owner only after
+explicit evidence that the previous run ended (`ended_session` result or a
+`user_statement`). Without evidence, it returns `recovery_question_required`
 and leaves state unchanged. Wrong owner tokens return `owner_mismatch`.
 
 ## Step lifecycle
 
-`start` moves a `pending` step to `running` only when the plan has an
-accepted digest, a review receipt whose digest matches the accepted digest,
-and a clean review verdict. It refuses with `not_authorized`,
-`review_missing`, `review_stale`, or `review_unclean` when any of those gates
-is not met. Only one step may be running at a time (`step_already_running`).
-`record` records a worker handback and check results; `done` requires
-passing checks, a non-empty handback, and hashes for relevant files. `block`
+`start` moves a `pending` step to `running` only when three gates hold. The
+plan has an accepted digest. The review receipt carries that digest. The
+review verdict is clean. It refuses with `not_authorized`,
+`review_missing`, `review_stale`, or `review_unclean` when any gate is not met.
+A `start` without `parallel` refuses with `step_already_running` while another
+step is `running`. With `parallel` set to `true`, the steps of one parallel
+wave can be `running` together.
+`record` records a worker handback and check results; `done` needs passing
+checks, a non-empty handback, and hashes for relevant files. `block`
 marks a step `blocked`. `recover` reconciles a `running`, `blocked`, or
 `needs-manual-check` step to `done`, `pending`, or `blocked` before another
-`start`; a `done` recover outcome requires passing processed checks and
+`start`. A `done` recover outcome needs passing processed checks and
 relevant-file hashes.
 
-Check kinds determine completion:
+Check kinds decide completion:
 
 - `auto` — `exit_status` 0 is `passed` only when `timed_out` is not true;
   anything else is `failed`. Optional `timed_out` must be a boolean.
@@ -175,18 +179,18 @@ next authorized call advance the checkpoint without erasing history.
 Drift is checked when `watched_files` is supplied: the request maps relative
 paths to the expected SHA-256 hashes recorded in the latest checkpoint or
 close-out. For the plan file itself, the expected hash is the plan digest
-from `plan.py`; ticking a step-heading checkbox or re-pinning an anchor span
-therefore does not register as drift, while a semantic edit does. A watched
+from `plan.py`. So a tick on a step-heading checkbox or a re-pin of an anchor
+span is not drift, but a semantic edit is drift. A watched
 path absent from the working tree is
 drift only while it is still tracked at the current HEAD — an uncommitted
-deletion. A path deleted by an already-committed change is owned by HEAD
-reconciliation: its deletion is not watched-file drift, and the revalidation
-obligations recorded at reconciliation time remain its durable record. A
-tracked-at-HEAD state that cannot be determined reports drift: an
+deletion. HEAD reconciliation owns a path that an already-committed change
+deleted. Its deletion is not watched-file drift. The revalidation obligations
+recorded at reconciliation time remain its durable record. A
+tracked-at-HEAD state that stays unknown reports drift: an
 indeterminable classification never silently skips a watched path. A mismatch
-outside the verified set is `unexplained_drift`; the state marks affected
-evidence `needs_revalidation`, moves non-pending evidence-bearing steps to the
-recoverable `needs-manual-check` status, and sets `close_out` to `blocked`.
+outside the verified set is `unexplained_drift`. The state marks affected
+evidence `needs_revalidation`. It moves non-pending evidence-bearing steps to
+the recoverable `needs-manual-check` status. It sets `close_out` to `blocked`.
 Branch changes stop
 for reconciliation (`branch_changed`); HEAD changes stop for reconciliation
 (`head_changed`).
@@ -195,9 +199,10 @@ for reconciliation (`branch_changed`); HEAD changes stop for reconciliation
 the latest evidence of every step that has evidence `needs_revalidation`.
 Pending steps stay pending and must pass their reviewed `start` / `record` path;
 other evidence-bearing steps become recoverable `needs-manual-check`.
-Reconciliation blocks close-out and clears current final hashes. Existing evidence, checkpoints,
+Reconciliation blocks close-out and clears the current final hashes. It
+preserves the evidence, checkpoints,
 review receipts, amendments, the accepted baseline,
-and pending authorization proposals are preserved. It appends an identity
+and pending authorization proposals. It appends an identity
 history record rather than accepting a new plan baseline. Drift and HEAD
 reconciliation also add affected step IDs to `pending_revalidation`.
 `close` refuses with `needs_revalidation` while that list is nonempty,
@@ -209,7 +214,8 @@ reconciliation, reload state and verify every `pending_revalidation` step agains
 its affected acceptance criteria, current HEAD and behavior. For a recoverable step,
 use `recover` with `outcome: "done"` only after verification and supply current
 passing `checks` and relevant-file `hashes` in `evidence`. Successful recovery
-appends clean evidence and a checkpoint, preserving earlier flags/checkpoints.
+appends clean evidence and a checkpoint, and preserves earlier flags and
+checkpoints.
 Failed, manual, unavailable or incomplete verification leaves readiness blocked.
 If amendment reset a step to pending, complete its reviewed `start` / `record`
 path with verified current checks and hashes. Only verified `record` or `recover`
@@ -219,13 +225,13 @@ after its own checks pass.
 
 ## Amendments
 
-`amend` records a plan change. It requires `prior_digest` to match
-`accepted_digest` (`prior_digest_mismatch` otherwise).
+`amend` records a plan change. It needs `prior_digest` to match
+`accepted_digest` (`prior_digest_mismatch` if not).
 
-When the request includes `new_criteria` that differ from
-`accepted_criteria`, or when the text of any criterion present in both
-baselines differs from `accepted_criterion_text`, the amendment changes the
-acceptance baseline. The command records the proposal in `pending_proposal`
+Two cases change the acceptance baseline. The request includes `new_criteria`
+that differ from `accepted_criteria`, or the text of a criterion in both
+baselines differs from `accepted_criterion_text`. The command then records the
+proposal in `pending_proposal`
 with both the prior and replacement criteria and their text, without
 replacing the accepted baseline. Execution remains blocked with
 `authorization_pending` until the user approves (`authorization: "approve"`)
@@ -233,35 +239,35 @@ or rejects (`authorization: "reject"`) the proposal. A rejected amendment
 leaves `accepted_digest`, `accepted_criteria`, `accepted_criterion_text`,
 completed step history, and review state untouched.
 
-When the acceptance baseline is unchanged, `amend` applies immediately:
-it replaces `accepted_digest`, resets the requested steps to `pending`,
-invalidates requested step or `close-out` results, and can append new step
-IDs. Pass `step_ids` to guard against removal or renumbering: every step ID
-already known to state must still be present, or the amendment is refused
-with `step_removed`. New IDs may be appended; their dependencies are read
-from `step_dependencies`.
+When the acceptance baseline is unchanged, `amend` applies immediately.
+It replaces `accepted_digest`. It resets the requested steps to `pending`.
+It invalidates the requested step or `close-out` results. It can append new
+step IDs. Pass `step_ids` to guard against removal or renumbering. Every step
+ID already known to state must still be present. If not, `amend` refuses the
+amendment with `step_removed`. New IDs can be appended; state reads their
+dependencies from `step_dependencies`.
 
-Amendments preserve `pending_revalidation` and any evidence history carrying
-revalidation flags, including when resetting those steps to `pending`.
+Amendments preserve `pending_revalidation` and any evidence history that
+carries revalidation flags, also when they reset those steps to `pending`.
 Revalidate an amended pending step through its reviewed `start` / `record`
-sequence; changing the plan or acceptance baseline does not discharge its
-verification obligation.
+sequence. A change to the plan or the acceptance baseline does not discharge
+its verification obligation.
 
-A changed revision invalidates the former review receipt: after an amendment
-`start` is refused with `review_stale` when a review receipt exists for a
-different digest than the accepted one. A missing receipt is refused with
+A changed revision invalidates the former review receipt. After an amendment,
+`start` refuses with `review_stale` when a review receipt exists for a
+different digest than the accepted one. `start` refuses a missing receipt with
 `review_missing` and an unclean verdict with `review_unclean`.
 
 ## CLI protocol
 
 `run_state.py --state-root <dir> <command>` reads a JSON request from stdin
-and prints JSON on stdout; exit 0 is success, 1 is invalid or blocked input,
-2 is usage or I/O failure. Malformed stdin JSON or an unknown command exits
+and prints JSON on stdout. An exit code of 0 is success, 1 is invalid or
+blocked input, and 2 is a usage failure or an input or output failure. Malformed stdin JSON or an unknown command exits
 2 with code `usage`.
 
-`run_state.py describe` prints the command/field table as JSON on stdout and
-exits 0; it is the machine-readable source for every command's required and
-optional request fields.
+`run_state.py describe` prints the table of commands and fields as JSON on
+stdout and exits 0. It is the machine-readable source of the necessary and
+optional request fields of each command.
 
 Every mutating command except `init` requires `identity` plus
 `expected_revision`; `init` requires `identity`.
@@ -291,8 +297,8 @@ Every mutating command except `init` requires `identity` plus
   continuing. This rule applies to both plan-new and plan-do's fresh-state
   fallback. Never translate progress ticks into durable evidence, rerun
   checked work, or remove completed dependencies to initialize a subset.
-  Existing state remains authoritative; checkbox changes alone do not alter
-  its statuses or the plan digest. Unknown, self-referential, and cyclic step
+  State that already exists remains authoritative; checkbox changes alone do
+  not alter its statuses or the plan digest. Unknown, self-referential, and cyclic step
   dependencies are rejected. Returns `revision`.
 - `show` returns the full state document.
 - `review` appends a review receipt.
@@ -313,18 +319,20 @@ Every mutating command except `init` requires `identity` plus
 - `reconcile-head` reconciles only HEAD, preserves the accepted baseline,
   and invalidates evidence and close-out as described above. Returns
   `revision`.
-- `close` persists the processed checks and, when the result is not `ready`
-  or the checks are not all passed, the reason so that `show` can explain a
-  blocked close-out. A passing `ready` request additionally requires every
-  step durably `done`, an accepted digest matching a clean review, no pending
-  authorization or revalidation, complete passing check evidence, and nonempty
-  final relevant-file hashes. Missing readiness prerequisites are rejected
-  without writing state. The coordinator verifies current plan and file hashes,
+- `close` persists the processed checks. When the result is not `ready`, or the
+  checks are not all passed, it also persists the reason. Then `show` can
+  explain a blocked close-out. A passing `ready` request also needs every
+  step durably `done` and an accepted digest that matches a clean review. It
+  needs no pending authorization or revalidation. It also needs complete
+  passing check evidence and nonempty final relevant-file hashes. `close`
+  rejects a request with missing readiness prerequisites and writes no state.
+  The coordinator verifies current plan and file hashes,
   including the archive receipt under terminal recovery; state identity does
   not move to the archive path.
 
-Loading an existing `ready` result applies the same readiness rule after legacy
-revalidation migration, including recomputing check statuses from their evidence.
+When state loads with a `ready` result that already exists, the load applies
+the same readiness rule after legacy revalidation migration. It recomputes
+check statuses from their evidence.
 An inconsistent result becomes `blocked` in memory, clears its final hashes,
 and reports `readiness invalidated` with the failed prerequisite in `reason`.
 Steps, history and recorded checks are preserved. `show` does not write this
@@ -335,8 +343,8 @@ revision. Malformed state fields or inconsistent review receipts instead return
 ## Amendment operation
 
 - `amend` records a plan change. `criterion_text` maps criterion identifiers
-  to their exact text and is used together with `new_criteria` to decide
-  whether the acceptance baseline changed; a changed baseline parks the
+  to their exact text. `amend` uses it together with `new_criteria` to decide
+  if the acceptance baseline changed. A changed baseline parks the
   proposal in `pending_proposal` until `authorization` approves or rejects
   it.
 
@@ -347,8 +355,8 @@ Stable error codes include `state_exists`, `state_missing`,
 `head_unchanged`, `needs_revalidation`,
 `stale_state`, `owner_active`, `owner_mismatch`,
 `recovery_question_required`, `step_not_pending`, `step_already_running`,
-`step_not_running`, `missing_handback`, `oversized_handback`, `missing_hashes`, `step_not_done`,
-`prior_digest_mismatch`, `unexplained_drift`, `authorization_pending`,
+`step_not_running`, `missing_handback`, `oversized_handback`, `missing_hashes`, `step_not_done`.
+More codes are `prior_digest_mismatch`, `unexplained_drift`, `authorization_pending`,
 `not_authorized`, `review_missing`, `review_stale`, `review_unclean`,
 `unknown_step`, `step_removed`, `no_pending_proposal`, `proposal_mismatch`,
 `unknown_dependency`, `self_dependency`, `cyclic_dependency`,

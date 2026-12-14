@@ -1,7 +1,11 @@
 import json
-import unittest
 from pathlib import Path
+import sys
+import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from _manifest_fixtures import collect_json_versions
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 PLUGINS = REPOSITORY / 'plugins'
@@ -77,16 +81,7 @@ class PackageManifestsTest(unittest.TestCase):
                 self.assertTrue(all(descriptions))
 
     def test_every_manifest_carries_one_lockstep_version(self):
-        versions = {
-            'package.json': json.loads(
-                (REPOSITORY / 'package.json').read_text(encoding='utf-8')
-            )['version'],
-        }
-        for name, entry in self.marketplace_entries().items():
-            versions[f'.claude-plugin/marketplace.json#{name}'] = entry['version']
-        for package in ALL_PLUGINS:
-            for relative, manifest in self.package_manifests(package).items():
-                versions[f'plugins/{package.name}/{relative}'] = manifest['version']
+        versions = collect_json_versions(REPOSITORY)
         self.assertEqual(len(set(versions.values())), 1, versions)
 
     def test_manifest_component_paths_exist(self):
@@ -156,6 +151,11 @@ class PackageManifestsTest(unittest.TestCase):
         for entry in manifest['pi-subagents']['agents']:
             self.assertTrue((REPOSITORY / entry).is_dir(), entry)
         self.assertIn('pi-subagents', manifest['dependencies'])
+
+    def test_stale_package_directories_are_absent(self):
+        for relative in ('code-quality/references', 'code-flow/agents'):
+            with self.subTest(path=f'plugins/{relative}'):
+                self.assertFalse((PLUGINS / relative).exists())
 
 
 if __name__ == '__main__':

@@ -1,0 +1,27 @@
+plugin = "local-guards"
+
+[[groups]]
+event = "PreToolUse"
+
+[groups.matchers]
+claude = "Bash"
+codex = "Bash"
+antigravity = "run_command"
+
+[[groups.hooks]]
+interpreter = "python3"
+script = "scripts/policy-guard.py"
+timeout = 30
+
+[[groups]]
+event = "PreToolUse"
+
+[groups.matchers]
+claude = "Edit|Write"
+codex = "^apply_patch$"
+antigravity = "write_file|edit_file"
+
+[[groups.hooks]]
+interpreter = "python3"
+script = "scripts/policy-guard.py"
+timeout = 15

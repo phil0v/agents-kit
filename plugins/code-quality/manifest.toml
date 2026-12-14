@@ -1,0 +1,14 @@
+name = "code-quality"
+version = "0.1.3"
+description = "Portable code standards and focused backend, frontend, Symfony, and agent-configuration review."
+license = "MIT"
+targets = ["claude", "plugin", "pi"]
+
+[dependencies]
+
+[peer_dependencies]
+
+[plugin.extensions."com.openai".interface]
+displayName = "Code Quality"
+shortDescription = "Review code and apply shared standards"
+longDescription = "Apply shared code design and style standards, and review backend, frontend, Symfony, and agent configuration changes."

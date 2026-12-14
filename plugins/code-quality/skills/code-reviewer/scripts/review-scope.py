@@ -10,8 +10,8 @@ import subprocess
 import sys
 
 DEFAULTS_PATH = Path(__file__).resolve().with_name('review-scope-defaults.json')
-MAX_GROUP_FILES = 12
-MAX_GROUP_LINES = 1500
+MAX_GROUP_FILES = 24
+MAX_GROUP_LINES = 3000
 NUMSTAT_BATCH_MAX_ARGS = 400
 NUMSTAT_BATCH_MAX_BYTES = 65536
 BINARY_SNIFF_BYTES = 8000

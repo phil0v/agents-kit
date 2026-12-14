@@ -3,6 +3,7 @@ from pathlib import Path
 CLIENT_DIRS = {
     'antigravity': Path('agents'),
     'empryo': Path('harnesses/empryo'),
+    'opencode': Path('harnesses/opencode'),
 }
 ANTIGRAVITY_METADATA = {
     'subagent': True,
@@ -26,6 +27,16 @@ EMPRYO_MODES = {
     'plan-reviewer': 'explore',
     'spec-reviewer': 'explore',
 }
+OPENCODE_EDIT_DENY = ({'action': 'edit', 'resource': '*', 'effect': 'deny'},)
+OPENCODE_PERMISSIONS = {
+    'worker': (),
+    'tool-runner': (),
+    'reviewer': OPENCODE_EDIT_DENY,
+    'style-reviewer': OPENCODE_EDIT_DENY,
+    'design-reviewer': OPENCODE_EDIT_DENY,
+    'plan-reviewer': OPENCODE_EDIT_DENY,
+    'spec-reviewer': OPENCODE_EDIT_DENY,
+}
 
 
 def agent_name(role):
@@ -35,7 +46,7 @@ def agent_name(role):
 def form_filename(role, client):
     if client == 'antigravity':
         return f'{role}.md'
-    if client == 'empryo':
+    if client in ('empryo', 'opencode'):
         return f'{agent_name(role)}.md'
     raise ValueError(f'unknown native client: {client}')
 
@@ -55,22 +66,9 @@ def expected_forms(package_root, client, roles):
 
 
 def role_capabilities(profiles):
-    capabilities = {}
-    for role in sorted(profiles.roles):
-        role_sets = {}
-        for harness, config in profiles.harnesses.items():
-            role_config = config['roles'][role]
-            if 'tools' not in role_config:
-                raise ValueError(f'{harness}.{role}: missing tools')
-            role_sets[harness] = list(role_config['tools'])
-        canonical = next(iter(role_sets.values()))
-        for harness, tools in role_sets.items():
-            if tools != canonical:
-                raise ValueError(
-                    f'{role}: capability mismatch in {harness}: {tools} != {canonical}'
-                )
-        capabilities[role] = canonical
-    return capabilities
+    return {
+        role: list(profiles.roles[role]['tools']) for role in sorted(profiles.roles)
+    }
 
 
 def antigravity_fields(profile):
@@ -109,6 +107,23 @@ def empryo_fields(role, capabilities):
         ('mode', empryo_mode(role['name'])),
         ('tools', empryo_tools(role['name'], capabilities)),
     ]
+
+
+def opencode_permissions(role_name):
+    if role_name not in OPENCODE_PERMISSIONS:
+        raise ValueError(f'unknown opencode role: {role_name}')
+    return OPENCODE_PERMISSIONS[role_name]
+
+
+def opencode_fields(role):
+    fields = [
+        ('description', role['description']),
+        ('mode', 'subagent'),
+    ]
+    permissions = opencode_permissions(role['name'])
+    if permissions:
+        fields.append(('permissions', list(permissions)))
+    return fields
 
 
 def is_managed_form(path, client):

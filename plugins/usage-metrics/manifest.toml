@@ -1,0 +1,9 @@
+name = "usage-metrics"
+version = "0.1.3"
+description = "Local usage recorder and report for plugin and workflow events."
+license = "MIT"
+targets = ["claude", "plugin", "pi"]
+
+[dependencies]
+
+[peer_dependencies]

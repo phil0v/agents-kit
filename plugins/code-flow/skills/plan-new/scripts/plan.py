@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import posixpath
 import re
 import stat
 import sys
@@ -270,14 +271,21 @@ def _dedup(diagnostics):
     return unique
 
 
+def _line_backtick_paths(line):
+    paths = []
+    for match in BACKTICK_TOKEN.finditer(line):
+        token = match.group(1)
+        if "/" in token and not any(c.isspace() for c in token):
+            paths.append(PATH_TRAILING_LINE.sub("", token))
+    return paths
+
+
 def _path_tokens(plan):
     tokens = []
     for name, lines in plan["sections"].items():
         for number, line in lines:
-            for match in BACKTICK_TOKEN.finditer(line):
-                token = match.group(1)
-                if "/" in token and not any(c.isspace() for c in token):
-                    tokens.append((name, number, PATH_TRAILING_LINE.sub("", token)))
+            for path in _line_backtick_paths(line):
+                tokens.append((name, number, path))
     for step in plan["steps"]:
         for created in step["creates"]:
             tokens.append(("Steps", step["line"], created))
@@ -1085,6 +1093,85 @@ def cmd_anchors(plan_path, steps_arg, unfinished=False):
     return 0 if not diagnostics else 1
 
 
+def step_owned_paths(step):
+    """Return normalized repository-relative paths owned by a plan step."""
+    raw_paths = list(step.get("creates") or [])
+    anchors = []
+    for raw in step.get("body") or []:
+        _collect_line_anchors(anchors, step.get("id"), raw)
+        raw_paths.extend(_line_backtick_paths(raw))
+    for _sid, path, _line, _quote, _cut in anchors:
+        if path:
+            raw_paths.append(path)
+    return {posixpath.normpath(path) for path in raw_paths if path}
+
+
+def compute_waves(parsed):
+    """Group unfinished steps into parallel waves when dependencies and paths permit."""
+    done = {s["id"] for s in parsed["steps"] if s["done"]}
+    pending = {s["id"]: s for s in parsed["steps"] if not s["done"]}
+    waves = []
+    wave_num = 1
+    while pending:
+        ready = sorted(
+            (
+                step
+                for step in pending.values()
+                if all(dep in done for dep in step["depends_on"])
+            ),
+            key=lambda s: int(s["id"]) if str(s["id"]).isdigit() else str(s["id"]),
+        )
+        if not ready:
+            break
+        chosen = []
+        owned_paths = {}
+        used_paths = set()
+        for step in ready:
+            owned = step_owned_paths(step)
+            if not owned:
+                if not chosen:
+                    chosen.append(step)
+                    owned_paths[str(step["id"])] = []
+                    break
+                continue
+            if not (owned & used_paths):
+                chosen.append(step)
+                owned_paths[str(step["id"])] = sorted(owned)
+                used_paths |= owned
+        waves.append(
+            {
+                "wave": wave_num,
+                "steps": [s["id"] for s in chosen],
+                "parallel": len(chosen) > 1,
+                "owned_paths": owned_paths,
+            }
+        )
+        for step in chosen:
+            done.add(step["id"])
+            pending.pop(step["id"], None)
+        wave_num += 1
+    return waves
+
+
+def cmd_waves(plan_path):
+    parsed, exit_code = _load(plan_path)
+    if exit_code is not None:
+        return exit_code
+    repository = git_toplevel(os.path.dirname(os.path.abspath(plan_path)))
+    diagnostics = _openspec_diagnostics(repository)
+    diagnostics.extend(validate_plan(parsed, repository))
+    waves = compute_waves(parsed) if not diagnostics else []
+    _emit(
+        {
+            "plan": plan_path,
+            "digest": plan_digest(parsed),
+            "waves": waves,
+            "diagnostics": diagnostics,
+        }
+    )
+    return 0 if not diagnostics else 1
+
+
 def cmd_preflight(plan_path, steps_arg):
     parsed, exit_code = _load(plan_path)
     if exit_code is not None:
@@ -1121,7 +1208,7 @@ def main(argv):
     if not argv:
         return _fail(
             "usage",
-            "a command is required: validate, inspect, select, anchors, preflight",
+            "a command is required: validate, inspect, waves, select, anchors, preflight",
         )
     command, rest = argv[0], argv[1:]
     if command == "validate" and len(rest) in (1, 3):
@@ -1131,6 +1218,8 @@ def main(argv):
         return cmd_validate(plan_path, steps_arg)
     if command == "inspect" and len(rest) == 1:
         return cmd_inspect(rest[0])
+    if command == "waves" and len(rest) == 1:
+        return cmd_waves(rest[0])
     if command == "select" and len(rest) <= 1:
         return cmd_select(rest[0] if rest else os.getcwd())
     if command == "anchors" and len(rest) in (1, 2, 3, 4):

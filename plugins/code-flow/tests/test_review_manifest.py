@@ -89,7 +89,11 @@ class ReviewManifestTests(unittest.TestCase):
         self.repo = repo
 
     def cli(self, *arguments):
-        environment = dict(os.environ, AGENTS_HOME=str(self.directory / 'metrics home'))
+        environment = dict(
+            os.environ,
+            AGENTS_HOME=str(self.directory / 'metrics home'),
+            AGENTS_METRICS_DIR=str(self.directory / 'metrics'),
+        )
         environment.pop('AGENTS_RUN_ID', None)
         return subprocess.run(
             [sys.executable, str(SCRIPT), *map(str, arguments)],
@@ -305,7 +309,7 @@ class ReviewManifestTests(unittest.TestCase):
         self.assertIn('round_kind', result['error'])
 
     def test_group_file_limit(self):
-        paths = [f'src/file {number}.py' for number in range(13)]
+        paths = [f'src/file {number}.py' for number in range(25)]
         for path in paths:
             self.write(path, 'base\n')
         self.git('add', '.')
@@ -319,16 +323,16 @@ class ReviewManifestTests(unittest.TestCase):
             acceptance=[self.criterion('A1')],
         )
         result = self.validate(manifest, expected=2)
-        self.assertIn('more than 12 files', result['error'])
+        self.assertIn('more than 24 files', result['error'])
 
     def test_group_line_limit(self):
-        self.write('src/alpha.py', lines(1200))
-        self.write('src/beta.py', lines(400))
+        self.write('src/alpha.py', lines(2400))
+        self.write('src/beta.py', lines(700))
         result = self.validate(self.manifest(), expected=2)
-        self.assertIn('1500', result['error'])
+        self.assertIn('3000', result['error'])
 
     def test_single_oversized_file_gets_its_own_group(self):
-        self.write('src/alpha.py', lines(2000))
+        self.write('src/alpha.py', lines(3500))
         manifest = self.manifest(
             groups=[
                 self.group('g1', ['src/alpha.py']),
@@ -387,7 +391,7 @@ class ReviewManifestTests(unittest.TestCase):
         self.git('add', '.')
         self.git('commit', '-qm', 'Small baseline')
         self.git('branch', 'comparison')
-        self.write('src/alpha.py', lines(1600))
+        self.write('src/alpha.py', lines(3100))
         self.git('add', '.')
         self.git('commit', '-qm', 'Large comparison')
         paths = ['src/alpha.py', 'src/beta.py']
@@ -406,11 +410,11 @@ class ReviewManifestTests(unittest.TestCase):
                     '--',
                     *paths,
                 ]
-                self.assertIn('1500', self.validate(manifest, expected=2)['error'])
-        self.write('src/alpha.py', lines(3200))
+                self.assertIn('3000', self.validate(manifest, expected=2)['error'])
+        self.write('src/alpha.py', lines(6200))
         manifest = self.manifest()
         manifest['groups'][0]['current_diff'] = ['git', 'diff', '--', *paths]
-        self.assertIn('1500', self.validate(manifest, expected=2)['error'])
+        self.assertIn('3000', self.validate(manifest, expected=2)['error'])
         for comparison, expected in (
             ([], 0),
             (['HEAD'], 2),
@@ -443,7 +447,7 @@ class ReviewManifestTests(unittest.TestCase):
     def test_large_deletion_counts_and_single_file_exception(self):
         for path in ('src/alpha.py', 'src/deleted \t"é.txt'):
             with self.subTest(path=path):
-                self.write(path, lines(1601))
+                self.write(path, lines(3101))
                 self.git('add', '.')
                 self.git('commit', '-qm', 'Large deletion baseline')
                 (self.repo / path).unlink()
@@ -453,7 +457,7 @@ class ReviewManifestTests(unittest.TestCase):
                     round_scope=paths,
                     groups=[self.group('g1', paths)],
                 )
-                self.assertIn('1601', self.validate(manifest, expected=2)['error'])
+                self.assertIn('3101', self.validate(manifest, expected=2)['error'])
                 manifest['groups'] = [
                     self.group('g1', [path]),
                     self.group('g2', ['src/beta.py']),
@@ -462,7 +466,7 @@ class ReviewManifestTests(unittest.TestCase):
 
     def test_staged_additions_on_an_unborn_branch(self):
         self.make_unborn_repo()
-        self.write('src/alpha.py', lines(1601))
+        self.write('src/alpha.py', lines(3101))
         self.write('src/beta.py', 'base\n')
         self.git('add', '.')
         manifest = self.manifest()
@@ -474,7 +478,7 @@ class ReviewManifestTests(unittest.TestCase):
                 '--',
                 *manifest['round_scope'],
             ]
-        self.assertIn('1500', self.validate(manifest, expected=2)['error'])
+        self.assertIn('3000', self.validate(manifest, expected=2)['error'])
 
     def test_root_commit_comparison_accepts_the_empty_tree_endpoint(self):
         root_repo = self.directory / 'root-commit'
@@ -483,7 +487,7 @@ class ReviewManifestTests(unittest.TestCase):
         self.repo = root_repo
         self.git('config', 'user.name', 'Manifest Test')
         self.git('config', 'user.email', 'manifest@example.test')
-        self.write('src/alpha.py', lines(1601))
+        self.write('src/alpha.py', lines(3101))
         self.write('src/beta.py', 'base\n')
         self.git('add', '.')
         self.git('commit', '-qm', 'Root commit')
@@ -498,7 +502,7 @@ class ReviewManifestTests(unittest.TestCase):
                 '--',
                 *manifest['round_scope'],
             ]
-        self.assertIn('1602', self.validate(manifest, expected=2)['error'])
+        self.assertIn('3102', self.validate(manifest, expected=2)['error'])
         manifest['groups'][0]['current_diff'] = [
             'git',
             'diff',
@@ -506,7 +510,7 @@ class ReviewManifestTests(unittest.TestCase):
             '--',
             *manifest['round_scope'],
         ]
-        self.assertIn('1602', self.validate(manifest, expected=2)['error'])
+        self.assertIn('3102', self.validate(manifest, expected=2)['error'])
         manifest['groups'] = [
             self.group('g1', ['src/alpha.py']),
             self.group('g2', ['src/beta.py']),
@@ -532,7 +536,7 @@ class ReviewManifestTests(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn('+line 1600', result.stdout)
+            self.assertIn('+line 3100', result.stdout)
 
     def test_literal_group_path_cannot_expand_to_a_directory(self):
         manifest = self.manifest(
@@ -554,20 +558,20 @@ class ReviewManifestTests(unittest.TestCase):
                     round_scope=[path, 'src/beta.py'],
                     groups=[self.group('g1', [path, 'src/beta.py'])],
                 )
-                self.write(path, lines(1499))
+                self.write(path, lines(2999))
                 self.assertTrue(self.validate(manifest)['valid'])
-                self.write(path, lines(1500))
-                self.assertIn('1501', self.validate(manifest, expected=2)['error'])
+                self.write(path, lines(3000))
+                self.assertIn('3001', self.validate(manifest, expected=2)['error'])
                 (self.repo / path).unlink()
                 self.assertTrue(self.validate(manifest)['valid'])
 
     def test_rename_counts_edits_once_under_the_new_path(self):
         old, new = 'src/old name.txt', 'src/new\t"name.txt'
-        self.write(old, lines(2000))
+        self.write(old, lines(4000))
         self.git('add', '.')
         self.git('commit', '-qm', 'Rename baseline')
         self.git('mv', old, new)
-        self.write(new, lines(2000) + lines(1501))
+        self.write(new, lines(4000) + lines(3001))
         sole_unit = self.manifest(
             original_scope=[old, new],
             round_scope=[old, new],
@@ -591,10 +595,10 @@ class ReviewManifestTests(unittest.TestCase):
             groups=[self.group('g1', [old, new, 'src/beta.py'])],
         )
         self.assertIn(
-            '1501 changed lines exceed 1500',
+            '3001 changed lines exceed 3000',
             self.validate(combined, expected=2)['error'],
         )
-        self.write(new, lines(2000) + lines(1497))
+        self.write(new, lines(4000) + lines(2997))
         self.assertTrue(self.validate(combined)['valid'])
 
     def test_diff_configuration_cannot_hide_changes_or_execute_helpers(self):
@@ -609,8 +613,8 @@ class ReviewManifestTests(unittest.TestCase):
         self.git('config', 'core.pager', command)
         self.git('config', 'diff.algorithm', 'histogram')
         self.write('.gitattributes', '*.py diff=hostile\n')
-        self.write('src/alpha.py', lines(1600))
-        self.assertIn('1500', self.validate(self.manifest(), expected=2)['error'])
+        self.write('src/alpha.py', lines(3100))
+        self.assertIn('3000', self.validate(self.manifest(), expected=2)['error'])
         self.assertFalse(marker.exists())
 
     def test_shorthand_and_unicode_revision_comparisons(self):
@@ -619,7 +623,7 @@ class ReviewManifestTests(unittest.TestCase):
         self.git('branch', 'référence')
         self.git('checkout', '-qb', 'working')
         self.git('checkout', '-q', 'référence')
-        self.write('src/alpha.py', lines(1601))
+        self.write('src/alpha.py', lines(3101))
         self.git('add', '.')
         self.git('commit', '-qm', 'Large comparison')
         for comparison in (
@@ -639,19 +643,19 @@ class ReviewManifestTests(unittest.TestCase):
                         '--',
                         *manifest['round_scope'],
                     ]
-                self.assertIn('1500', self.validate(manifest, expected=2)['error'])
+                self.assertIn('3000', self.validate(manifest, expected=2)['error'])
 
     def test_separator_filename_is_a_literal_assigned_path(self):
         self.write('--', 'baseline\n')
         self.git('add', '.')
         self.git('commit', '-qm', 'Separator filename baseline')
-        self.write('--', lines(1601))
+        self.write('--', lines(3101))
         manifest = self.manifest(
             original_scope=['--', 'src/beta.py'],
             round_scope=['--', 'src/beta.py'],
             groups=[self.group('g1', ['--', 'src/beta.py'])],
         )
-        self.assertIn('1500', self.validate(manifest, expected=2)['error'])
+        self.assertIn('3000', self.validate(manifest, expected=2)['error'])
         manifest['groups'] = [
             self.group('g1', ['--']),
             self.group('g2', ['src/beta.py']),
@@ -732,7 +736,7 @@ class ReviewManifestTests(unittest.TestCase):
                 self.assertFalse(marker.exists())
 
     def test_scoped_untracked_counts_full_lines(self):
-        self.write('docs/big.md', lines(1600))
+        self.write('docs/big.md', lines(3100))
         manifest = self.manifest(
             original_scope=['src/alpha.py', 'src/beta.py', 'docs/big.md'],
             round_scope=['src/alpha.py', 'src/beta.py', 'docs/big.md'],
@@ -740,7 +744,7 @@ class ReviewManifestTests(unittest.TestCase):
             groups=[self.group('g1', ['src/alpha.py', 'src/beta.py', 'docs/big.md'])],
         )
         result = self.validate(manifest, expected=2)
-        self.assertIn('1500', result['error'])
+        self.assertIn('3000', result['error'])
         manifest['groups'] = [
             self.group('g1', ['src/alpha.py', 'src/beta.py']),
             self.group('g2', ['docs/big.md']),
@@ -762,18 +766,18 @@ class ReviewManifestTests(unittest.TestCase):
         self.assertIn('reason', result['error'])
 
     def test_every_hunk_counts_toward_the_line_limit(self):
-        self.write('src/alpha.py', lines(1600))
+        self.write('src/alpha.py', lines(3200))
         self.git('add', '.')
         self.git('commit', '-qm', 'large fixture')
         path = self.repo / 'src/alpha.py'
-        modified = [f'line {number}' for number in range(1600)]
-        for number in range(100, 500):
+        modified = [f'line {number}' for number in range(3200)]
+        for number in range(100, 900):
             modified[number] = f'changed {number}'
-        for number in range(1000, 1400):
+        for number in range(1800, 2600):
             modified[number] = f'changed {number}'
         path.write_text('\n'.join(modified) + '\n')
         result = self.validate(self.manifest(), expected=2)
-        self.assertIn('1500', result['error'])
+        self.assertIn('3000', result['error'])
 
     def test_render_is_deterministic_and_complete(self):
         self.write('docs/new file.md', lines(5))
@@ -1058,6 +1062,34 @@ class ReviewManifestTests(unittest.TestCase):
         )
         self.assertEqual(self.validate(manifest)['valid'], True)
 
+    def test_init_allows_a_scope_path_deleted_after_the_review_baseline(self):
+        self.git('add', '.')
+        self.git('commit', '-qm', 'Review baseline')
+        baseline = self.git('rev-parse', 'HEAD').decode().strip()
+        self.git('rm', '-qf', 'src/beta.py')
+        self.git('commit', '-qm', 'Remove beta')
+        manifest = self.init(
+            '--scope-from',
+            json.dumps(['src/alpha.py', 'src/beta.py']),
+            '--round-kind',
+            'initial-correctness',
+            '--group',
+            'g1=src/alpha.py',
+            '--group',
+            'g2=src/beta.py',
+            '--baseline',
+            baseline,
+        )
+        self.assertEqual(
+            [group['paths'] for group in manifest['groups']],
+            [['src/alpha.py'], ['src/beta.py']],
+        )
+        self.assertEqual(
+            manifest['groups'][1]['original_diff'],
+            ['git', 'diff', baseline, '--', 'src/beta.py'],
+        )
+        self.assertEqual(self.validate(manifest)['valid'], True)
+
     def test_init_on_an_unborn_branch_resolves_scope_paths_from_the_index(self):
         self.make_unborn_repo()
         self.write('src/alpha.py', lines(3))
@@ -1078,7 +1110,7 @@ class ReviewManifestTests(unittest.TestCase):
         )
         self.assertEqual(self.validate(manifest)['valid'], True)
 
-    def test_auto_groups_pair_tests_and_group_unpaired_by_directory(self):
+    def test_auto_groups_pair_tests_and_pack_across_directories(self):
         self.write('src/parser.py', lines(30))
         self.write('src/service.py', lines(40))
         self.write('src/service_test.py', lines(12))
@@ -1116,8 +1148,8 @@ class ReviewManifestTests(unittest.TestCase):
         self.assertEqual(owners['src/parser.py'], owners['tests/test_parser.py'])
         self.assertEqual(owners['src/service.py'], owners['src/service_test.py'])
         self.assertEqual(owners['src/alpha.py'], owners['src/beta.py'])
-        self.assertNotEqual(owners['src/alpha.py'], owners['docs/guide.md'])
-        self.assertTrue(all(len(group['paths']) <= 12 for group in manifest['groups']))
+        self.assertEqual(owners['src/alpha.py'], owners['docs/guide.md'])
+        self.assertTrue(all(len(group['paths']) <= 24 for group in manifest['groups']))
         self.assertEqual(
             manifest['scoped_untracked'],
             sorted(
@@ -1130,11 +1162,49 @@ class ReviewManifestTests(unittest.TestCase):
         )
         self.assertEqual(self.validate(manifest)['valid'], True)
 
+    def test_auto_groups_pack_25_directories_into_two_groups(self):
+        paths = [f'dir_{number:02d}/file.py' for number in range(25)]
+        for path in paths:
+            self.write(path, 'content\n')
+        manifest = self.init(
+            '--scope-from',
+            json.dumps(paths),
+            '--round-kind',
+            'initial-correctness',
+            '--auto-groups',
+        )
+        self.assertEqual([len(group['paths']) for group in manifest['groups']], [24, 1])
+        self.assertEqual(
+            [group['paths'] for group in manifest['groups']],
+            [paths[:24], paths[24:]],
+        )
+        self.assertEqual(self.validate(manifest)['valid'], True)
+
+    def test_auto_groups_pack_7_directories_of_1000_lines_into_three_groups(self):
+        paths = [f'dir_{number:02d}/file.py' for number in range(7)]
+        for path in paths:
+            self.write(path, lines(1000))
+        manifest = self.init(
+            '--scope-from',
+            json.dumps(paths),
+            '--round-kind',
+            'initial-correctness',
+            '--auto-groups',
+        )
+        self.assertEqual(
+            [len(group['paths']) for group in manifest['groups']], [3, 3, 1]
+        )
+        self.assertEqual(
+            [group['paths'] for group in manifest['groups']],
+            [paths[:3], paths[3:6], paths[6:]],
+        )
+        self.assertEqual(self.validate(manifest)['valid'], True)
+
     def test_auto_groups_respect_line_limits(self):
-        self.write('src/big.py', lines(1000))
-        self.write('src/huge.py', lines(2000))
-        self.write('src/mid.py', lines(400))
-        self.write('src/small.py', lines(200))
+        self.write('src/big.py', lines(2000))
+        self.write('src/huge.py', lines(3500))
+        self.write('src/mid.py', lines(800))
+        self.write('src/small.py', lines(400))
         manifest = self.init(
             '--scope-from',
             json.dumps(['src/big.py', 'src/huge.py', 'src/mid.py', 'src/small.py']),
@@ -1151,7 +1221,7 @@ class ReviewManifestTests(unittest.TestCase):
         self.assertEqual(self.validate(manifest)['valid'], True)
 
     def test_auto_groups_respect_the_file_limit(self):
-        paths = [f'src/module {number}.py' for number in range(13)]
+        paths = [f'src/module {number}.py' for number in range(25)]
         for path in paths:
             self.write(path, 'content\n')
         manifest = self.init(
@@ -1164,7 +1234,7 @@ class ReviewManifestTests(unittest.TestCase):
             json.dumps([self.criterion_input('A1', paths=['src/module 0.py'])]),
         )
         self.assertEqual(
-            sorted(len(group['paths']) for group in manifest['groups']), [1, 12]
+            sorted(len(group['paths']) for group in manifest['groups']), [1, 24]
         )
         self.assertEqual(self.validate(manifest)['valid'], True)
 
@@ -1211,8 +1281,8 @@ class ReviewManifestTests(unittest.TestCase):
         self.assertIn('g1=src/alpha.py,', result['error'])
 
     def test_init_refuses_explicit_groups_over_the_line_limit(self):
-        self.write('src/alpha.py', lines(1200))
-        self.write('src/beta.py', lines(400))
+        self.write('src/alpha.py', lines(2400))
+        self.write('src/beta.py', lines(700))
         result = self.init(
             '--scope-from',
             json.dumps(['src/alpha.py', 'src/beta.py']),
@@ -1222,7 +1292,7 @@ class ReviewManifestTests(unittest.TestCase):
             'g1=src/alpha.py,src/beta.py',
             expected=2,
         )
-        self.assertIn('1500', result['error'])
+        self.assertIn('3000', result['error'])
 
     def test_init_refuses_acceptance_round_kind_mismatches(self):
         carried = self.criterion_input('A1', evidence=['round 1 reviewer g1: met'])
@@ -1266,7 +1336,8 @@ class ReviewManifestTests(unittest.TestCase):
         self.assertIn('unknown owning group', result['error'])
 
     def test_init_refuses_criterion_paths_spanning_groups(self):
-        self.write('docs/new file.md', lines(5))
+        self.write('docs/new file.md', lines(2000))
+        self.write('src/alpha.py', lines(2000))
         result = self.init(
             '--scope-from',
             json.dumps(['src/alpha.py', 'src/beta.py', 'docs/new file.md']),
@@ -1816,9 +1887,10 @@ class ReviewManifestTests(unittest.TestCase):
         (self.repo / 'moved').mkdir()
         self.git('mv', old, new)
         self.write('src/alpha.py', lines(200))
+        self.write('src/beta.py', lines(2900))
         manifest = self.init(
             '--scope-from',
-            json.dumps([old, new, 'src/alpha.py']),
+            json.dumps([old, new, 'src/alpha.py', 'src/beta.py']),
             '--round-kind',
             'initial-correctness',
             '--auto-groups',
@@ -1827,7 +1899,8 @@ class ReviewManifestTests(unittest.TestCase):
             path: group['id'] for group in manifest['groups'] for path in group['paths']
         }
         self.assertEqual(owners[old], owners[new])
-        self.assertNotEqual(owners[old], owners['src/alpha.py'])
+        self.assertEqual(owners[old], owners['src/alpha.py'])
+        self.assertNotEqual(owners[old], owners['src/beta.py'])
         self.assertEqual(self.validate(manifest)['valid'], True)
 
     def test_current_baseline_and_cached_set_distinct_original_and_current_diffs(self):
@@ -1928,6 +2001,39 @@ class ReviewManifestTests(unittest.TestCase):
             expected=2,
         )
         self.assertIn('duplicate --context-pack', dup['error'])
+
+    def test_auto_groups_pair_tests_with_the_same_package_implementation(self):
+        self.write('pkg_a/scripts/metrics.py', lines(1600))
+        self.write('pkg_b/scripts/_policy/metrics.py', lines(1600))
+        self.write('pkg_a/tests/test_metrics.py', lines(10))
+        scope = [
+            'pkg_a/scripts/metrics.py',
+            'pkg_a/tests/test_metrics.py',
+            'pkg_b/scripts/_policy/metrics.py',
+        ]
+        manifest = self.init(
+            '--scope-from',
+            json.dumps(scope),
+            '--round-kind',
+            'initial-correctness',
+            '--auto-groups',
+            '--acceptance',
+            json.dumps(
+                [self.criterion_input('A1', paths=['pkg_a/tests/test_metrics.py'])]
+            ),
+        )
+        owners = {
+            path: group['id'] for group in manifest['groups'] for path in group['paths']
+        }
+        self.assertEqual(
+            owners['pkg_a/tests/test_metrics.py'],
+            owners['pkg_a/scripts/metrics.py'],
+        )
+        self.assertNotEqual(
+            owners['pkg_a/tests/test_metrics.py'],
+            owners['pkg_b/scripts/_policy/metrics.py'],
+        )
+        self.assertEqual(self.validate(manifest)['valid'], True)
 
     def test_auto_groups_rejects_ambiguous_test_pairing(self):
         self.write('pkg_a/foo.py', 'a = 1\n')

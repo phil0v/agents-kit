@@ -30,10 +30,14 @@ class HookMetricsTests(unittest.TestCase):
         self.work.mkdir()
         self.home = self.root / "agents-home"
         self.home.mkdir()
+        self.metrics_dir = self.root / "metrics"
         self.module = self.root / "module"
         self.module.mkdir()
         self.environment = dict(
-            os.environ, AGENTS_HOME=str(self.home), AGENTS_METRICS_MODULE=""
+            os.environ,
+            AGENTS_HOME=str(self.home),
+            AGENTS_METRICS_DIR=str(self.metrics_dir),
+            AGENTS_METRICS_MODULE="",
         )
         for key in ("AGENTS_METRICS", "AGENTS_RUN_ID", "LOCAL_GUARDS_HOOK_FORMAT"):
             self.environment.pop(key, None)
@@ -115,11 +119,20 @@ class HookMetricsTests(unittest.TestCase):
             return []
         return [json.loads(line) for line in log.read_text().splitlines()]
 
-    def events(self):
-        log = self.home / "metrics" / "usage.jsonl"
-        if not log.exists():
+    def raw_metrics(self, directory=None):
+        target = directory or self.metrics_dir
+        if not target.is_dir():
+            return ""
+        return "".join(
+            path.read_text(encoding="utf-8")
+            for path in sorted(target.glob("usage-*.jsonl"))
+        )
+
+    def events(self, directory=None):
+        raw = self.raw_metrics(directory)
+        if not raw:
             return []
-        return [json.loads(line) for line in log.read_text().splitlines()]
+        return [json.loads(line) for line in raw.splitlines()]
 
     def deny_decision(self, result):
         return json.loads(result.stdout)["hookSpecificOutput"]
@@ -152,7 +165,7 @@ class HookMetricsTests(unittest.TestCase):
 
     def assert_no_recording_side_effects(self):
         self.assertEqual(self.events(), [])
-        self.assertFalse((self.home / "metrics").exists())
+        self.assertFalse(self.metrics_dir.exists())
         self.assertEqual(self.stub_calls("stub"), [])
 
     @unittest.skipUnless(
@@ -164,9 +177,7 @@ class HookMetricsTests(unittest.TestCase):
         events = self.events()
         self.assertEqual([event["event"] for event in events], ["edit-checks"])
         self.assert_jsonl_event(events[0], "edit-checks", "ok")
-        self.assertNotIn(
-            str(self.root), (self.home / "metrics" / "usage.jsonl").read_text()
-        )
+        self.assertNotIn(str(self.root), self.raw_metrics())
 
     def test_cache_layout_prefers_the_highest_numeric_version(self):
         versions = ("0.2.0", "0.10.0", "0.9.0", "preview")
@@ -205,6 +216,7 @@ class HookMetricsTests(unittest.TestCase):
     def test_adjacent_sibling_recorder_is_resolved(self):
         sibling_home = self.root / "sibling-home"
         sibling_home.mkdir()
+        sibling_metrics = self.root / "sibling-metrics"
         result = subprocess.run(
             [sys.executable, str(ROOT / "scripts" / "edit-checks.py")],
             input=json.dumps(
@@ -218,6 +230,7 @@ class HookMetricsTests(unittest.TestCase):
             env=dict(
                 self.environment,
                 AGENTS_HOME=str(sibling_home),
+                AGENTS_METRICS_DIR=str(sibling_metrics),
                 AGENTS_METRICS_MODULE="",
             ),
             text=True,
@@ -226,7 +239,8 @@ class HookMetricsTests(unittest.TestCase):
         )
         self.assertEqual((result.returncode, result.stderr), (0, ""))
         self.assertEqual(self.deny_decision(result)["permissionDecision"], "deny")
-        log = (sibling_home / "metrics" / "usage.jsonl").read_text().splitlines()
+        raw = self.raw_metrics(sibling_metrics)
+        log = raw.splitlines()
         events = [json.loads(line) for line in log]
         self.assertEqual(len(events), 1)
         self.assert_jsonl_event(events[0], "edit-checks", "ok")
@@ -243,7 +257,7 @@ class HookMetricsTests(unittest.TestCase):
         events = self.events()
         self.assertEqual(len(events), 1)
         self.assert_jsonl_event(events[0], "edit-checks", "ok")
-        line = (self.home / "metrics" / "usage.jsonl").read_text()
+        line = self.raw_metrics()
         self.assertNotIn(str(self.root), line)
         self.assertNotIn("hooks.json", line)
 
@@ -264,9 +278,7 @@ class HookMetricsTests(unittest.TestCase):
         events = self.events()
         self.assertEqual(len(events), 1)
         self.assert_jsonl_event(events[0], "edit-checks", "ok")
-        self.assertNotIn(
-            str(self.root), (self.home / "metrics" / "usage.jsonl").read_text()
-        )
+        self.assertNotIn(str(self.root), self.raw_metrics())
 
     @unittest.skipUnless(
         RECORDER.is_file(), "usage-metrics package is not installed alongside"
@@ -279,9 +291,7 @@ class HookMetricsTests(unittest.TestCase):
         events = self.events()
         self.assertEqual(len(events), 1)
         self.assert_jsonl_event(events[0], "edit-checks", "ok")
-        self.assertNotIn(
-            str(self.root), (self.home / "metrics" / "usage.jsonl").read_text()
-        )
+        self.assertNotIn(str(self.root), self.raw_metrics())
 
     @unittest.skipUnless(
         RECORDER.is_file(), "usage-metrics package is not installed alongside"
@@ -294,9 +304,7 @@ class HookMetricsTests(unittest.TestCase):
         events = self.events()
         self.assertEqual(len(events), 1)
         self.assert_jsonl_event(events[0], "edit-checks", "fail")
-        self.assertNotIn(
-            str(self.root), (self.home / "metrics" / "usage.jsonl").read_text()
-        )
+        self.assertNotIn(str(self.root), self.raw_metrics())
 
     @unittest.skipUnless(
         RECORDER.is_file(), "usage-metrics package is not installed alongside"

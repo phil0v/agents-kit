@@ -12,7 +12,7 @@ leak across a seam: DESIGN-ISOLATION-2, DESIGN-ERRORS-4, DESIGN-SMELLS-6
 untestable through its interface: DESIGN-ARCHITECTURE-14, DESIGN-ISOLATION-7
 ```
 
-A lens applies with file evidence when a file in the scope breaks one of its rules and the candidate cites that file and the lines. A lens applies by inference when no cited file shows the break.
+A lens applies with file evidence when a file in the scope breaks one of its rules and the candidate cites it. The citation names the file and the lines. A lens applies by inference when no cited file shows the break.
 
 ## Candidate card
 

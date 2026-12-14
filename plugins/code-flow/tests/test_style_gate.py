@@ -53,6 +53,7 @@ class StyleGateTests(unittest.TestCase):
             PATH=str(self.bin),
             TMPDIR=str(self.tmpdir),
             AGENTS_HOME=str(self.directory / 'metrics home'),
+            AGENTS_METRICS_DIR=str(self.directory / 'metrics'),
         )
 
     def use_stub_path(self):
@@ -1070,6 +1071,150 @@ class StyleGateTests(unittest.TestCase):
             ['/app/node_modules/.bin/eslint', '{relpath}'],
         )
 
+    def test_configured_tool_expands_cpath_and_ignores_strip_prefix(self):
+        docker = self.stub('docker', 'exit 0')
+        (self.repo / '.style-gate.json').write_text(
+            json.dumps(
+                {
+                    'tools': {
+                        'php-cs-fixer': {
+                            'mode': 'format',
+                            'extensions': ['.php'],
+                            'container_root': '/var/www/html/',
+                            'write': [
+                                'docker',
+                                'exec',
+                                'bidder_php',
+                                'php',
+                                '/var/www/html/vendor/bin/php-cs-fixer',
+                                'fix',
+                                '--quiet',
+                                '{cpath}',
+                            ],
+                            'check': [
+                                'docker',
+                                'exec',
+                                'bidder_php',
+                                'php',
+                                '/var/www/html/vendor/bin/php-cs-fixer',
+                                'fix',
+                                '--dry-run',
+                                '--diff',
+                                '{cpath}',
+                            ],
+                        },
+                        'eslint': {
+                            'mode': 'lint',
+                            'extensions': ['.ts'],
+                            'container_root': '/app',
+                            'strip_prefix': 'frontend/',
+                            'write': [
+                                'docker',
+                                'exec',
+                                'bidder_node',
+                                'eslint',
+                                '--fix',
+                                '{relpath}',
+                                '{cpath}',
+                            ],
+                            'check': [
+                                'docker',
+                                'exec',
+                                'bidder_node',
+                                'eslint',
+                                '{relpath}',
+                                '{cpath}',
+                            ],
+                        },
+                    }
+                }
+            )
+        )
+        (self.repo / 'src').mkdir(parents=True)
+        php_target = self.write('src/App.php', '<?php\n')
+        php_entries = list(self.module.entries(php_target, self.repo))
+        expected_php_write = [
+            'docker',
+            'exec',
+            'bidder_php',
+            'php',
+            '/var/www/html/vendor/bin/php-cs-fixer',
+            'fix',
+            '--quiet',
+            '/var/www/html/src/App.php',
+        ]
+        expected_php_check = [
+            'docker',
+            'exec',
+            'bidder_php',
+            'php',
+            '/var/www/html/vendor/bin/php-cs-fixer',
+            'fix',
+            '--dry-run',
+            '--diff',
+            '/var/www/html/src/App.php',
+        ]
+        self.assertEqual([entry.tool for entry in php_entries], ['php-cs-fixer'])
+        self.assertEqual(php_entries[0].command, expected_php_write)
+        self.assertEqual(php_entries[0].check_command, expected_php_check)
+        self.assertEqual(
+            list(self.module.commands(php_target, self.repo)),
+            [expected_php_write],
+        )
+
+        (self.repo / 'frontend/src').mkdir(parents=True)
+        ts_target = self.write('frontend/src/app.ts', 'export {};\n')
+        ts_entries = [
+            entry
+            for entry in self.module.entries(ts_target, self.repo)
+            if entry.tool == 'eslint'
+        ]
+        self.assertEqual(len(ts_entries), 1)
+        self.assertEqual(
+            ts_entries[0].command,
+            [
+                'docker',
+                'exec',
+                'bidder_node',
+                'eslint',
+                '--fix',
+                'src/app.ts',
+                '/app/frontend/src/app.ts',
+            ],
+        )
+        self.assertEqual(
+            ts_entries[0].check_command,
+            [
+                'docker',
+                'exec',
+                'bidder_node',
+                'eslint',
+                'src/app.ts',
+                '/app/frontend/src/app.ts',
+            ],
+        )
+
+        fp_code, fingerprint = self.cli('--fingerprint', '--repo', self.repo)
+        self.assertEqual(fp_code, 0)
+        self.assertEqual(
+            fingerprint['tools']['php-cs-fixer']['path'],
+            str(docker),
+        )
+        write_code, write_report = self.cli('--repo', self.repo, 'src/App.php')
+        self.assertEqual(write_code, 0)
+        self.assertEqual(
+            write_report['files'][0]['tools'][0]['command'],
+            expected_php_write,
+        )
+        check_code, check_report = self.cli(
+            '--repo', self.repo, '--check-only', 'src/App.php'
+        )
+        self.assertEqual(check_code, 0)
+        self.assertEqual(
+            check_report['files'][0]['tools'][0]['command'],
+            expected_php_check,
+        )
+
     def test_multiple_go_files_deduplicate_head_and_package_golangci_lint(self):
         events = self.directory / 'events.log'
         self.stub(
@@ -1432,6 +1577,83 @@ class StyleGateTests(unittest.TestCase):
             ),
             ('empty_write', {'mode': 'format', 'extensions': ['.ts'], 'write': []}),
             ('empty_check', {'mode': 'lint', 'extensions': ['.ts'], 'check': ['   ']}),
+            (
+                'non_string_container_root',
+                {
+                    'mode': 'lint',
+                    'extensions': ['.ts'],
+                    'container_root': 123,
+                    'check': ['docker', 'exec', 'app', 'eslint', '{cpath}'],
+                },
+            ),
+            (
+                'null_container_root',
+                {
+                    'mode': 'lint',
+                    'extensions': ['.ts'],
+                    'container_root': None,
+                    'check': ['docker', 'exec', 'app', 'eslint', '{cpath}'],
+                },
+            ),
+            (
+                'empty_container_root',
+                {
+                    'mode': 'lint',
+                    'extensions': ['.ts'],
+                    'container_root': '',
+                    'check': ['docker', 'exec', 'app', 'eslint', '{cpath}'],
+                },
+            ),
+            (
+                'relative_container_root',
+                {
+                    'mode': 'lint',
+                    'extensions': ['.ts'],
+                    'container_root': 'var/www/html',
+                    'check': ['docker', 'exec', 'app', 'eslint', '{cpath}'],
+                },
+            ),
+            (
+                'slash_only_container_root',
+                {
+                    'mode': 'lint',
+                    'extensions': ['.ts'],
+                    'container_root': '/',
+                    'check': ['docker', 'exec', 'app', 'eslint', '{cpath}'],
+                },
+            ),
+            (
+                'multi_slash_container_root',
+                {
+                    'mode': 'lint',
+                    'extensions': ['.ts'],
+                    'container_root': '///',
+                    'check': ['docker', 'exec', 'app', 'eslint', '{cpath}'],
+                },
+            ),
+            (
+                'cpath_in_check_without_container_root',
+                {
+                    'mode': 'lint',
+                    'extensions': ['.php'],
+                    'check': ['docker', 'exec', 'app', 'phpstan', '{cpath}'],
+                },
+            ),
+            (
+                'cpath_in_write_without_container_root',
+                {
+                    'mode': 'format',
+                    'extensions': ['.php'],
+                    'write': [
+                        'docker',
+                        'exec',
+                        'app',
+                        'php-cs-fixer',
+                        'fix',
+                        '{cpath}',
+                    ],
+                },
+            ),
         ]
         for label, settings in invalid_settings:
             with self.subTest(label=label):

@@ -18,7 +18,7 @@ except ImportError:
     _metrics = None
 
 try:
-    import tomllib
+    import tomllib  # novermin
 except ModuleNotFoundError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:

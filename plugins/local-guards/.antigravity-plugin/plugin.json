@@ -1,6 +1,8 @@
 {
   "name": "local-guards",
-  "version": "0.1.2",
-  "author": {"name": "phil0v"},
-  "description": "Local Git push protection and branch backups."
+  "version": "0.1.3",
+  "author": {
+    "name": "phil0v"
+  },
+  "description": "Local Git push protection, branch backups, and PreToolUse policy guards."
 }

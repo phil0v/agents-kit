@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -19,6 +19,7 @@ SPEC.loader.exec_module(recorder)
 METRICS_ENV_KEYS = (
     'AGENTS_HOME',
     'AGENTS_METRICS',
+    'AGENTS_METRICS_DIR',
     'AGENTS_METRICS_MODULE',
     'AGENTS_RUN_ID',
 )
@@ -34,14 +35,21 @@ class MetricsTestCase(unittest.TestCase):
             os.environ.pop(key, None)
         self.agents_home = Path(tempfile.mkdtemp(prefix='usage-metrics-home-'))
         self.addCleanup(shutil.rmtree, self.agents_home, True)
+        self.metrics_dir = self.agents_home / 'metrics-dir'
         os.environ['AGENTS_HOME'] = str(self.agents_home)
+        os.environ['AGENTS_METRICS_DIR'] = str(self.metrics_dir)
 
     def usage_log(self):
-        return self.agents_home / 'metrics' / 'usage.jsonl'
+        return recorder.usage_log_path()
 
     def recorded_events(self):
-        lines = self.usage_log().read_text(encoding='utf-8').splitlines()
-        return [json.loads(line) for line in lines]
+        if not self.metrics_dir.is_dir():
+            return []
+        events = []
+        for path in sorted(self.metrics_dir.glob('usage-*.jsonl')):
+            for line in path.read_text(encoding='utf-8').splitlines():
+                events.append(json.loads(line))
+        return events
 
     def run_cli(self, arguments):
         return subprocess.run(
@@ -55,7 +63,7 @@ class MetricsTestCase(unittest.TestCase):
     def block_target(self):
         blocker = self.agents_home / 'blocker'
         blocker.write_text('occupied', encoding='utf-8')
-        os.environ['AGENTS_HOME'] = str(blocker / 'nested')
+        os.environ['AGENTS_METRICS_DIR'] = str(blocker / 'nested')
 
 
 class NewRunIdTest(MetricsTestCase):
@@ -114,22 +122,166 @@ class RecordTest(MetricsTestCase):
         self.assertEqual(manifest['round_kind'], 'initial-correctness')
         self.assertEqual(set(plain), EVENT_SCHEMA)
 
-    def test_home_default_applies_when_agents_home_is_unset_or_empty(self):
-        os.environ['AGENTS_HOME'] = ''
+    def test_default_metrics_dir_uses_home_cache_ignoring_agents_home(self):
         os.environ['HOME'] = str(self.agents_home)
+        os.environ['AGENTS_HOME'] = str(self.agents_home / 'custom-agents')
+        os.environ['AGENTS_METRICS_DIR'] = ''
         self.assertTrue(recorder.record('code-flow', 'run-check', 'ok', 1))
-        os.environ.pop('AGENTS_HOME')
+        os.environ.pop('AGENTS_METRICS_DIR')
         self.assertTrue(recorder.record('code-flow', 'run-check', 'ok', 1))
-        default_log = self.agents_home / '.agents' / 'metrics' / 'usage.jsonl'
-        lines = default_log.read_text(encoding='utf-8').splitlines()
+        default_dir = self.agents_home / '.cache' / 'agents-kit' / 'metrics'
+        self.assertEqual(recorder.metrics_dir(), default_dir)
+        files = list(default_dir.glob('usage-*.jsonl'))
+        self.assertEqual(len(files), 1)
+        lines = files[0].read_text(encoding='utf-8').splitlines()
         self.assertEqual(len(lines), 2)
+        self.assertFalse((self.agents_home / 'custom-agents' / 'metrics').exists())
+
+    def test_daily_rotation_uses_utc_calendar_day(self):
+        day_one = datetime(2026, 4, 15, 23, 30, 0, tzinfo=timezone(timedelta(hours=-2)))
+        day_two = datetime(2026, 4, 16, 1, 15, 0, tzinfo=timezone(timedelta(hours=3)))
+        self.assertEqual(
+            recorder.usage_log_path(day_one),
+            self.metrics_dir / 'usage-2026-04-16.jsonl',
+        )
+        self.assertEqual(
+            recorder.usage_log_path(day_two),
+            self.metrics_dir / 'usage-2026-04-15.jsonl',
+        )
+        self.assertEqual(
+            recorder.usage_log_path('2026-04-17T00:05:00Z'),
+            self.metrics_dir / 'usage-2026-04-17.jsonl',
+        )
+        self.assertEqual(
+            recorder.usage_log_path(date(2026, 4, 18)),
+            self.metrics_dir / 'usage-2026-04-18.jsonl',
+        )
+        stamps = iter(
+            [
+                datetime(2026, 4, 15, 23, 59, 59, tzinfo=timezone.utc),
+                datetime(2026, 4, 16, 0, 0, 1, tzinfo=timezone.utc),
+            ]
+        )
+
+        class FixedDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return next(stamps)
+
+        with mock.patch.object(recorder, 'datetime', FixedDateTime):
+            self.assertTrue(recorder.record('code-flow', 'flow:init', 'ok', 0.1))
+            self.assertTrue(recorder.record('code-flow', 'flow:status', 'ok', 0.2))
+        self.assertEqual(
+            [p.name for p in sorted(self.metrics_dir.glob('usage-*.jsonl'))],
+            ['usage-2026-04-15.jsonl', 'usage-2026-04-16.jsonl'],
+        )
+
+    def test_explicit_run_argument_overrides_agents_run_id(self):
+        os.environ['AGENTS_RUN_ID'] = 'env-run'
+        self.assertTrue(
+            recorder.record('code-flow', 'flow:init', 'ok', 0.2, run='explicit-run')
+        )
+        self.assertTrue(recorder.record('code-flow', 'flow:status', 'ok', 0.2))
+        self.assertEqual(
+            [event['run'] for event in self.recorded_events()],
+            ['explicit-run', 'env-run'],
+        )
+        self.assertFalse(recorder.record('code-flow', 'flow:init', 'ok', 0.2, run=''))
+        self.assertFalse(recorder.record('code-flow', 'flow:init', 'ok', 0.2, run=99))
+        self.assertEqual(len(self.recorded_events()), 2)
+
+    def test_new_optional_fields_store_truncate_and_validate(self):
+        long_error = 'e' * 250
+        long_command = 'c' * 230
+        self.assertTrue(
+            recorder.record(
+                'code-flow',
+                'flow:ingest-round',
+                'fail',
+                1.2,
+                run='run-new',
+                mode='full',
+                harness='delta',
+                effort='high',
+                error=long_error,
+                command=long_command,
+                scope_files=12,
+                scope_lines=340,
+                groups=3,
+                dispatch_count=4,
+                tool_calls=17,
+                dispatch_seconds=55.5,
+                dispatch_seconds_max=20,
+                unknown_extra='ignored',
+            )
+        )
+        event = self.recorded_events()[0]
+        self.assertEqual(event['run'], 'run-new')
+        self.assertEqual(event['mode'], 'full')
+        self.assertEqual(event['harness'], 'delta')
+        self.assertEqual(event['effort'], 'high')
+        self.assertEqual(event['error'], 'e' * 200)
+        self.assertEqual(event['command'], 'c' * 200)
+        self.assertEqual(event['scope_files'], 12)
+        self.assertEqual(event['scope_lines'], 340)
+        self.assertEqual(event['groups'], 3)
+        self.assertEqual(event['dispatch_count'], 4)
+        self.assertEqual(event['tool_calls'], 17)
+        self.assertEqual(event['dispatch_seconds'], 55.5)
+        self.assertEqual(event['dispatch_seconds_max'], 20.0)
+        self.assertNotIn('unknown_extra', event)
+
+        invalid_kwargs = [
+            {'mode': ''},
+            {'mode': True},
+            {'mode': 1},
+            {'harness': ''},
+            {'harness': False},
+            {'harness': 2},
+            {'effort': ''},
+            {'effort': True},
+            {'effort': 3},
+            {'error': ''},
+            {'error': 123},
+            {'command': ''},
+            {'command': ['ls']},
+            {'scope_files': -1},
+            {'scope_files': True},
+            {'scope_files': 1.5},
+            {'scope_lines': -2},
+            {'groups': False},
+            {'dispatch_count': -1},
+            {'tool_calls': -1},
+            {'tool_calls': True},
+            {'tool_calls': False},
+            {'tool_calls': 1.5},
+            {'tool_calls': '5'},
+            {'dispatch_seconds': -0.1},
+            {'dispatch_seconds': float('nan')},
+            {'dispatch_seconds': float('inf')},
+            {'dispatch_seconds': True},
+            {'dispatch_seconds_max': -1.0},
+            {'dispatch_seconds_max': float('-inf')},
+            {'dispatch_seconds_max': 'fast'},
+            {'dispatch_seconds_max': 10**400},
+        ]
+        for kwargs in invalid_kwargs:
+            with self.subTest(kwargs=kwargs):
+                self.assertFalse(
+                    recorder.record('code-flow', 'flow:init', 'ok', 0.1, **kwargs)
+                )
+        self.assertEqual(len(self.recorded_events()), 1)
+        self.assertTrue(
+            recorder.record('code-flow', 'flow:init', 'ok', 0.1, tool_calls=0)
+        )
+        self.assertEqual(self.recorded_events()[1]['tool_calls'], 0)
 
 
 class RecordNoopTest(MetricsTestCase):
     def test_metrics_off_disables_recording_entirely(self):
         os.environ['AGENTS_METRICS'] = 'off'
         self.assertFalse(recorder.record('code-flow', 'run-check', 'ok', 1))
-        self.assertFalse((self.agents_home / 'metrics').exists())
+        self.assertFalse(self.metrics_dir.exists())
 
     def test_unwritable_target_is_a_silent_noop(self):
         self.block_target()
@@ -341,12 +493,315 @@ class RecordCliTest(MetricsTestCase):
                 '--role',
                 '',
             ],
+            [
+                'record',
+                '--plugin',
+                'code-flow',
+                '--event',
+                'flow:init',
+                '--status',
+                'ok',
+                '--seconds',
+                '1',
+                '--mode',
+                '',
+            ],
+            [
+                'record',
+                '--plugin',
+                'code-flow',
+                '--event',
+                'flow:init',
+                '--status',
+                'ok',
+                '--seconds',
+                '1',
+                '--harness',
+                '',
+            ],
+            [
+                'record',
+                '--plugin',
+                'code-flow',
+                '--event',
+                'flow:init',
+                '--status',
+                'ok',
+                '--seconds',
+                '1',
+                '--effort',
+                '',
+            ],
+            [
+                'record',
+                '--plugin',
+                'code-flow',
+                '--event',
+                'flow:init',
+                '--status',
+                'ok',
+                '--seconds',
+                '1',
+                '--tool-calls',
+                '-1',
+            ],
         )
         for arguments in cases:
             with self.subTest(arguments=arguments):
                 result = self.run_cli(arguments)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertFalse(self.usage_log().exists())
+
+    def test_outcome_fields_record_via_api_and_cli_and_reject_invalid_types(self):
+        self.assertTrue(
+            recorder.record(
+                'code-flow',
+                'flow:ingest-round',
+                'ok',
+                1.5,
+                outcome='fix',
+                findings_critical=1,
+                findings_major=2,
+                findings_minor=0,
+                retries=1,
+            )
+        )
+        res = self.run_cli(
+            [
+                'record',
+                '--plugin',
+                'local-guards',
+                '--event',
+                'policy-guard',
+                '--status',
+                'ok',
+                '--seconds',
+                '0.2',
+                '--outcome',
+                'deny',
+                '--findings-critical',
+                '3',
+                '--findings-major',
+                '4',
+                '--findings-minor',
+                '5',
+                '--retries',
+                '2',
+            ]
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        events = self.recorded_events()
+        self.assertEqual(len(events), 2)
+        self.assertEqual(events[0]['outcome'], 'fix')
+        self.assertEqual(events[0]['findings_critical'], 1)
+        self.assertEqual(events[0]['findings_major'], 2)
+        self.assertEqual(events[0]['findings_minor'], 0)
+        self.assertEqual(events[0]['retries'], 1)
+        self.assertEqual(events[1]['outcome'], 'deny')
+        self.assertEqual(events[1]['findings_critical'], 3)
+        self.assertEqual(events[1]['findings_major'], 4)
+        self.assertEqual(events[1]['findings_minor'], 5)
+        self.assertEqual(events[1]['retries'], 2)
+
+        self.assertFalse(
+            recorder.record('code-flow', 'flow', 'ok', 1.0, findings_major=True)
+        )
+        self.assertFalse(recorder.record('code-flow', 'flow', 'ok', 1.0, retries=-1))
+        self.assertFalse(recorder.record('code-flow', 'flow', 'ok', 1.0, outcome=''))
+        self.assertEqual(len(self.recorded_events()), 2)
+
+    def test_cli_records_run_and_new_fields_with_truncation(self):
+        os.environ['AGENTS_RUN_ID'] = 'env-ignored'
+        res = self.run_cli(
+            [
+                'record',
+                '--plugin',
+                'code-flow',
+                '--event',
+                'flow:prepare-round',
+                '--status',
+                'fail',
+                '--seconds',
+                '0.75',
+                '--run',
+                'cli-run-9',
+                '--error',
+                'x' * 250,
+                '--command',
+                'y' * 220,
+                '--scope-files',
+                '8',
+                '--scope-lines',
+                '160',
+                '--groups',
+                '2',
+                '--dispatch-count',
+                '3',
+                '--tool-calls',
+                '14',
+                '--mode',
+                'fast',
+                '--harness',
+                'delta',
+                '--effort',
+                'medium',
+                '--dispatch-seconds',
+                '19.5',
+                '--dispatch-seconds-max',
+                '8.25',
+            ]
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        event = self.recorded_events()[0]
+        self.assertEqual(event['run'], 'cli-run-9')
+        self.assertEqual(event['mode'], 'fast')
+        self.assertEqual(event['harness'], 'delta')
+        self.assertEqual(event['effort'], 'medium')
+        self.assertEqual(event['error'], 'x' * 200)
+        self.assertEqual(event['command'], 'y' * 200)
+        self.assertEqual(event['scope_files'], 8)
+        self.assertEqual(event['scope_lines'], 160)
+        self.assertEqual(event['groups'], 2)
+        self.assertEqual(event['dispatch_count'], 3)
+        self.assertEqual(event['tool_calls'], 14)
+        self.assertEqual(event['dispatch_seconds'], 19.5)
+        self.assertEqual(event['dispatch_seconds_max'], 8.25)
+
+
+class MigrateCliTest(MetricsTestCase):
+    def write_legacy_log(self, lines, path=None):
+        target = path or (self.agents_home / 'metrics' / 'usage.jsonl')
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(''.join(line + '\n' for line in lines), encoding='utf-8')
+        return target
+
+    def test_migrate_splits_by_utc_day_skips_bad_lines_and_preserves_source(self):
+        lines = [
+            json.dumps(
+                {
+                    'ts': '2026-04-10T23:30:00-02:00',
+                    'run': 'r1',
+                    'plugin': 'code-flow',
+                    'event': 'flow:init',
+                    'status': 'ok',
+                    'seconds': 0.1,
+                }
+            ),
+            json.dumps(
+                {
+                    'ts': '2026-04-10T12:00:00Z',
+                    'run': 'r2',
+                    'plugin': 'local-guards',
+                    'event': 'policy-guard',
+                    'status': 'ok',
+                    'seconds': 0.2,
+                }
+            ),
+            'not-json',
+            json.dumps([1, 2, 3]),
+            json.dumps({'run': 'missing-ts', 'plugin': 'code-flow'}),
+            json.dumps({'ts': 'not-a-timestamp', 'run': 'bad-ts'}),
+            json.dumps(
+                {
+                    'ts': '2026-04-11T05:00:00+00:00',
+                    'run': 'r3',
+                    'plugin': 'code-flow',
+                    'event': 'flow:status',
+                    'status': 'ok',
+                    'seconds': 0.3,
+                }
+            ),
+        ]
+        legacy = self.write_legacy_log(lines)
+        before_bytes = legacy.read_bytes()
+
+        res = self.run_cli(['migrate'])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        summary = json.loads(res.stdout)
+        self.assertEqual(
+            summary,
+            {
+                'migrated': 3,
+                'skipped': 4,
+                'files': 2,
+                'target': str(self.metrics_dir),
+            },
+        )
+        self.assertEqual(legacy.read_bytes(), before_bytes)
+        day10 = (
+            (self.metrics_dir / 'usage-2026-04-10.jsonl')
+            .read_text(encoding='utf-8')
+            .splitlines()
+        )
+        day11 = (
+            (self.metrics_dir / 'usage-2026-04-11.jsonl')
+            .read_text(encoding='utf-8')
+            .splitlines()
+        )
+        self.assertEqual([json.loads(line)['run'] for line in day10], ['r2'])
+        self.assertEqual([json.loads(line)['run'] for line in day11], ['r1', 'r3'])
+
+    def test_migrate_refuses_existing_daily_files_unless_forced(self):
+        legacy = self.write_legacy_log(
+            [
+                json.dumps(
+                    {
+                        'ts': '2026-04-10T10:00:00+00:00',
+                        'run': 'r-new',
+                        'plugin': 'code-flow',
+                        'event': 'flow:init',
+                        'status': 'ok',
+                        'seconds': 0.1,
+                    }
+                )
+            ],
+            path=self.agents_home / 'legacy.jsonl',
+        )
+        custom_target = self.agents_home / 'migrated'
+        custom_target.mkdir()
+        existing = custom_target / 'usage-2026-04-10.jsonl'
+        existing.write_text(
+            json.dumps(
+                {
+                    'ts': '2026-04-10T09:00:00+00:00',
+                    'run': 'r-existing',
+                    'plugin': 'code-flow',
+                    'event': 'flow:init',
+                    'status': 'ok',
+                    'seconds': 0.1,
+                }
+            )
+            + '\n',
+            encoding='utf-8',
+        )
+
+        refused = self.run_cli(
+            ['migrate', '--from', str(legacy), '--to', str(custom_target)]
+        )
+        self.assertEqual(refused.returncode, 2)
+        self.assertTrue(refused.stderr.strip())
+        self.assertEqual(len(existing.read_text(encoding='utf-8').splitlines()), 1)
+
+        forced = self.run_cli(
+            ['migrate', '--from', str(legacy), '--to', str(custom_target), '--force']
+        )
+        self.assertEqual(forced.returncode, 0, forced.stderr)
+        summary = json.loads(forced.stdout)
+        self.assertEqual(summary['migrated'], 1)
+        self.assertEqual(summary['skipped'], 0)
+        self.assertEqual(summary['files'], 1)
+        self.assertEqual(summary['target'], str(custom_target))
+        runs = [
+            json.loads(line)['run']
+            for line in existing.read_text(encoding='utf-8').splitlines()
+        ]
+        self.assertEqual(runs, ['r-existing', 'r-new'])
+
+    def test_migrate_missing_source_exits_one(self):
+        missing = self.agents_home / 'does-not-exist.jsonl'
+        res = self.run_cli(['migrate', '--from', str(missing)])
+        self.assertEqual(res.returncode, 1)
+        self.assertIn(str(missing), res.stderr)
 
 
 if __name__ == '__main__':

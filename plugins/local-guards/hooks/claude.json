@@ -6,12 +6,18 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/deny-git-push.sh\""
-          },
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/policy-guard.py\"",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/backup-ref.sh\"",
-            "timeout": 30
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/policy-guard.py\"",
+            "timeout": 15
           }
         ]
       }

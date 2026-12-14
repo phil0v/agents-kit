@@ -3,11 +3,12 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-EXTENSION = ROOT / "extensions" / "claude-code-hooks.ts"
+EXTENSION = ROOT / "extensions" / "local-guards.ts"
 
 
 def find_strip_types_node():
@@ -137,22 +138,22 @@ console.log(JSON.stringify({{ allowed: allowed ?? null, denied }}));
         plugin = self.root / "mock-plugin"
         (plugin / "extensions").mkdir(parents=True)
         (plugin / "scripts").mkdir(parents=True)
-        copied = plugin / "extensions" / "claude-code-hooks.ts"
+        copied = plugin / "extensions" / "local-guards.ts"
         shutil.copy2(EXTENSION, copied)
 
-        (plugin / "scripts" / "deny-git-push.sh").write_text(
-            "#!/usr/bin/env bash\n"
-            'printf \'{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"early"}}\\n\'\n'
-            "exit 0\n"
+        (plugin / "scripts" / "policy-guard-early.py").write_text(
+            "import json, sys\n"
+            "print(json.dumps({'decision': 'deny', 'reason': 'early'}))\n"
+            "sys.exit(0)\n"
         )
-        (plugin / "scripts" / "backup-ref.sh").write_text(
-            "#!/usr/bin/env bash\nexec sleep 5\n"
+        (plugin / "scripts" / "policy-guard-slow.py").write_text(
+            "import time\ntime.sleep(5)\n"
         )
         epipe_and_timeout = f"""
-import {{ runHook }} from {json.dumps(copied.as_uri())};
+import {{ runGuard }} from {json.dumps(copied.as_uri())};
 const bigPayload = {{ command: "x".repeat(1500000) }};
-const early = await runHook("deny-git-push.sh", bigPayload, {json.dumps(str(self.work))}, 5000);
-const timedOut = await runHook("backup-ref.sh", {{ command: "noop" }}, {json.dumps(str(self.work))}, 50);
+const early = await runGuard("policy-guard-early.py", bigPayload, {json.dumps(str(self.work))}, 5000);
+const timedOut = await runGuard("policy-guard-slow.py", {{ command: "noop" }}, {json.dumps(str(self.work))}, 50);
 console.log(JSON.stringify({{ early, timedOut }}));
 """
         result = self.run_node(epipe_and_timeout, extension_path=copied)
@@ -163,13 +164,19 @@ console.log(JSON.stringify({{ early, timedOut }}));
         self.assertTrue(data["timedOut"]["timedOut"])
         self.assertEqual(data["timedOut"]["code"], 1)
 
-        (plugin / "scripts" / "backup-ref.sh").write_text(
-            "#!/usr/bin/env bash\nexit 0\n"
-        )
-        for stdout_body in ("not-json\n", '{"decision":"allow"}\n', "{}\n"):
+        for stdout_body, expected_word in (
+            ("not-json\n", "malformed"),
+            ("{}\n", "malformed"),
+            ('{"decision":"unknown"}\n', "malformed"),
+            (
+                '{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"claude"}}\n',
+                "malformed",
+            ),
+            ("", "empty"),
+        ):
             with self.subTest(stdout_body=stdout_body):
-                (plugin / "scripts" / "deny-git-push.sh").write_text(
-                    f"#!/usr/bin/env bash\nprintf '%s' {json.dumps(stdout_body)}\nexit 0\n"
+                (plugin / "scripts" / "policy-guard.py").write_text(
+                    f"import sys\nsys.stdout.write({stdout_body!r})\n"
                 )
                 malformed = f"""
 import register from {json.dumps(copied.as_uri())};
@@ -182,4 +189,83 @@ console.log(JSON.stringify(res ?? null));
                 self.assertEqual(checked.returncode, 0, checked.stderr)
                 decision = json.loads(checked.stdout)
                 self.assertTrue(decision["block"])
-                self.assertIn("malformed", decision["reason"])
+                self.assertIn(expected_word, decision["reason"])
+
+    def test_pi_fallback_paths_emit_valid_decision_json(self):
+        tools = self.root / "minimal-tools"
+        tools.mkdir()
+        (tools / "git").symlink_to(shutil.which("git"))
+        (tools / "python3").symlink_to(sys.executable)
+        minimal_env = dict(self.environment, PATH=str(tools))
+        script_path = ROOT / "scripts" / "policy-guard.py"
+
+        for command in ("git push origin main", "git merge feature"):
+            denied = subprocess.run(
+                [sys.executable, str(script_path), "--pi"],
+                cwd=self.work,
+                env=minimal_env,
+                input=json.dumps(
+                    {
+                        "cwd": str(self.work),
+                        "toolName": "bash",
+                        "input": {"command": command},
+                    }
+                ),
+                text=True,
+                capture_output=True,
+                timeout=10,
+            )
+            self.assertEqual(denied.returncode, 0, denied.stderr)
+            self.assertEqual(json.loads(denied.stdout)["decision"], "deny")
+
+        allowed = subprocess.run(
+            [sys.executable, str(script_path), "--pi"],
+            cwd=self.work,
+            env=minimal_env,
+            input=json.dumps(
+                {
+                    "cwd": str(self.work),
+                    "toolName": "bash",
+                    "input": {"command": "ls -la"},
+                }
+            ),
+            text=True,
+            capture_output=True,
+            timeout=10,
+        )
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+        self.assertEqual(json.loads(allowed.stdout), {"decision": "allow"})
+
+        invalid = subprocess.run(
+            [sys.executable, str(script_path), "--pi"],
+            cwd=self.work,
+            env=self.environment,
+            input="{bad json",
+            text=True,
+            capture_output=True,
+            timeout=10,
+        )
+        self.assertEqual(invalid.returncode, 0, invalid.stderr)
+        self.assertEqual(json.loads(invalid.stdout)["decision"], "deny")
+
+    def test_register_guards_blocks_secret_write_and_destructive_rm(self):
+        fake_key = "AKIA" + "IOSFODNN7EXAMPLE"
+        script = f"""
+import register from {json.dumps(EXTENSION.as_uri())};
+let handler;
+register({{ on(name, fn) {{ if (name === "tool_call") handler = fn; }} }});
+const ctx = {{ cwd: {json.dumps(str(self.work))} }};
+const rmRoot = await handler({{ toolName: "bash", input: {{ command: "rm -rf /" }} }}, ctx);
+const rmSafe = await handler({{ toolName: "bash", input: {{ command: "rm -rf ./dist" }} }}, ctx);
+const secretWrite = await handler({{ toolName: "write", input: {{ path: "cfg.env", content: "KEY={fake_key}" }} }}, ctx);
+const safeWrite = await handler({{ toolName: "write", input: {{ path: "README.md", content: "hello" }} }}, ctx);
+console.log(JSON.stringify({{ rmRoot, rmSafe: rmSafe ?? null, secretWrite, safeWrite: safeWrite ?? null }}));
+"""
+        result = self.run_node(script)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = json.loads(result.stdout)
+        self.assertTrue(output["rmRoot"]["block"])
+        self.assertIsNone(output["rmSafe"])
+        self.assertTrue(output["secretWrite"]["block"])
+        self.assertNotIn(fake_key, output["secretWrite"]["reason"])
+        self.assertIsNone(output["safeWrite"])

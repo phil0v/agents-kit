@@ -632,6 +632,344 @@ class ContextPackTests(unittest.TestCase):
                 self.assertEqual(2, result.returncode)
                 self.assertIn('error', json.loads(result.stdout))
 
+    def test_include_standards_attaches_recommendations_only_when_requested(self):
+        without_flag = json.loads(self.pack('--format', 'json', 'src/alpha.py'))
+        self.assertNotIn('recommended_standards', without_flag)
+
+        with_flag = json.loads(
+            self.pack('--format', 'json', '--include-standards', 'src/alpha.py')
+        )
+        stds = {item['standard'] for item in with_flag['recommended_standards']}
+        self.assertTrue({'python.md', 'code-design.md', 'code-style.md'} <= stds)
+
+    def test_include_standards_text_format_and_custom_standards_dir(self):
+        text_output = self.pack(
+            '--format', 'text', '--include-standards', 'src/alpha.py'
+        )
+        self.assertIn('recommended_standards:', text_output)
+        self.assertIn('python.md:', text_output)
+
+        custom_dir = Path(self.temporary.name) / 'custom-standards'
+        custom_dir.mkdir()
+        (custom_dir / 'python.md').write_text('# Python\n', encoding='utf-8')
+        filtered = json.loads(
+            self.pack(
+                '--format',
+                'json',
+                '--include-standards',
+                '--standards-dir',
+                str(custom_dir),
+                'src/alpha.py',
+            )
+        )
+        self.assertEqual(
+            [item['standard'] for item in filtered['recommended_standards']],
+            ['python.md'],
+        )
+
+    def test_slice_standards_emits_only_when_requested(self):
+        self.write(
+            'src/service.py',
+            'import subprocess\n\nasync def run():\n    try:\n        return 1\n    except ValueError:\n        return 0\n',
+        )
+        without_flag = json.loads(self.pack('--format', 'json', 'src/service.py'))
+        self.assertNotIn('sliced_standards', without_flag)
+        self.assertNotIn('sliced_standards:', self.pack('src/service.py'))
+
+    def test_slice_standards_prioritizes_signals_and_renders_text(self):
+        self.write(
+            'src/service.py',
+            'import subprocess\n\nasync def run():\n    try:\n        return 1\n    except ValueError:\n        return 0\n',
+        )
+        std_dir = Path(self.temporary.name) / 'slice-standards'
+        std_dir.mkdir()
+        (std_dir / 'python.md').write_text(
+            '# Python\n\n'
+            'Intro overview.\n\n'
+            '## Formatting\n\nKeep lines short.\n\n'
+            '## Concurrency & Async\n\nAwait async operations carefully.\n\n'
+            '## Security & Subprocesses\n\nNever pass untrusted input to subprocess.\n',
+            encoding='utf-8',
+        )
+        (std_dir / 'code-design.md').write_text(
+            '# Code design\n\n## Errors\n\nHandle errors explicitly.\n',
+            encoding='utf-8',
+        )
+
+        sliced_json = json.loads(
+            self.pack(
+                '--format',
+                'json',
+                '--slice-standards',
+                '--standards-dir',
+                str(std_dir),
+                'src/service.py',
+            )
+        )
+        self.assertNotIn('recommended_standards', sliced_json)
+        sliced = sliced_json['sliced_standards']
+        self.assertEqual(sliced['selected_standards'], ['python.md', 'code-design.md'])
+        self.assertEqual(sliced['signals'], ['async', 'errors', 'security'])
+        self.assertFalse(sliced['truncated'])
+        self.assertEqual(
+            [
+                (section['standard'], section['heading'])
+                for section in sliced['sections'][:3]
+            ],
+            [
+                ('python.md', 'Concurrency & Async'),
+                ('python.md', 'Security & Subprocesses'),
+                ('code-design.md', 'Errors'),
+            ],
+        )
+
+        sliced_text = self.pack(
+            '--format',
+            'text',
+            '--include-standards',
+            '--slice-standards',
+            '--standards-dir',
+            str(std_dir),
+            'src/service.py',
+        )
+        self.assertIn('recommended_standards:', sliced_text)
+        self.assertIn('sliced_standards:', sliced_text)
+        self.assertIn('selected_standards: python.md, code-design.md', sliced_text)
+        self.assertIn('signals: async, errors, security', sliced_text)
+        self.assertIn('### python.md :: Concurrency & Async', sliced_text)
+        self.assertIn('### code-design.md :: Errors', sliced_text)
+
+    def test_max_standard_bytes_truncates_sliced_standards(self):
+        budget = 220
+        self.write('src/async_worker.py', 'async def work():\n    await step()\n')
+        std_dir = Path(self.temporary.name) / 'budget-standards'
+        std_dir.mkdir()
+        (std_dir / 'python.md').write_text(
+            '# Python\n\n'
+            '## Concurrency & Async\n\n' + ('Await carefully. ' * 20) + '\n\n'
+            '## Extra\n\n' + ('Extra prose. ' * 30) + '\n',
+            encoding='utf-8',
+        )
+
+        truncated_json = json.loads(
+            self.pack(
+                '--format',
+                'json',
+                '--slice-standards',
+                '--max-standard-bytes',
+                str(budget),
+                '--standards-dir',
+                str(std_dir),
+                'src/async_worker.py',
+            )
+        )
+        sliced = truncated_json['sliced_standards']
+        self.assertTrue(sliced['truncated'])
+        self.assertEqual(len(sliced['sections']), 1)
+        self.assertEqual(sliced['sections'][0]['heading'], 'Concurrency & Async')
+        body = sliced['sections'][0]['body']
+        self.assertTrue(body.endswith('\n... truncated'), body)
+        self.assertLessEqual(len(body.encode('utf-8')), budget)
+
+        truncated_text = self.pack(
+            '--format',
+            'text',
+            '--slice-standards',
+            '--max-standard-bytes',
+            str(budget),
+            '--standards-dir',
+            str(std_dir),
+            'src/async_worker.py',
+        )
+        self.assertIn('... truncated to max-standard-bytes', truncated_text)
+
+    def test_default_max_standard_bytes_keeps_12kb_whole_and_truncates_over_16kb(self):
+        self.write('src/worker.py', 'def work():\n    return 1\n')
+        small_dir = Path(self.temporary.name) / 'standards-12kb'
+        small_dir.mkdir()
+        body_12kb = 'Keep modules small.\n' * 600
+        self.assertGreater(len(body_12kb.encode('utf-8')), 11500)
+        self.assertLess(len(body_12kb.encode('utf-8')), 13000)
+        (small_dir / 'code-design.md').write_text(
+            f'## Core Principles\n\n{body_12kb}\n',
+            encoding='utf-8',
+        )
+        whole = json.loads(
+            self.pack(
+                '--format',
+                'json',
+                '--slice-standards',
+                '--standards-dir',
+                str(small_dir),
+                'src/worker.py',
+            )
+        )
+        self.assertFalse(whole['sliced_standards']['truncated'])
+        self.assertEqual(len(whole['sliced_standards']['sections']), 1)
+        self.assertIn(
+            body_12kb.strip(), whole['sliced_standards']['sections'][0]['body']
+        )
+
+        large_dir = Path(self.temporary.name) / 'standards-over-16kb'
+        large_dir.mkdir()
+        body_18kb = 'Keep modules small.\n' * 950
+        self.assertGreater(len(body_18kb.encode('utf-8')), 17000)
+        (large_dir / 'code-design.md').write_text(
+            f'## Core Principles\n\n{body_18kb}\n',
+            encoding='utf-8',
+        )
+        clipped = json.loads(
+            self.pack(
+                '--format',
+                'json',
+                '--slice-standards',
+                '--standards-dir',
+                str(large_dir),
+                'src/worker.py',
+            )
+        )
+        self.assertTrue(clipped['sliced_standards']['truncated'])
+        self.assertTrue(
+            clipped['sliced_standards']['sections'][0]['body'].endswith(
+                '\n... truncated'
+            )
+        )
+
+    def test_max_standard_bytes_rejects_non_positive(self):
+        self.write('src/async_worker.py', 'async def work():\n    await step()\n')
+        for value in ('0', '-1'):
+            with self.subTest(value=value):
+                invalid = self.cli(
+                    '--slice-standards',
+                    '--max-standard-bytes',
+                    value,
+                    'src/async_worker.py',
+                )
+                self.assertEqual(2, invalid.returncode)
+                self.assertIn('error', json.loads(invalid.stdout))
+
+    def test_json_output_bounds_oversized_sliced_standards(self):
+        self.write('src/async_worker.py', 'async def work():\n    await step()\n')
+        cases = (
+            (
+                'multiple_sections',
+                '# Python\n\n'
+                '## Concurrency & Async\n\n' + ('Await carefully. ' * 2000) + '\n\n'
+                '## Formatting\n\n' + ('Keep lines short. ' * 2000) + '\n\n'
+                '## Extra\n\n' + ('Extra prose. ' * 2000) + '\n',
+                ['Concurrency & Async', 'Overview'],
+            ),
+            (
+                'single_oversized_section',
+                '# Python\n\n'
+                '## Concurrency & Async\n\n' + ('Await carefully. ' * 4500) + '\n',
+                [],
+            ),
+        )
+        for label, markdown, expected_headings in cases:
+            with self.subTest(case=label):
+                std_dir = Path(self.temporary.name) / f'oversized-{label}'
+                std_dir.mkdir()
+                (std_dir / 'python.md').write_text(markdown, encoding='utf-8')
+                output = self.pack(
+                    '--format',
+                    'json',
+                    '--slice-standards',
+                    '--max-standard-bytes',
+                    '200000',
+                    '--standards-dir',
+                    str(std_dir),
+                    'src/async_worker.py',
+                )
+                self.assertLessEqual(len(output.encode('utf-8')), 65536)
+                payload = json.loads(output)
+                sliced = payload['sliced_standards']
+                self.assertTrue(sliced['truncated'])
+                self.assertEqual(
+                    [section['heading'] for section in sliced['sections']],
+                    expected_headings,
+                )
+                self.assertEqual(
+                    [entry['path'] for entry in payload['files']],
+                    ['src/async_worker.py'],
+                )
+                self.assertNotIn('omitted_files', payload)
+
+    def test_json_output_omits_files_after_emptying_sliced_sections(self):
+        self.write('src/async_worker.py', 'async def work():\n    await step()\n')
+        std_dir = Path(self.temporary.name) / 'combined-overflow'
+        std_dir.mkdir()
+        (std_dir / 'python.md').write_text(
+            '# Python\n\n'
+            '## Concurrency & Async\n\n' + ('Await carefully. ' * 1200) + '\n',
+            encoding='utf-8',
+        )
+        relative = 'docs/' + ('a' * 200) + '.txt'
+        self.write(relative, 'content\n')
+        listing = Path(self.temporary.name) / 'combined-files.json'
+        listing.write_text(json.dumps(['src/async_worker.py', *([relative] * 400)]))
+
+        output = self.pack(
+            '--format',
+            'json',
+            '--files-from',
+            str(listing),
+            '--slice-standards',
+            '--max-standard-bytes',
+            '40000',
+            '--standards-dir',
+            str(std_dir),
+        )
+        self.assertLessEqual(len(output.encode('utf-8')), 65536)
+        payload = json.loads(output)
+        self.assertTrue(payload['sliced_standards']['truncated'])
+        self.assertEqual(payload['sliced_standards']['sections'], [])
+        self.assertGreater(payload['omitted_count'], 0)
+        self.assertEqual(len(payload['files']) + payload['omitted_count'], 401)
+
+    def test_parse_sections_ignores_fenced_headings(self):
+        module = load_script_module(SCRIPT, 'context_pack_sections')
+        markdown = (
+            '# Title\n\n'
+            'Intro line.\n\n'
+            '```markdown\n'
+            '## Fake Backtick Heading\n'
+            '```\n\n'
+            '## Real Section\n\n'
+            'Body line.\n\n'
+            '~~~\n'
+            '## Fake Tilde Heading\n'
+            '~~~\n'
+        )
+        sections = module.parse_sections(markdown)
+        self.assertEqual(
+            [heading for heading, _ in sections], ['Overview', 'Real Section']
+        )
+        self.assertIn('## Fake Backtick Heading', sections[0][1])
+        self.assertIn('## Fake Tilde Heading', sections[1][1])
+
+    def test_flow_build_context_pack_passes_include_and_slice_standards(self):
+        scripts_dir = str((Path(__file__).resolve().parents[1] / 'scripts').resolve())
+        with patch.object(sys, 'path', [scripts_dir, *sys.path]):
+            from _flow.rounds import _build_context_pack
+
+            run_dir = Path(self.temporary.name) / 'flow-run'
+            run_dir.mkdir()
+            pack_file = _build_context_pack(
+                run_dir,
+                1,
+                'g1',
+                str(self.repo),
+                ['src/alpha.py'],
+                {'name': 'reviewer', 'model': 'test-model'},
+                dict(os.environ, AGENTS_METRICS='off'),
+            )
+        self.assertIsNotNone(pack_file)
+        pack_text = Path(pack_file).read_text(encoding='utf-8')
+        self.assertIn('recommended_standards:', pack_text)
+        self.assertIn('sliced_standards:', pack_text)
+        self.assertIn('### python.md ::', pack_text)
+
 
 if __name__ == '__main__':
     unittest.main()

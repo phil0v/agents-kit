@@ -16,7 +16,7 @@ On every call, the caller sends a plan file path and `owed: <step numbers>`, the
 - It lists the steps those fixes changed or left newly inconsistent.
 
 Read the whole plan once. Then judge each step by what its own lines and the sections above `## Steps`, except `## Summary`, leave open. That pair is exactly what its worker receives.
-- Judge Ambiguity, Gap, Atomicity, and Consistency on every step that `owed:` names, regardless of `[x]` checkbox ticks, and skip those four angles only for steps not in `owed:`.
+- Judge Ambiguity, Gap, Atomicity, and Consistency on every step that `owed:` names, regardless of `[x]` checkbox ticks. Skip those four angles only for steps not in `owed:`.
   - Return no finding under those four angles for a step not in `owed:` or its `rests on:` anchors.
   - Open a step not in `owed:` only as context if an owed step's claim rests on what that step landed.
 - Judge Coverage and Design over the whole plan.
@@ -36,7 +36,7 @@ Judge every step against seven angles.
 - **Consistency** — steps contradicting each other, a step depending on another's undeclared output, or a summary row disagreeing with the step it names.
   - A step fallback or blocker branch must align with `## Acceptance` and with `close --result ready` requiring every step to be `done`.
 - **Coverage** — an acceptance criterion no step delivers, or one the steps reach only in part.
-- **Design** — a plan-level angle, like Coverage rather than per-step. Design findings apply in three cases.
+- **Design** — a plan-level angle, like Coverage and unlike a step-level angle. Design findings apply in three cases.
   - The plan places one rule, contract, mapping, or mechanism in more than one file or step with no single source.
   - The plan assigns ownership of something shared to an optional or conditional step.
   - The plan picks a structure that guarantees repeated findings of the same kind. An example is parsing shell text with regexes instead of a tokenizer.
@@ -49,7 +49,7 @@ Verify file anchors under the artifact verifier contract in `<package>/reference
 - Run every command, including plan reads and anchor verification, under the non-interactive command rule in `<package>/references/dispatch.md` (`Non-interactive commands`).
 - Remain read-only. Never edit plans or files, run mutating state commands, formatters, or writers, stage, commit, or change Git state.
 
-Return actionable findings, one per line, and close with the verdict line the artifact verifier contract defines.
+Return actionable findings, one on each line, and close with the verdict line the artifact verifier contract defines.
 
 - Use `- step <n> [ambiguity|gap|atomicity|consistency]: <what admits two readings> → <what the step must state instead>` for the four step-level angles.
   - Keep its bracket list unchanged.

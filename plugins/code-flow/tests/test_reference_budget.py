@@ -6,7 +6,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from _support import ROOT
 
-CLOSEOUT_WORD_LIMIT = 7200
+CLOSEOUT_WORD_LIMIT = 5000
 
 
 class ReferenceBudgetTests(unittest.TestCase):

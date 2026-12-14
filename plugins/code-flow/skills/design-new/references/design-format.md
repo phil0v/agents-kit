@@ -23,7 +23,7 @@ A design carries these `##` sections, in this order:
 7. `Open questions` — unresolved questions, or omitted when none exist.
 
 `Problem`, `Solution`, `User stories`, `Decisions`, `Testing`, and `Out of scope`
-are required. `Open questions` is optional: omit it when empty. A missing required
+are necessary sections. `Open questions` is optional: omit it when empty. A missing necessary
 section fails validation with `missing_section`, a repeated section fails with
 `duplicate_section`, and out-of-order sections fail with `section_order`.
 
@@ -56,16 +56,18 @@ A design stays durable and free of file paths and line anchors:
 - Fenced-snippet exception: fenced code blocks (` ``` ` or `~~~`) are exempt from the
   no-path and no-anchor rules so interface sketches or CLI examples can appear there.
 
-Follow the prose rules and sentence word limits in
+Follow the prose rules in
 `<package>/skills/plan-new/references/plan-format.md` (`Prose`).
 
 ## Testing and seams
 
 `## Testing` specifies the verification boundaries without naming implementation file paths:
 
-- Seam rule: test through the highest existing public surface (CLI, HTTP endpoint, or
-  public module API) before adding a new seam.
-- If no existing public surface reaches the behavior, name a new seam in `## Testing`.
+- Seam rule: test through the highest public surface that is already in the repository
+  before adding a new seam. Such a surface is a CLI, HTTP endpoint, or public
+  module API.
+- If no public surface that is already in the repository reaches the behavior, name a
+  new seam in `## Testing`.
   Confirm each new seam with the user before planning.
 
 ## Plan pointer
@@ -76,13 +78,13 @@ A plan that implements a design records one pointer line in `## Context`:
 design: designs/feature.md 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 ```
 
-- An optional list bullet (`- `, `* `, or `+ `) may precede `design:`.
+- An optional list bullet (`- `, `* `, or `+ `) can precede `design:`.
 - `<path>` is unbackticked and repository-relative; `plan.py` applies its normal path
   checks (`absolute_path`, `escaping_path`, `symlink_escape`, `missing_file`).
 - `<sha256>` is 64 hexadecimal digits produced by `design.py digest <design>`.
-- Plans without a `design:` line keep their existing diagnostics unchanged.
-- When a valid pointer resolves to an existing design, `## Acceptance` criteria cite
-  `S<k>` tokens matching the design's `## User stories` IDs.
+- Plans without a `design:` line keep their current diagnostics unchanged.
+- When a valid pointer resolves to a design that is already in the repository,
+  `## Acceptance` criteria cite `S<k>` tokens that match the design's `## User stories` IDs.
 
 Plan-side diagnostics reported by `plan.py`:
 
@@ -96,8 +98,8 @@ Plan-side diagnostics reported by `plan.py`:
 
 ## CLI
 
-`design.py` exposes read-only commands, printing JSON on stdout; exit 0 is success, 1 is
-invalid or blocked input, and 2 is usage or I/O failure:
+`design.py` exposes read-only commands and prints JSON on stdout. Exit 0 is success, 1 is
+invalid or blocked input, and 2 is a usage failure or an input-output failure:
 
 - `validate <design>` — emits `design`, `sha256`, and `diagnostics`.
 - `digest <design>` — emits `design` and `sha256`, or `design` and `diagnostics` with

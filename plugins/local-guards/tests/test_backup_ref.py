@@ -1,13 +1,16 @@
+from datetime import datetime
 import json
 import os
 from pathlib import Path
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
+from unittest import mock
 
 
-HOOK = Path(__file__).resolve().parents[1] / "scripts/backup-ref.sh"
+HOOK = Path(__file__).resolve().parents[1] / "scripts/policy-guard.py"
 
 
 class BackupRefTests(unittest.TestCase):
@@ -18,6 +21,7 @@ class BackupRefTests(unittest.TestCase):
         self.environment = dict(
             os.environ,
             AGENTS_HOME=str(self.root / ".metrics-home"),
+            AGENTS_METRICS_DIR=str(self.root / ".metrics-dir"),
             AGENTS_METRICS_MODULE="",
             GIT_AUTHOR_NAME="Test",
             GIT_AUTHOR_EMAIL="test@example.com",
@@ -42,7 +46,7 @@ class BackupRefTests(unittest.TestCase):
 
     def hook(self, command):
         return subprocess.run(
-            ["bash", str(HOOK)],
+            [sys.executable, str(HOOK)],
             input=json.dumps(
                 {"cwd": str(self.root), "tool_input": {"command": command}}
             ),
@@ -186,22 +190,58 @@ class BackupRefTests(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", "recovered-feature"), feature)
 
     def test_same_second_backups_preserve_every_saved_commit(self):
-        tools = self.root / "tools"
-        tools.mkdir()
-        date = tools / "date"
-        date.write_text("#!/bin/sh\nprintf '%s\\n' 20260101-120000\n")
-        date.chmod(0o755)
-        self.environment["PATH"] = os.pathsep.join(
-            [str(tools), self.environment["PATH"]]
-        )
+        saved_path = list(sys.path)
+        saved_modules = {
+            name: mod
+            for name, mod in sys.modules.items()
+            if name == "_policy" or name.startswith("_policy.")
+        }
+
+        def restore_imports():
+            for name in list(sys.modules):
+                if name == "_policy" or name.startswith("_policy."):
+                    sys.modules.pop(name, None)
+            sys.modules.update(saved_modules)
+            sys.path[:] = saved_path
+
+        self.addCleanup(restore_imports)
+        for name in list(saved_modules):
+            sys.modules.pop(name, None)
+        sys.path.insert(0, str(HOOK.parent))
+        from _policy import evaluate_policy
+        import _policy.git_backup as git_backup
+
+        class FixedDateTime:
+            @classmethod
+            def now(cls):
+                return datetime(2026, 1, 1, 12, 0, 0)
+
         original = self.git("rev-parse", "main")
-        first = self.hook("git merge feature")
-        self.assertEqual((first.returncode, first.stdout, first.stderr), (0, "", ""))
-        (self.root / "file").write_text("changed\n")
-        self.git("commit", "-qam", "Changed")
-        changed = self.git("rev-parse", "main")
-        second = self.hook("git merge feature; git merge feature")
-        self.assertEqual((second.returncode, second.stdout, second.stderr), (0, "", ""))
+        with (
+            mock.patch.dict(os.environ, self.environment, clear=True),
+            mock.patch.object(git_backup, "datetime", FixedDateTime),
+        ):
+            self.assertIsNone(
+                evaluate_policy(
+                    {
+                        "cwd": str(self.root),
+                        "tool_input": {"command": "git merge feature"},
+                    }
+                )
+            )
+            (self.root / "file").write_text("changed\n")
+            self.git("commit", "-qam", "Changed")
+            changed = self.git("rev-parse", "main")
+            self.assertIsNone(
+                evaluate_policy(
+                    {
+                        "cwd": str(self.root),
+                        "tool_input": {
+                            "command": "git merge feature; git merge feature"
+                        },
+                    }
+                )
+            )
         refs = self.git(
             "for-each-ref", "--format=%(refname) %(objectname)", "refs/backup"
         ).splitlines()
@@ -673,3 +713,29 @@ class BackupRefTests(unittest.TestCase):
             (pathspec.returncode, pathspec.stdout, pathspec.stderr), (0, "", "")
         )
         self.assertEqual(self.backups()[0], f"local-guards: backup main {main_sha}")
+
+    def test_rebase_attached_short_option_values_back_up_named_branch(self):
+        feature_sha = self.git("rev-parse", "feature")
+        for flag in ("-Xtheirs", "-Xours", "-sours"):
+            with self.subTest(flag=flag):
+                before = len(self.backups())
+                result = self.hook(f"git rebase {flag} main feature")
+                self.assertEqual(
+                    (result.returncode, result.stdout, result.stderr), (0, "", "")
+                )
+                self.assertEqual(len(self.backups()), before + 1)
+                self.assertEqual(
+                    self.backups()[0], f"local-guards: backup feature {feature_sha}"
+                )
+
+    def test_checkout_or_switch_with_git_dir_is_denied(self):
+        for subcommand in ("checkout", "switch"):
+            with self.subTest(subcommand=subcommand):
+                result = self.hook(
+                    f"git --git-dir=/other/.git {subcommand} feature && git merge main"
+                )
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                decision = json.loads(result.stdout)["hookSpecificOutput"]
+                self.assertEqual(decision["permissionDecision"], "deny")
+                self.assertIn("--git-dir", decision["permissionDecisionReason"])
+        self.assertEqual(self.backups(), [])

@@ -48,6 +48,7 @@ class SkillsPortabilityTest(unittest.TestCase):
     def test_relocated_packages_keep_the_full_workflow(self):
         package = self.plugins / 'code-flow'
         for relative in (
+            'roles/reviewer.toml',
             'harnesses/codex/reviewer.toml',
             'references/dispatch.md',
             'scripts/role-profile.py',

@@ -2,330 +2,182 @@
 
 Resolve `<package>` from the calling workflow's absolute package root. This reference owns the inspection and fix algorithm. Each rule is stated once, and other sections cite it. The wrap-up entrypoint owns scope selection, flags, and commit authorization. Load this reference when close-out starts. Complete its gates before the entrypoint's commit and report steps.
 
+## Engine CLI
+
+Coordinators drive the close-out state machine through `<package>/scripts/flow.py` (`python3 "<package>/scripts/flow.py" <command>`). It composes `review-snapshot.py`, `style-gate.py`, `review-manifest.py`, `context-pack.py`, and `role-profile.py` in one run directory:
+
+1. `init --repo <repo> --harness <id>` discovers or reads scope, partitions exclusions and lockfile checks, and writes `flow-state.json` and `dispositions.json`.
+2. `prepare-round --run-dir <dir>` runs or reuses the pre-round style gate, chooses the fast path or validated manifest, builds context packs and diff artifacts, captures the opening snapshot, and returns `dispatches[]` with `prompt_path` and `prompt_sha256` (a rendered Markdown dispatch prompt for each group).
+   - `record-fixes` adds fix-changed files to a cumulative set. A `post-exit-correctness` or `final-style` round scopes to that set, the last recorded files, and added paths, carrying criteria bound outside that scope as evidence. `--changed-since-last` sets an exact scope; `--full-scope` keeps the full scope. `initial-correctness` always uses the full scope.
+3. Dispatch each group with its rendered prompt unchanged. As each result returns, write its JSON to the path named in `next.commands` and run that `flow.py result --run-dir <dir> --result @<result path> [--merge]` argv unchanged. `result` stores the group result and reports `pending`; `--merge` folds a targeted retry's acceptance and `read:` into the stored result. A result without `dispatch_seconds` gets `received_at - dispatched_at`; the coordinator can still supply `dispatch_seconds` explicitly.
+4. `ingest-round --run-dir <dir>` reads the stored results (refusing while any group is pending), captures the closing snapshot, checks `read:` coverage and acceptance gates, updates `dispositions.json`, and returns the next action (`fix`, `fix_terminal`, `ask_gate_approval`, `checks_and_ready`, `retry_acceptance`, or a stop or retry action). `retry_acceptance` returns `retry_dispatches[]` with rendered prompts (`targeted-correctness`, gap criteria only, budget 20 tool calls).
+5. `approve-gate` (for `--gate`) and `record-fixes` (after worker fixes) update durable state before the next `prepare-round` or final checks.
+6. `status --run-dir <dir>` is the single gate view. It returns `round_open`, `invalidated`, `pending_results`, `pending_retries`, `retry_mode`, `coverage_retries`, `acceptance_retries`, `passes_left`, `findings_open`, `summary`, and `next`.
+
+Non-stop action outputs carry `next` (stop and invalidation actions, `init`, and `approve-gate` omit `next`). For open rounds, `next` carries `commands[]` (one for each group still owing a result, with a ready `argv` and `template`) and `then` (the next engine argv). `record-fixes`, `checks_and_ready`, and `ask_gate_approval` carry a single `next` (`run-check` carries `--run-id`). Run `flow.py` argvs unchanged; for `run-check` argvs, substitute the selected check command for `<check argv>`. After `fix_terminal`, `record-fixes` returns `checks_and_ready`; run affected checks and skip `prepare-round`.
+
 ## Inspection groups and gates
 
-Before each inspection round, define its review scope. Assign every file in it to one group. Use at most twelve files and 1,500 added/deleted lines per group. Count scoped untracked files by their full line count. A single file exceeding the line limit gets its own group. Keep related implementation and tests together if the limits permit. Name binary files for explicit inspection or a reported limitation. Recompute groups when fixes add paths or enlarge a group past a limit.
+Before each round, assign every file in review scope to one group: at most 24 files and 3,000 added and deleted lines in each group, counting scoped untracked files by full line count. Groups fill in path order across directories. A file exceeding the line limit gets its own group. Keep related implementation and tests together when limits permit. Name binary files for inspection or as a limitation. Recompute groups when fixes add paths or exceed a limit.
 
-The routing threshold for the single-group fast path has two limits.
+The single-group fast path applies when post-exclusion `round_scope` fits within those limits. Initial, fix-added, and step 4 rounds use the fast path until merged post-exclusion `round_scope` exceeds those limits; qualifying scopes route to one unpartitioned group under the same coverage, acceptance, mutation, and step 4 skip rules.
 
-- At most 12 scoped files.
-- At most 1,500 changed lines, with no single file exceeding 1,500 changed lines.
+A calling workflow can owe a pre-close-out verification pass over the scoped change (its caller verification duty, distinct from step 4's post-exit verification duty). When close-out receives an acceptance baseline, that duty rides the fused initial round and completes with it, so the calling workflow records that round as its verification pass. If wrap-up edits code after Round 1, attach the duty to the post-fix verification round; it satisfies the duty when all affected acceptance criteria verify clean against the baseline and no `openspec` change artifacts changed after Round 1. The calling workflow repeats its verification pass only when `openspec` change artifacts changed after Round 1 or an OpenSpec artifact check stays unverified.
 
-Both this threshold and the group limits count scoped untracked files by their full line count. Initial, fix-added, and step 4 follow-up rounds qualify for the no-manifest fast path when post-exclusion `round_scope` fits this threshold. Any single file exceeding that line limit stays on the manifest path so it receives a context pack. Leave the fast path only when the merged post-exclusion `round_scope` exceeds this threshold. A round scope within this threshold routes to one unpartitioned group covering the whole round scope. The group dispatches under the same coverage, acceptance, and mutation gates as any group. Dispatch it from a manifest or inline under step 1's no-manifest exception. See Run step 1 for inline prompt inputs. Step 4's final-round skip and widened-skip conditions apply unchanged. A first round that requires no fixes ends the loop with no final round.
+Two scoped path sets never enter review scope:
 
-A calling workflow may owe a verification pass over the scoped change before close-out. This is its caller verification duty. The duty is a pre-close-out duty, distinct from the post-exit verification duty that step 4's final round carries. If the fused initial round is supplied with an acceptance baseline, the duty rides that round. This applies to a single-group round and to a multi-group round. Each group's dispatch prompt carries the duty. The round's manifest acceptance routing also carries it. No new manifest schema field is introduced. On the no-manifest fast path, the prompt's acceptance checklist alone carries the duty. A completed initial round with the duty attached satisfies the duty. The calling workflow then records the round as its verification pass. If wrap-up edits code after Round 1, attach the caller verification duty to the post-fix verification round. That post-fix round satisfies the duty if two conditions hold. First, all affected acceptance criteria verify clean against the supplied baseline. Second, no `openspec` change artifacts changed after Round 1. The calling workflow repeats its verification pass in only two cases. Either `openspec` change artifacts changed after Round 1, or an OpenSpec artifact check stays unverified. The manifest's per-group acceptance routing already assigns every criterion. Thus no routing precondition remains.
+- **Terminal-evidence paths**: archived plans under `plans/archive/`, ticket-grouping archive directories under `plans`, and archived spec artifacts under `openspec/changes/archive/` in an `openspec` repository.
+- **Generated paths**: built-in lockfiles in the consistency table of `<package>/references/checks.md`, `flake.lock`, and paths declared by `## Generated paths` sections in repository instruction files (discovered in the same order `<package>/references/checks.md` reads `## Checks`).
 
-A scoped path that is terminal evidence never enters any round's review scope. The terminal-evidence path set has these members.
+`flow.py init` keeps excluded paths in `original_scope` and `excluded`, omitting them from `round_scope`, groups, `scoped_untracked`, the pre-round style gate, and fast-path counts. No reviewer reads or reports findings against them. Instead, the coordinator verifies each excluded path mechanically and records the result in round evidence:
 
-- An archived plan under `plans/archive/`.
-- A ticket grouping's archive directory under `plans`.
-- An archived spec artifact under the `openspec/changes/archive/` directory of an `openspec` repository.
+- A terminal-evidence path passes when its archived body is byte-identical to its pre-archive source in the same scoped diff or matches the recorded archive receipt; an unverifiable archive move is a blocker with evidence, not a review finding.
+- A generated path runs its lockfile consistency check under `<package>/references/checks.md` when one exists; if none exists, record the exclusion and path hash as a reported limitation.
+- When exclusions empty the scope, record the mechanical verification for each path and dispatch no inspection round; the coverage gate passes vacuously, while checks and commit gates stay unchanged.
 
-A terminal-evidence path stays in the round manifest's original scope. It is excluded from every round scope and group. Thus no reviewer reads it. No findings or edits are made against its body. If a terminal-evidence path arrives as a scoped untracked file, drop it from `scoped_untracked` as well. The manifest requires every scoped untracked path to lie inside the round scope. The coordinator verifies each excluded path mechanically instead. The verification passes in either case below.
+Each group gets a fresh agent dispatched with its rendered prompt from `prepare-round`. Agents can read across groups to check dependencies, while findings and `read:` stay anchored in the assigned group. Dispatch concurrency and rate-limit retries follow the Run section. One correctness reviewer pass spans all reviewer groups, so the three-pass limit is independent of group count; the final style pass never counts against that limit.
 
-- The archived body is byte-identical to its pre-archive source in the same scoped diff.
-- The archived body matches the recorded archive receipt.
+`flow.py` owns snapshot capture and comparison (`review-snapshot.py`) across each round's unfiltered non-terminal-evidence scope and reports `invalidated` in `flow.py status`. Capture errors, scope mismatches, unsupported file types, and unreadable inputs remain blockers.
 
-Record the verification in the round evidence. An unverifiable archive move is a blocker reported with its evidence, not a review finding. The pre-round style gate's complete scoped file list excludes the terminal-evidence paths too. Thus no formatter or linter runs against an archived body, and byte-identical move verification stays sound.
-
-A scoped path in the generated-path set never enters any round's review scope. The generated-path set has these members.
-
-- A built-in lockfile name carried by the lockfile consistency table in `<package>/references/checks.md`, plus `flake.lock`.
-- A path declared by a `## Generated paths` section in the repository's instruction files. Discover these sections in the same order `<package>/references/checks.md` reads `## Checks` sections.
-
-Initialize the round manifest with `--exclude` carrying the scoped generated paths and the scoped terminal-evidence paths. Thus each path stays in the manifest's `original_scope` and `excluded` fields. Each path never enters any item below.
-
-- `round_scope`.
-- Any group.
-- `scoped_untracked`.
-- The pre-round style gate's complete scoped file list.
-- The single-group fast path's file and line counting.
-
-If a generated path arrives as a scoped untracked file, drop it from `scoped_untracked` as well. The coordinator verifies each excluded path mechanically instead. If a lockfile consistency check exists, the coordinator runs it under the execution and reuse rules of `<package>/references/checks.md`. That reference selects the check. If no such command exists, the coordinator records the exclusion and the path hash as a reported limitation. The coordinator records the verification in the round evidence. If exclusions empty the scope, every scoped path is generated. Then `review-manifest.py init` refuses with a named error, and no round manifest exists. The coordinator records the per-path mechanical verification and dispatches no inspection round. The coverage gate is satisfied vacuously. The checks and commit gates are unchanged.
-
-Each group gets a fresh agent dispatched from the round's validated manifest. The single-group fast path is excepted. Step 1 defines its inline dispatch. The agent receives the manifest path and its group ID. The manifest supplies these inputs.
-
-- The assigned files.
-- The complete scoped file list.
-- The exact diff commands.
-- The scoped untracked files.
-- The constraints.
-- The acceptance routing for reviewers.
-
-Agents may read across groups to check dependencies. But findings and the `read:` list are anchored in the assigned group. Dispatch concurrency and rate-limit retries follow the Run section. A correctness reviewer pass means one round across all reviewer groups. Thus the three-pass limit is independent of the number of groups. The final style pass never counts against that limit. A final round's pass accounting follows step 4's budget rule.
-
-Each capture runs over one single source: the complete scoped file list minus the terminal-evidence paths excluded above, keeping deleted, renamed-away, and scoped untracked paths unfiltered. Take that complete scoped file list from the manifest, or from the inline prompt on the no-manifest fast path. Write the unfiltered capture scope to a JSON file outside the repository worktree as a JSON array of repository-relative paths once per round before the opening capture; never rewrite it between a round's opening and closing captures.
-
-Before the first inspection round, capture `python3 "<package>/scripts/review-snapshot.py" --repo "<repository>" --scope-from <scope.json>` to a unique JSON file outside the repository. After every result and replacement call in that round has returned, capture again over the same round scope to another external file and run `python3 "<package>/scripts/review-snapshot.py" compare "<before.json>" "<after.json>"`. Reuse the pre-round style gate's `--files-from` JSON file as `<scope.json>` only when both lists are identical (no deleted paths filtered out and no generated-path exclusions differing). Under `--gate` before approval, no gate list exists; use `<scope.json>`. The capture that closes a round opens the next round when no edit or check execution intervenes; after coordinator edits or check executions, open with a fresh capture.
-
-Capture failure or comparison exit 2 is a blocker. A scope mismatch is a blocker. Exit 0 confirms unchanged inputs. Exit 1 reports changed paths and whether HEAD changed. The evidence chain is HEAD, index, scoped paths and scoped untracked paths. Compare content evidence including file types/modes, with capture duration and hashed-byte metrics excluded from identity. Keep porcelain for human-readable scope discovery.
-
-A mismatch invalidates the affected inspection evidence. When a mismatch occurs, take these steps.
+A mutation mismatch invalidates the affected inspection evidence. When a mismatch occurs:
 
 - Pause reconciliation and edits.
-- Report the concurrent mutation and changed paths. Do not guess its writer.
+- Report the concurrent mutation and changed paths without guessing its writer.
 - Establish stable inputs before the re-review of affected groups and dependencies.
 
-A HEAD change or an impact that cannot be bounded invalidates the whole round. Establish a fresh baseline with two consecutive unchanged captures. Then apply the same before/after gate to the replacement inspection. Mutation invalidation preserves the existing review-pass and replacement-call limits. Exhausted limits stop the run. Apply this gate to every inspection round, including final style and post-exit verification. Mutations to paths outside the round scope are outside the run's evidence chain. They do not invalidate inspection evidence. Capture errors, unsupported file types and unreadable inputs remain blockers.
+A HEAD change or unbounded impact invalidates the whole round; establish a fresh baseline with two consecutive unchanged captures, then apply the same gate to the replacement inspection. Mutation invalidation preserves the review-pass and replacement-call limits, and exhausted limits stop the run. Apply this gate to every inspection round, including final style and post-exit verification. Out-of-scope mutations do not invalidate inspection evidence.
 
-For each result, normalize repository-relative paths. Use a tool call to compare the assigned file set with the returned `read:` set. Compute the missing paths and the unexpected paths. The gate fails in each case below, even when the verdict says clean.
+`flow.py ingest-round` normalizes repository-relative paths and enforces the `read:` coverage gate on every round, rejecting missing, unexpected, absent, or malformed `read:` lists even on a clean verdict. `flow.py status` tracks `coverage_retries`, `acceptance_retries`, `pending_retries`, and `retry_mode` for each group's one replacement call; if a gap or explicit blocker survives that retry, stop and report the gap.
 
-- Either set is nonempty.
-- The `read:` list is absent.
-- The `read:` list is malformed.
+Reviewers return one acceptance status for each checklist item in their review scope. This section owns the status spellings, `method`, and verification `source` (`reviewer.toml` points here). The initial pass covers every criterion; follow-up rounds carry forward prior evidence for unaffected criteria and reassess criteria that changed files could affect. Consolidate evidence across groups and rounds before marking a criterion met; when groups split a criterion, each states the part it covers. An unmet item is a Major finding for the fix loop and blocks clean close-out. For blocked or not-reached items:
 
-Retry once for missing files or a corrected list. Retain earlier findings and valid assigned-file coverage during that retry. Merge the valid coverage and correct the list. Then both missing and unexpected sets must be empty. Every explicit blocker must also be resolved. Otherwise stop and report the gap. Apply this gate to every agent on every round, including the final style pass.
-
-Reviewers return one acceptance status per checklist item in their review scope. This section owns the status spellings, their `method`, and their verification `source`. The canonical `reviewer` instructions point here. The initial correctness pass covers every criterion. On targeted follow-up rounds, carry forward prior evidence for criteria unaffected by the changed files. Reassess the criteria that those files could affect. Consolidate evidence across relevant groups and rounds before marking each criterion met. If other groups implement part of a criterion, each group states which part its evidence covers. An unmet item is a Major finding for the fix loop. It also prevents a clean close-out. The rules below apply to items that are blocked or not reached.
-
-- An item blocked on missing evidence gets one targeted reviewer retry with that evidence. If it is still uncovered, stop the run.
-- An item blocked on a user decision stops the run immediately with that question.
-- An item can be marked not reached by every group assigned to assess it. That item gets one targeted reviewer retry with the necessary context. If it is still uncovered, stop the run.
+- Missing evidence gets one targeted reviewer retry with that evidence; stop if still uncovered.
+- A needed user decision stops the run immediately with that question.
+- An item every assigned group marks `not reached` gets one targeted reviewer retry with the necessary context; stop if still uncovered.
 
 | status | method | owner | source |
 | --- | --- | --- | --- |
 | `proven by test` | `test-inspection` | reviewer | Test file, case and relevant assertion covering the criterion; no execution claimed. |
-| `met, untested` | `mechanical`, `manual` | reviewer/coordinator | Implementation file:line plus a named validation, its result, and the documentation/metadata it establishes. |
-| `unmet` | `test-inspection`, `mechanical`, `manual` | reviewer/coordinator | Contradicting implementation, or a missing behavioral regression case and the assertion needed. |
+| `met, untested` | `mechanical`, `manual` | reviewer or coordinator | Implementation file:line plus a named validation, its result, and the documentation or metadata it establishes. |
+| `unmet` | `test-inspection`, `mechanical`, `manual` | reviewer or coordinator | Contradicting implementation, or a missing behavioral regression case and the assertion needed. |
 | `not reached` | `manual` | reviewer | Assigned scope and the criterion portion implemented elsewhere. |
-| `blocked` | `unavailable` | reviewer/coordinator | Required evidence or decision that is missing or unreadable. |
-| `executed-test` | coordinator only | coordinator | Inspected case plus matching command, scope/revision, exit status and saved log. Added by the coordinator; never returned by a reviewer. |
+| `blocked` | `unavailable` | reviewer or coordinator | Necessary evidence or decision that is missing or unreadable. |
+| `proven by test` | `executed-test` | coordinator | Inspected case plus matching command, scope and revision, exit status and saved log. Added by the coordinator; never returned by a reviewer. |
 
-Keep `met, untested` distinct from `proven by test`. Documentation-only and trivial metadata criteria can be met by appropriate mechanical validation or documented manual inspection. This is acceptable even when test tooling exists. Do not generate artificial tests for those criteria. Changed observable executable behavior still needs meaningful regression coverage under the applicable review rules. Missing coverage remains a finding. Manual or mechanical evidence does not waive it. If those rules exempt unavailable test tooling, report the limitation without claiming a test pass. Required evidence that is unavailable remains blocked.
+Keep `met, untested` distinct from `proven by test`. Documentation-only and trivial metadata criteria can pass by mechanical validation or documented manual inspection even when test tooling exists; do not invent artificial tests for them. Changed observable executable behavior still needs regression coverage under the applicable review rules; manual or mechanical evidence does not waive missing coverage. When rules exempt unavailable test tooling, report the limitation without claiming a test pass. Unavailable evidence keeps the item blocked.
 
-Reviewers remain read-only and never run checks. A reviewer's `proven by test` with `method: test-inspection` establishes coverage only. The coordinator alone reports `method: executed-test`. Before that report, the coordinator joins the inspected case to an actually executed successful check. That check must cover the same case and the current relevant inputs. Preserve the status. Record the command, exit status and saved log with the case. None of the items below can support a passing-test claim.
+Reviewers stay read-only and never run checks. A reviewer's `proven by test` (`method: test-inspection`) establishes coverage only; the coordinator alone reports `method: executed-test` by joining the inspected case to a matching executed passing check over the current inputs, recording command, exit status, and saved log. Stale results, unrun commands, unrelated passing suites, failed checks, and timeouts never support a passing-test claim.
 
-- Stale results.
-- Unrun commands.
-- Unrelated passing suites.
-- Failed checks.
-- Timeouts.
-
-Run outstanding checks through the normal checks step after the inspection round. Do not edit or run checks during inspection. A complete checklist may contain unmet items. The fix loop must address them. Acceptance and coverage retries belong to the current round. They keep that round's worktree unchanged.
+Run outstanding checks after the inspection round. A check writing no scoped path, index entry, or HEAD change can run during inspection; formatters, fixers, and generators writing scoped paths must not, and a tripped mutation gate still invalidates the round. Edits wait for the round's gates. Acceptance and coverage retries stay in the current round with HEAD, the index, and scoped paths unchanged.
 
 ## Round evidence
 
-Round evidence applies the evidence-by-reference contract in `<package>/references/dispatch.md`. Under that contract, these items travel as referenced files.
-
-- Coverage lists.
-- Finding evidence excerpts.
-- Fix verification output beyond the bound.
-- The pre-executed diff artifacts attached under step 1's dispatch rule.
-
-The round records each dispatched group's artifact by path, SHA-256, and line count. Thus a group's diff reading is anchored to the exact artifact that its prompt carried. The reading is not anchored to a fresh execution of the diff argv. The coordinator also maintains a `dispositions.json` ledger. The ledger lives in the shared run artifacts directory that the Shared run artifacts section governs. The ledger has one entry per finding. Each entry records its id, severity, file:line, root cause, fix classification, disposition, and round index. Step 2 records each fix classification there with its finding disposition. Step 4's narrowing reads the classifications from it. Every dispatch prompt references the ledger by path and SHA-256. This reference uses the same evidence-by-reference contract that the pre-executed diff artifacts use. Thus a dispatch carries a ledger reference instead of inline disposition history. Coverage and acceptance gates apply to the referenced content, never to its summary. Inline text carries only findings and dispositions. The conversation's per-result reports and round summaries under the Run section stay unchanged. The ledger is durable evidence alongside them, not a replacement for them.
+Round evidence applies the evidence-by-reference contract in `<package>/references/dispatch.md`: coverage lists, finding evidence excerpts, fix verification output beyond the bound, and pre-executed diff artifacts travel as referenced files anchored by path, SHA-256, and line count. `flow.py` maintains the `dispositions.json` ledger in the shared run directory (id, severity, file:line, root cause, fix classification, disposition, round index) and references it by path and SHA-256 in rendered prompts. Coverage and acceptance gates apply to referenced content, never to summaries. Inline text carries only findings and dispositions; conversation reports under Run stay unchanged alongside the ledger.
 
 ## Shared run artifacts
 
-At the start of close-out, create one unique temporary directory outside the repository worktree accessible to the coordinator and delegated agents (for example, `mktemp -d /tmp/code-flow-wrap-up.XXXXXXXX`). Reuse `AGENTS_RUN_ID` if already set in the environment; otherwise generate one fresh run identifier at the start of close-out and export `AGENTS_RUN_ID` for every package-script call across the run (`review-snapshot.py`, `style-gate.py`, `review-manifest.py`, `context-pack.py`, and `run-check.py`), including the no-manifest fast path and environments without `usage-metrics`. Artifact durability follows `<package>/references/dispatch.md` (`Evidence by reference`). Store review manifests, snapshots, style-gate reports, check-result JSON, and check logs in this directory, and set `TMPDIR` to it for `run-check.py` calls. Have each receiver verify path and SHA-256 before relying on a delegated artifact; if unavailable, send a validated bounded inline packet when permitted or report unavailable evidence. Remove temporary artifacts only after all rounds and reports finish.
+`flow.py init` creates or uses one repository-external run directory accessible to the coordinator and delegated agents (for example, `mktemp -d /tmp/code-flow-wrap-up.XXXXXXXX`). Reuse `AGENTS_RUN_ID` when set, or generate one at close-out start, and export it for every script call (`flow.py`, `run-check.py`, and underlying scripts) regardless of `usage-metrics`. Store manifests, snapshots, style-gate reports, check results, and check logs there, and set `TMPDIR` to it for `run-check.py`. Each receiver verifies path and SHA-256 before relying on an artifact (falling back to a validated bounded inline packet or reporting unavailable evidence). Remove temporary artifacts only after all rounds and reports finish.
 
 ## Gate
 
-Under `--gate` the run reviews without fixing or executing project tools. Dispatch the step 1 inspection round without running the style gate, formatters, linters, or project checks. Supply no gate report. The style reviewers inspect every rule family. Verify each finding and its stated root cause against the code and constraints. Then present every surviving finding with its severity, location, and root cause. Ask whether to fix. Before approval, do not delegate fixes, stage files, or enter any fix loop. Until approval, keep worktree bytes and the index untouched. A declined gate ends the run with the report. The report carries the findings unedited. Nothing is committed. After approval, run the normal mutating pre-round style gate and its fix loop. Then continue the standard run from fix delegation for the surviving review findings. These edits invalidate affected review evidence and require the normal follow-up checks and review. The approval covers the fixes, and the commit stays governed by the recorded authorization.
+Under `--gate` the run reviews without fixing or executing project tools. Dispatch the step 1 inspection round without running the style gate, formatters, linters, or project checks. Supply no gate report. The style reviewers inspect every rule family. Verify each finding and stated root cause against code and constraints, then present every surviving finding with severity, location, and root cause. Ask the user for a fix decision. Before approval, keep worktree bytes and the index untouched; do not delegate fixes, stage files, or enter a fix loop. A declined gate ends the run with the findings reported unedited and nothing committed. After approval, run the normal mutating pre-round style gate and its fix loop, then continue the standard run from fix delegation for surviving review findings. These edits invalidate affected review evidence and need the normal follow-up checks and review. Approval covers the fixes; recorded authorization still governs the commit.
 
 ## Pre-round style gate
 
-Filter the non-excluded scoped file list to paths that currently exist on disk (`os.path.lexists`, keeping symlinks and omitting deleted or renamed-away paths). If zero existing paths remain, skip `style-gate.py`; the round has no gated files and classifies as documentation-only below.
+`flow.py prepare-round` runs or reuses `style-gate.py` over non-excluded scoped paths on disk (`os.path.lexists`, omitting deleted or renamed-away paths), deferring execution under `--gate` until approval. Zero paths on disk skips `style-gate.py` and classifies the round as documentation-only. A `.style-gate.json` `"tools"` config at the repository root replaces same-named discovered tools; exit 2, malformed config, deadline exhaustion, tool timeout, or launch failure is a blocker reported with evidence. Report every `uncovered` entry as a limitation.
 
-Without `--gate`, reuse an existing style-gate report from the current run if all conditions below hold:
+For explicitly authorized diagnostic runs only (never before `--gate` approval), `--check-only` selects non-writing formatter checks and disables Ruff and golangci-lint fixes. A Go formatting diff is a diagnostic even on exit 0; unexpected mutations under `--check-only` are blockers, and a failed check, formatting diff, timeout, or unexpected mutation never establishes clean coverage.
 
-- `deadline_exceeded` is `false`.
-- `gate_fingerprint` equals the current output of `python3 "<package>/scripts/style-gate.py" --fingerprint --repo "<repository>"`.
-- Every existing non-excluded scoped file appears in `files` with current disk bytes or symlink target (`os.readlink`) matching its recorded post-run `sha256` and clean tool outcomes (`exit_status` `0`, `timed_out: false`, `skipped: false`, and empty `diagnostics`; in-run exit-`0` formatter mutations with `mutated: true` stay valid without rerunning).
+Without `--gate`, or after approval, record exit-`0` formatter mutations in the report as mechanical edits (not review findings); their post-format `sha256` stays valid without rerunning. Delegate lint diagnostics to `worker` with the report excerpt and exact check argv (`<package>/references/dispatch.md`), then rerun the gate and affected checks until the gate exits 0 (consuming no review pass or replacement call). Stop with evidence if no in-scope edit can fix a diagnostic.
 
-Report each entry of the saved `uncovered` list as a limitation. Otherwise, write the existing non-excluded scoped paths outside the worktree as a JSON array of repository-relative paths and run `python3 "<package>/scripts/style-gate.py" --repo "<repository>" --files-from <json>` before the first inspection round's dispatch. Report each entry of `uncovered` as a limitation. Under `--gate`, defer execution until approval. Exit 2, deadline exhaustion, tool timeout, or launch failure is a blocker reported with the evidence. Store logs and tool caches outside the worktree in the shared run artifacts directory. A `.style-gate.json` `"tools"` config at the repository root replaces same-named discovered tools; a malformed config fails with exit 2.
+A gate report is clean and reusable when `deadline_exceeded` is `false`, `gate_fingerprint` matches `--fingerprint`, current bytes or symlink targets (`os.readlink`) match each post-run `sha256`, every file has `uncovered: []`, and every tool has `exit_status: 0`, empty `diagnostics`, `timed_out: false`, and `skipped: false` (all-`tools: []` reports qualify). It is also a verified gate report (`--gate-report` in `role-profile.py` and prompt attachment) when at least one file has non-empty `tools` (tool-less files with `tools: []` stay valid alongside gated files). In-run exit-`0` formatter mutations (`mutated: true`) stay valid; any hash mismatch or later edit invalidates the report. With a verified report, skip only `rule_family_coverage` families (`RULE_FAMILY_COVERAGE` in `style-gate.py`) covered by clean tools; without one, every family stays in scope.
 
-For explicitly authorized diagnostic runs, `--check-only` selects non-writing formatter checks and disables configured fixes in Ruff and golangci-lint. Do not use it before `--gate` approval. A formatting diff from Go's check commands is a diagnostic even on exit 0. Report unexpected mutations under `--check-only` as blockers. A failed check, formatting diff, timeout, or unexpected `--check-only` mutation never establishes clean coverage.
+After exclusions, a round is documentation-only when the clean gate report has no path with a configured tool (no file-extension or naming heuristic substitutes for it). Recompute this for each round. A documentation-only round omits the style section (`include_style_section` false), records final style as reused in round evidence and the close-out report, keeps correctness, acceptance, and verification unchanged, and follows `<package>/references/checks.md` for checks. Under `--gate`, Round 1 carries no report and keeps the style section; omission applies first after approval's gate run.
 
-Without `--gate`, or after approval, record every exit-`0` formatter mutation in the normal report as a mechanical edit and keep its post-format `sha256` as the file's current hash without rerunning the gate. These mutations are gate output, not review findings. Delegate lint diagnostics to `worker` with the report excerpt and exact check argv (`<package>/references/dispatch.md`). Rerun the gate over existing non-excluded scoped paths and rerun affected checks until the gate exits 0, consuming no review pass or replacement call. Complete this loop before writing Round 1's manifest or fast-path scope file (after approval under `--gate`). Stop with evidence if a diagnostic cannot be fixed in scope.
+## Pre-round checks
 
-A report is a verified gate report (`--gate-report` in `<package>/scripts/role-profile.py` and inspector attachment) when `deadline_exceeded` is `false`, at least one file has non-empty `tools`, every file has `uncovered: []` (tool-less files such as `.md` or `.json` with `tools: []` and `uncovered: []` are valid alongside gated files), every tool has `exit_status` `0` with empty `diagnostics`, `timed_out: false`, and `skipped: false`, and current disk bytes or symlink targets match each file's post-run `sha256` (so in-run exit-`0` formatter mutations with `mutated: true` remain verified). Any hash mismatch or later edit makes the report stale; rerun over existing non-excluded scoped paths when tool execution is authorized. Attach the verified report to each `style-reviewer` and fused inspector dispatch; only `rule_family_coverage` families (`RULE_FAMILY_COVERAGE` in `<package>/scripts/style-gate.py`) covered by clean tools in that verified report are skipped. Without a verified report, every family stays in scope.
-
-The inspection section's exclusions apply first. A round scope is then documentation-only if it contains no path with a configured tool in this gate's coverage. The verified report's tool set is the classification's single mechanical source. No file-extension or naming heuristic substitutes for the report. The classification is recomputed for each dispatched round against the current verified report. A documentation-only round carries no style dispatch duty. Thus the fused initial dispatch omits its style section. A final round over a still-documentation-only scope records its style pass as reused. Record that reuse in the close-out report and the round evidence. The round's correctness, acceptance, and fused verification duties are unchanged. The run's checks follow the documentation-only rule `<package>/references/checks.md` owns. Under `--gate`, the first inspection round dispatches before any gate run and carries no report. Thus its fused dispatch keeps its style section. The omission first applies to a round dispatched after approval's gate run.
+Split the narrow tier (Selection item 2 of `<package>/references/checks.md`). Checks that write a scoped path, an index entry, or HEAD, and their `worker` fixes, run before `flow.py prepare-round`; rerun affected checks before `prepare-round`. Start read-only narrow checks in background terminals with Run step 1 inspector dispatch, collect results before step 3, and route failures to step 2 fix delegation. Under `--gate`, defer narrow checks until approval. Other checks keep Run step 3 timing.
 
 ## Run
 
 1. Dispatch one review round over the scoped change.
-   - Use one fused inspector per group, covering correctness and style together.
-   - Each fused inspector dispatches under the `reviewer` profile with `round_kind` set to `initial-correctness`, from a manifest or inline on the single-group fast path.
-   - Thus the model-and-effort routing in `<package>/references/dispatch.md` applies unchanged.
-   - Second-contract rule. Carry `<package>/harnesses/codex/style-reviewer.toml` as a second pinned resource beside `<package>/harnesses/codex/reviewer.toml`. This second contract adds the style duty. It changes neither the profile, the round kind, nor the routing.
-   - Before dispatch, write the round's manifest to a temporary file outside the repository worktree.
-   - Validate it with `python3 "<package>/scripts/review-manifest.py" validate --repo "<repository>" --manifest <path>`.
-   - A failed validation stops the round before any dispatch.
-   - The canonical `init` invocation follows.
+   - Use one fused inspector for each group under the `reviewer` profile (`round_kind` set to `initial-correctness`), with the style section active (`include_style_section` true) unless the round is documentation-only under Pre-round style gate. Model-and-effort routing in `<package>/references/dispatch.md` applies unchanged.
+   - Run `flow.py prepare-round` (see `Engine CLI` and `Inspection groups and gates`) to build the manifest or fast-path inputs, context packs, pre-executed diff artifacts, and rendered prompts.
+   - Verify the `prompt_sha256` of each group in the round with one command before the first dispatch. Dispatch each group with its rendered prompt (`prompt_path`) unchanged. Inspectors resolve the applicable review reference through `<package>/references/dispatch.md` (`Review routing`) unless named in constraints or the packet.
+   - A missing necessary review resource stops the run.
+   - The fused inspector judges every assigned hunk once and returns one report with two clearly separated sections.
+     - The correctness section carries Critical, Major, and Minor verdict counts, findings (severity, repository-relative `file:line`, what breaks, triggering input or path, root cause, suggested fix), and the acceptance checklist (`status`, `method`, `source` from `<package>/roles/reviewer.toml`).
+     - The style section appears unless Pre-round style gate's documentation-only classification omits it; each item uses `<package>/roles/style-reviewer.toml`'s format.
+     - One `read:` list serves both sections. Each group's one replacement call in a round covers gaps from both sections together.
+   - Start groups in order and start the next group when a call returns, keeping at most `wave_size` (4) inspectors running at one time. Keep at most six agents in flight: the coordinator plus at most five subthreads (worker, reviewer, scout, and tool-runner). On a rate-limited or failed call, keep each completed result, reduce `wave_size` by one, and retry only failed or incomplete calls within the replacement allowance. Do not increase `wave_size` again in that run. A `wave_size` of one that is still rate-limited is an infrastructure blocker: stop, report the provider error, and wait for a new user instruction. Waves are not rounds; coverage, acceptance, and mutation gates close at round level.
+   - Budget rules: a fused initial round counts as one correctness reviewer pass against the three-pass limit; its style section seeds the final style pass's changed-since-last-style-pass scope; a documentation-only round completes no style pass and records reuse under Pre-round style gate.
+   - Return each result through `flow.py result` (the `next.commands` argv) as it returns; `ingest-round` runs when `pending` is empty. `retry_acceptance` dispatches the `retry_dispatches` prompts; return those through `result --merge`.
+   - Wait for every result, and pass the coverage and acceptance gates for every agent before editing.
 
-```sh
-python3 "<package>/scripts/review-manifest.py" init \
-  --repo "<repository>" \
-  --scope-from @/path/to/prior-round-scope.json \
-  --exclude @/path/to/excluded-paths.json \
-  --added '{"<added-path>": "<reason>"}' \
-  --round-kind post-exit-correctness \
-  --baseline "<merge-base>..HEAD" \
-  --current-baseline "<merge-base>" \
-  --constraints '["AGENTS.md"]' \
-  --acceptance '[{"id": "A1", "text": "…", "source": "…", "group": "g1"},
-                 {"id": "A2", "text": "…", "source": "…", "evidence": ["round 1: …"]}]' \
-  --group g1=<path>,<path> \
-  --context-pack g1=/path/to/g1-pack.txt > <manifest-path>
-```
-
-- The CLI's input shapes differ from the stored manifest.
-   - `@<path>` reads a JSON argument from a file.
-   - `--baseline <base>` sets `original_diff` (default `HEAD`; pass `--baseline=--cached` on an unborn branch with no commits). Optional `--current-baseline <base>` defaults to `--baseline`; pass it when `current_diff` must include uncommitted `worker` fixes against a committed `--baseline` (for example, `--baseline <merge-base>..HEAD --current-baseline <merge-base>`, `--baseline <start>..<end> --current-baseline <start>`, or `--baseline <commit>~1..<commit> --current-baseline <commit>~1`).
-   - `--exclude` lists scoped generated and terminal-evidence paths kept in `original_scope` and omitted from `round_scope` and `scoped_untracked`.
-   - `--added` maps added paths to reasons; its paths must NOT appear in `--scope-from` or `--exclude`. Added paths extend the eligible post-exclusion scope.
-   - Follow-up rounds narrow `round_scope` through `--group` or `--round-scope` (omitting `--round-scope` narrows to the `--group` union); `initial-correctness` rounds cannot narrow `--round-scope` and must group every post-exclusion path.
-   - Repeatable `--context-pack <group_id>=<path>` attaches per-group context-pack paths during `init` so manifest JSON is never edited by hand.
-   - Each `--acceptance` entry carries `id`/`text`/`source` plus one active binding of `group`, `paths`, or `evidence`. Stored-manifest objects with inactive `group: null` or `evidence: []` are accepted. The stored manifest holds all five fields.
-- Validate the result with the `validate` form above.
-- Rules for every inspection round:
-   - Validate the round's manifest once before dispatch, and reuse it for replacement calls within that round.
-   - Revalidate only when the coordinator regenerates the manifest, including on new paths.
-- Run each `validate` and `snapshot compare` invocation as its own command. Capture its exit status before any chained parsing or display.
-- The single-group fast path, counted after the exclusions in Inspection groups and gates, is this rule's one inline exception.
-   - Initial, fix-added, and step 4 follow-up rounds may dispatch inline without writing or validating a manifest file. This applies when their post-exclusion `round_scope` meets the fast-path threshold in Inspection groups and gates.
-   - The post-exclusion `round_scope` serves as the assigned files, and the prompt carries the complete scoped file list, the exact diff command, scoped untracked files, any constraint paths, and the acceptance checklist.
-   - Inline follow-up dispatches also pass `round_kind` (`post-exit-correctness`), carried prior acceptance evidence for unaffected criteria, and reassessed criteria.
-   - These inputs form the no-manifest input path in `<package>/harnesses/codex/reviewer.toml` and `<package>/harnesses/codex/style-reviewer.toml`. They replace the manifest path and group ID. Replacement calls within the round reuse them.
-   - Coverage, acceptance, mutation gates, and scope-file snapshot capture apply unchanged.
-   - Leave the fast path only when the merged post-exclusion `round_scope` exceeds that threshold. Then regenerate through `review-manifest.py init` and validate before dispatch.
-- Each group receives the repository, manifest path, group ID, and the inputs defined in Inspection groups and gates.
-   - Filter each group's assigned paths to existing regular files on disk (`is_file()`, excluding deleted paths and symlinks) before calling `context-pack.py`. If zero existing regular files remain in a group, skip `context-pack.py` and omit `--context-pack` for that group.
-- Generate per-group context packs concurrently over existing regular files after the pre-round style gate exits 0, then pass `--context-pack <group_id>=<path>` to `review-manifest.py init` (or pass the pack path directly on the inline fast path) and validate before dispatch so every pack describes post-format files without hand-editing JSON. A pack regenerated for a fix-added path runs alone. Under `--gate`, Round 1 dispatches before any gate run and carries no packs; packs first apply after approval.
-- Once the round's inputs are stable, execute each group's protected `current_diff` argv once immediately before its dispatch. Store the output in the shared run artifacts directory.
-   - Add the artifact's path, SHA-256, and line count to the dispatch prompt per the evidence-by-reference contract in `<package>/references/dispatch.md`.
-   - Inspectors consume that pre-executed diff instead of running the argv. The packet keeps the diff argv for spot verification and gains no schema field.
-   - This rule covers every inspection round. For the first `--gate` round, compute the diff after its manifest is written. For inline fast-path dispatches, compute it from the prompt's exact diff command.
-- Each fused inspector receives the applicable review reference selected by repository instructions or bundled review routing in `<package>/references/dispatch.md`. It reads that reference with `<package>/standards/code-design.md` and `<package>/standards/code-style.md` to cover both contracts' read duties.
-   - A missing required review resource stops the run.
-- Each fused inspector receives the pre-round style gate's current verified report when one exists, subject to Pre-round style gate rules.
-- The fused inspector judges every assigned hunk once and returns one report with two clearly separated sections.
-   - First, the correctness section carries Critical, Major, and Minor verdict counts. Each finding lists severity, repository-relative `file:line`, what breaks, triggering input or path, root cause, and suggested fix. The acceptance checklist carries `status`, `method`, and `source` per `<package>/harnesses/codex/reviewer.toml`.
-   - Second, the style section appears unless Pre-round style gate's documentation-only classification omits it. Each item lists repository-relative `file:line`, standard section, concrete cost, root cause, and suggested replacement.
-   - One `read:` list serves both sections. Each group's one replacement call per round covers gaps from both sections together.
-- Dispatch groups in waves of at most four concurrent agents, starting the next wave as calls return. A rate-limited or failed call switches remaining dispatches to batches of at most two, retaining successful results. Retry only failed or incomplete calls within the replacement allowance.
-   - Waves are not rounds. Coverage, acceptance, and mutation gates still close per round, not per wave.
-- Budget rules:
-   - A fused initial round counts as one correctness reviewer pass against the three-pass limit.
-   - Its style section is a completed style pass that seeds the final style pass's changed-since-last-style-pass scope.
-   - A documentation-only round completes no style pass. Record the final style pass as reused per Pre-round style gate.
-- Wait for every result, and pass the coverage and acceptance gates for every agent before editing.
-
-Every script invocation in close-out carries the `AGENTS_RUN_ID` exported under Shared run artifacts. If `AGENTS_RUN_ID` was unset before a manifest call and `review-manifest.py init` emits `run`, export that `run` value for subsequent calls; never depend on `init` having run or `usage-metrics` being installed. Pack-generation calls pass `--role` and `--model` for the dispatch each pack serves.
+Every script invocation in close-out carries the `AGENTS_RUN_ID` exported under Shared run artifacts. Never depend on `usage-metrics` being installed.
 
 2. Verify each finding and its stated root cause against the code and constraints.
    - The root cause is the decision, rule, or pattern that produced the finding, not just the reported symptom.
-   - Correct a wrong root cause or supply a missing one before delegation; decline any finding that does not survive verification, with its reason.
-   - Delegate every surviving Critical, Major, and Minor finding to `worker` with its root cause, exact task-named check argv (`<package>/references/dispatch.md`), and formatter or linter checks left uncovered by the verified gate report over touched files.
-   - Combine findings that share a root cause into one task, keep independent causes separate, preserve each finding's disposition, and eliminate each cause rather than patch its symptom.
-- Each surviving fix returns with a `mechanical` or `semantic` classification per `<package>/harnesses/codex/worker.toml`. Record that classification with its disposition in `dispositions.json` to drive step 4's mechanical narrowing.
-- Partition surviving findings by each finding's `file:line` path: send disjoint file sets to parallel workers under step 1's dispatch rule, and combine shared files into one worker task ordered by file.
-- This reference owns the `disable-fail-restore` standard (`<package>/harnesses/codex/worker.toml` defers here):
-   - When a fix adds or reworks a behavioral regression test, disable the fix, observe the test fail for the expected reason, and restore the fix per test.
-   - Skip `disable-fail-restore` when no behavioral regression test is added or reworked; if the live sequence is genuinely undemonstrable, state that in one line instead of claiming verification.
-- If a fix legitimately rewords prose pinned by an exact-sentence or fragment test assertion, update that pin in the same worker task and report `"pin updated"`; an unreported broken pin is a finding against the fix batch.
-- When a fix needs another path, apply the added-path rule in `<package>/references/dispatch.md` (`Review-round manifests`), then:
-   - Recompute the merged post-exclusion `round_scope`, group and line limits, exact diffs, scoped-untracked treatment, affected checks, and next-round review ownership.
-   - Stay on the no-manifest fast path while merged post-exclusion `round_scope` meets the fast-path threshold in Inspection groups and gates; otherwise regenerate through `review-manifest.py init` (passing `--added`, `--group` or `--round-scope`, `--context-pack`, and `--acceptance` without hand-editing JSON) and `validate` before dispatch.
-   - Reassign criteria affected by changed files to the new manifest's group ids, and carry remaining criteria on `evidence` with `group` omitted (keep `group` or `evidence`, never both). Exclude and preserve unrelated paths and edits.
+   - Correct a wrong root cause or supply a missing one before delegation. Decline any finding that does not survive verification, with its reason.
+   - Delegate every surviving Critical, Major, and Minor finding to `worker`. Send its root cause and exact task-named check argv (`<package>/references/dispatch.md`). Also send the formatter or linter checks left uncovered by the verified gate report over touched files.
+   - Combine findings that share a root cause into one task, and keep independent causes separate. Preserve each finding's disposition. Eliminate each cause rather than patch its symptom.
+- Each surviving fix returns with a `mechanical` or `semantic` classification, as `<package>/roles/worker.toml` defines it. Record that classification with its disposition in `dispositions.json` to drive step 4's mechanical narrowing.
+- `ingest-round` returns the starting partition in `worker_batches`. After root-cause verification, merge two batches if they name one root cause. Send disjoint batches to parallel workers under step 1's dispatch rule.
+- This reference owns the `disable-fail-restore` standard (`<package>/roles/worker.toml` defers here):
+   - For each behavioral regression test a fix adds or reworks, disable the fix, observe the test fail for the expected reason, and restore the fix.
+   - Skip `disable-fail-restore` when the fix adds or reworks no behavioral regression test. If the live sequence is genuinely undemonstrable, state that in one line instead of claiming verification.
+- If a fix legitimately rewords prose pinned by an exact-sentence or fragment test assertion, update that pin in the same worker task and report `"pin updated"`. An unreported broken pin is a finding against the fix batch.
+- When a fix needs another path, pass it through `flow.py record-fixes` with its reason so `flow.py prepare-round` recomputes merged post-exclusion `round_scope`, groups, fast-path eligibility, diffs, and acceptance routing. Include the path in affected checks, and exclude and preserve unrelated paths and edits.
 
-3. Run the checks selected per `<package>/references/checks.md` for the final scoped changes from the relevant repository root.
+3. Run the checks that `<package>/references/checks.md` selects for the final scoped changes, from the relevant repository root.
    - Discover and execute them following that reference.
    - Reuse a still-valid passing result recorded in this run instead of rerunning it. Rerun only checks whose evidence is missing, stale, or invalidated.
    - Keep long output in a temporary log, and record exit status.
    - Delegate failures caused by the change to `worker`, and rerun affected checks.
    - A failure whose cause cannot be resolved within scope stops the run with the evidence.
-   - Fix loops rerun only the checks covering the fixed files, per `<package>/references/checks.md` selection.
+   - Fix loops rerun only the checks covering the fixed files, under the Selection rule in `<package>/references/checks.md`.
    - The full-suite and integration tier follows the once-only rule in `<package>/references/checks.md`. See Selection item 1 in `<package>/references/checks.md` for which runs leave out the full-suite and integration tier.
    - If no checks exist, report that limitation.
-   - Run the affected checks concurrently with the next round's manifest preparation. That next round is the final round on the clean path, or the fused fallback round after a fallback. Neither waits for the other, and both must finish before the next dispatch.
+   - Affected checks can run concurrently with inspection dispatch or next-round manifest preparation; the full-suite and integration tier still runs once at the last readiness gate.
 
-4. Dispatch one fused final round over the files changed since the first style-review round and their directly affected dependencies.
-   - Scope each fused fallback round to files changed since the last completed pass and their directly affected dependencies.
-   - Use one fused inspector per group for the fused final round and each fused fallback round. Each inspector performs post-exit correctness verification and the final style pass over the same changed files.
-   - Dispatch each under the `reviewer` profile with `round_kind` set to `post-exit-correctness`.
-   - Stay on the no-manifest fast path when the post-exclusion `round_scope` meets the fast-path threshold in Inspection groups and gates. Pass step 1's inline follow-up inputs on that path. Leave the fast path only when the merged post-exclusion `round_scope` exceeds that threshold.
-   - When using a manifest, narrow `round_scope` through `--group` or `--round-scope`, and that kind's validation permits assigned acceptance criteria.
-   - The routing conditional in `<package>/references/dispatch.md` keys on that exact kind value.
-   - Apply step 1's second-contract rule on the fused final round and each fused fallback round. Omit the style section only when a style-skip rule below applies.
-   - No new round kind is introduced, and the `final-style` kind and its validation stay untouched.
-- The fused inspector returns one report with two clearly separated sections.
-   - The verification section comes first and carries the post-exit verification duty. It confirms every fix eliminated its stated root cause and checks changed files for regressions. It also retains prior review evidence for untouched files and reassesses any acceptance criterion the fixes could affect.
-   - The style section comes second.
-   - One `read:` list serves both sections, and the coverage gate applies to the single agent per group.
-- The budget and fallback rules follow.
-   - A fused final round after a fix round counts as one correctness reviewer pass against the three-pass limit. Each fused fallback round also counts as one correctness pass.
-   - The last pass stays reserved for verification. Route its findings through the exit branches in step 5 without another fix round.
-   - The final style pass never counts against the correctness budget.
-   - New Critical or Major findings from the verification section send the run back to step 2's fix loop while correctness passes remain.
-   - After step 2's fixes and step 3's checks, dispatch a fused fallback round with `round_kind` set to `post-exit-correctness`. Apply step 1's second-contract rule.
-   - Style findings, coverage, and acceptance evidence for files untouched by the fallback fixes carry forward.
-   - If a fused fallback round or the fused final round reports no Critical or Major findings, close correctness verification. Route surviving `<package>/standards/code-design.md`, `<package>/standards/code-style.md`, or Minor findings directly to step 5.
-   - Close verification and final style immediately only if no Critical, Major, `<package>/standards/code-design.md`, `<package>/standards/code-style.md`, or Minor findings remain.
-- If no files changed since the first style-review round, reuse that round's complete coverage and findings. In that case, skip the final round entirely. If the first inspection round required no fixes, the loop ends with no final round.
-- If files changed, the last completed style pass's findings may all have been carried or declined without edits.
-   - In that case, the initial final round dispatches only post-exit correctness verification. Record the style pass as reused in the close-out report and the round evidence.
-   - This widened skip covers only the no-style-edit case on the initial final round.
-   - A fused fallback round still applies step 1's second-contract rule unless the scope is documentation-only under Pre-round style gate.
-   - If style fixes changed files, the style pass still runs, and post-exit correctness verification is never skipped.
-- If the scope is documentation-only under Pre-round style gate, omit the style section. Record the style pass as reused in the close-out report and the round evidence. Run post-exit correctness verification unchanged.
-- The classifications recorded with the finding dispositions in step 2 narrow the final or fused fallback round's scope per file.
-   - The last completed pass is the most recent completed inspection pass that covers a file, correctness or style.
-   - If a file's only changes since the last completed pass are `mechanical`, drop it from the round. It leaves both verification and final style together.
-   - Verify `mechanical` status by hash equality against the gate report's post-format `sha256` or recorded tool log hash.
-   - The removal narrows the changed-since-last-style-pass scoping of the style pass. It does not replace that scoping.
-   - The excluded file's fix confirmation is the rerun of the affected checks exiting 0. Record it in the round evidence and in the acceptance table with the `mechanical` method.
-   - A missing classification or a hash mismatch keeps the file in scope. A file with any `semantic` change since that pass keeps full post-exit verification.
-   - If the narrowing empties the round's scope, dispatch no final or fused fallback round. Each excluded file's recorded check evidence then closes its verification.
-- Pass the coverage gate and acceptance gate for every agent before dispositioning or exiting to step 5.
-   - Disposition surviving `<package>/standards/code-style.md`, `<package>/standards/code-design.md`, and Minor findings without delegating edits before step 5.
-   - Verify each finding and its stated root cause against the code and constraints, and decline any finding that does not survive verification, with its reason.
-   - A surviving breach of `<package>/standards/code-design.md` is a required fix for step 5. An unresolved or declined breach prevents a clean close-out and the commit.
-   - Findings under `<package>/standards/code-style.md` are advisory behavior-preserving improvements. Route supported ones to step 5, and carry the rest into the report.
-   - Route surviving Minor findings from the verification section to step 5, and carry any declined or unfixable one into the report.
-   - A coverage or agent-result gap that survives the round's replacement call stops the run under the coverage gate. If the gap is confined to the style section of a returned result, do not stop the run. Instead, record each such gap as a reported limitation naming the unread files or failed operation.
-   - A fused final-round or fused fallback-round dispatch that cannot be started or returns no result at all still stops the run.
+4. After step 3, run the verification round according to the mode (`flow.py init --mode`):
+   - `fast`: after step 2's fixes and step 3's checks, skip the verification round unless a closed round recorded a Critical finding or an unmet acceptance criterion (`record-fixes` returns `checks_and_ready`). Name the skipped verification round as a limitation in the close-out report. If a Critical finding was fixed or an acceptance criterion was unmet, continue with one `standard` verification round.
+   - `standard` (default): dispatch one verification round (`round_kind` `post-exit-correctness`) over the fix delta (`diff_kind` `fix-delta`, `include_style_section` false) under the `reviewer` profile with the rendered prompt from `flow.py prepare-round` unchanged. It confirms every fix eliminated its stated root cause, checks changed files for regressions, retains prior review evidence for untouched files, and reassesses affected acceptance criteria. A new Critical or Major finding sends the run back to step 2 while correctness passes remain. If no Critical or Major finding and no unmet criterion stay open, `flow.py ingest-round` returns `fix_terminal` (or `checks_and_ready` if no findings stay open); route surviving `<package>/standards/code-design.md`, `<package>/standards/code-style.md`, and Minor findings to step 5.
+   - `thorough`: dispatch one fused final round (`round_kind` `post-exit-correctness`, `include_style_section` true unless skipped below) over the files changed since the first style-review round and their directly affected dependencies, and each fused fallback round over files changed since the last completed pass and their directly affected dependencies. The fused inspector returns one report with the verification section first and the style section second, sharing one `read:` list. The routing conditional in `<package>/references/dispatch.md` keys on `post-exit-correctness`; `final-style` and its validation stay untouched. The final style pass never counts against the correctness budget, and style findings, coverage, and acceptance evidence for untouched files carry forward. On non-documentation rounds where files changed but the last style pass's findings were all carried or declined without edits, record style as reused and carry no style edits from the initial final round (fallback rounds and style fixes that changed files keep the style pass active unless documentation-only). On a documentation-only scope under Pre-round style gate, `prepare-round` sets `include_style_section` false; record reuse in round evidence and the close-out report.
+   - Pass limit and fallback: each verification or fallback round counts as one correctness reviewer pass against the three-pass limit. The last pass stays reserved for verification; route its findings through step 5 without another fix round. New Critical or Major findings send the run back to step 2 while correctness passes remain. Close verification immediately only when no Critical, Major, `<package>/standards/code-design.md`, `<package>/standards/code-style.md`, or Minor findings stay open.
+   - Skip and narrowing rules: skip the verification round and reuse prior coverage and findings if Round 1 needed no fixes or no files changed since the last completed pass. If a completed correctness pass returns only Minor or code-style findings and every acceptance criterion is met, `flow.py ingest-round` returns `fix_terminal`; delegate those fixes under step 2, run affected checks, and close with no further review round (in standard Round 1 and `thorough` mode, a Major, Critical, `code-design.md` finding, or unmet criterion keeps verification; `fast` follows its Critical or unmet rule above). Narrow the verification or fallback round file by file from step 2's `mechanical` or `semantic` classifications, passing surviving semantic paths to `flow.py prepare-round --changed-since-last`. Drop any file whose only changes since the last completed pass are `mechanical`, verified by hash equality against the gate report's post-format `sha256` or tool log hash; its passing rerun of affected checks closes verification (record in round evidence and the acceptance table with method `mechanical`). A missing classification, hash mismatch, or `semantic` change keeps the file in scope. When narrowing empties the scope, dispatch no round.
+   - Gates and dispositions: pass the coverage gate and acceptance gate for every agent before dispositioning or exiting to step 5. Verify each finding and its root cause against the code and constraints, declining unsupported ones with a reason, without delegating edits before step 5. A surviving `<package>/standards/code-design.md` breach is a necessary fix for step 5; an unresolved or declined breach prevents a clean close-out and the commit. Route supported `<package>/standards/code-style.md` improvements and surviving Minor findings to step 5, carrying declined or unfixable ones into the report. A coverage or agent-result gap surviving the round's replacement call stops the run; if confined to the style section of a returned `thorough` result, record it as a reported limitation naming the unread files or failed operation. A dispatch that cannot start or returns no result stops the run.
 
-5. Exit the final or fused fallback round through one branch.
-   - Evaluate the unresolved Critical or Major stop gate before delegating combined exit fixes.
-   - An unresolved Critical or Major finding ends the run. Analyze and report its root cause with evidence telling why it exists. Also report why it cannot be resolved within the agreed scope. It prevents a clean close-out and the commit, with no further edits.
-   - Otherwise, no Critical or Major findings remain.
-   - If no surviving `<package>/standards/code-design.md`, supported `<package>/standards/code-style.md`, or Minor findings remain, skip combined exit fixes and step 6.
-   - Otherwise, delegate surviving `<package>/standards/code-design.md`, supported `<package>/standards/code-style.md`, and Minor fixes in one combined exit fixes pass to `worker`. Follow step 2's root-cause grouping, exact-check-argv, file-partitioning, `disable-fail-restore`, and path-addition rules.
-   - Record each fix's `mechanical` or `semantic` return classification with its finding disposition in the dispositions ledger.
-   - Run the affected checks once after those combined exit fixes before step 6, following step 3's check selection and reuse rules.
-   - A failed check whose cause cannot be resolved within scope stops the run with the evidence.
-   - An unresolved or declined `<package>/standards/code-design.md` breach prevents a clean close-out and the commit.
-   - Carry any declined or unfixable `<package>/standards/code-style.md` or Minor finding into the report, and continue to step 6.
+5. Exit the verification or fallback round through one branch.
+   - Evaluate the unresolved Critical or Major stop gate first. An unresolved Critical or Major finding ends the run with root-cause evidence telling why it exists and why it cannot be resolved within the agreed scope. It prevents a clean close-out and the commit, with no further edits.
+   - If no surviving `<package>/standards/code-design.md`, supported `<package>/standards/code-style.md`, or Minor findings stay open, skip combined exit fixes and step 6.
+   - If not, delegate surviving `<package>/standards/code-design.md`, supported `<package>/standards/code-style.md`, and Minor fixes in one combined `worker` pass under step 2's rules, and record each fix's `mechanical` or `semantic` classification with its finding disposition in `dispositions.json`.
+   - Run the affected checks once under step 3's rules. A failed check whose cause cannot be resolved within scope stops the run with the evidence.
+   - An unresolved or declined `<package>/standards/code-design.md` breach prevents a clean close-out and the commit. Carry any declined or unfixable `<package>/standards/code-style.md` or Minor finding into the report.
+   - In `standard` and `fast` modes, those combined exit fixes and affected checks close the run (`record-fixes` returns `checks_and_ready`); skip step 6. In `thorough` mode, continue to step 6.
 
 6. Apply this step when step 5's combined exit fixes changed files.
+   - Applies in `thorough` mode only. In `standard` and `fast` modes, step 5 closes the run.
    - Apply step 4's `mechanical` hash-verified exclusion rule to the files changed by the combined exit fixes.
-   - Skip step 6 if the combined exit fixes changed no files, or if every changed file is excluded under that rule with affected checks passing. Step 4's verification pass and each excluded file's recorded check evidence then close post-exit verification.
-   - Otherwise, keep every file with any `semantic` change, missing classification, or hash mismatch in scope, and review only those files and their directly affected dependencies.
-   - Dispatch one fresh grouped `reviewer` round with `round_kind` set to `post-exit-correctness` (`--round-kind post-exit-correctness` on a manifest or `round_kind: post-exit-correctness` inline) over those files after the combined exit fixes and their affected checks pass.
-   - Verify each finding and its stated root cause against the code and constraints as in step 2, declining findings that do not survive verification with their reason and recording dispositions in `dispositions.json`.
-   - Any surviving Critical or Major finding, or any unresolved or declined `<package>/standards/code-design.md` breach, ends the run with its root cause reported and blocks a clean close-out and commit with no further edits.
-   - Delegate surviving `<package>/standards/code-design.md` and Minor fixes to `worker` under step 2's rules and rerun the affected checks. If any `<package>/standards/code-design.md` breach remains unresolved or declined, or if the terminal check rerun fails, stop with the evidence and block close-out and commit; otherwise those fixes and checks are terminal with no further review round.
+   - Skip step 6 if the combined exit fixes changed no files. Also skip it if that rule excludes every changed file and the affected checks pass. Step 4's verification pass and each excluded file's recorded check evidence then close post-exit verification.
+   - If not, keep every file with any `semantic` change, missing classification, or hash mismatch in scope. Review only those files and their directly affected dependencies.
+   - Dispatch one fresh grouped `reviewer` round (`post-exit-correctness`) over those files through `flow.py prepare-round` after combined exit fixes and affected checks pass. On non-documentation scopes, `prepare-round` keeps `include_style_section` true; record style as reused and carry no style edits from this correctness-only verification round.
+   - Verify each finding and its stated root cause against the code and constraints as in step 2. Decline findings that do not survive verification, with their reason. Record dispositions in `dispositions.json`.
+   - Any surviving Critical or Major finding, or any unresolved or declined `<package>/standards/code-design.md` breach, ends the run. Report its root cause. It blocks a clean close-out and commit with no further edits.
+   - Delegate surviving `<package>/standards/code-design.md` and Minor fixes to `worker` under step 2's rules. Rerun the affected checks. If any `<package>/standards/code-design.md` breach remains unresolved or declined, or if the terminal check rerun fails, stop with the evidence and block close-out and commit. If not, those fixes and checks are terminal with no further review round.
 
-As each inspection result returns within a round, the coordinator reports it in the conversation before the next dispatch.
+The coordinator prints one report for each inspection round (first correctness, verification, final style, and post-exit verification). Print this round summary in the conversation before the next round or the close-out report:
 
-- The report carries the group and role.
-- It carries the verdict counts.
-- It carries each finding with its severity and its stated root cause.
-- It carries the round's cumulative Critical, Major, and Minor counts.
-
-After every inspection round completes, the coordinator prints a round summary in the conversation. This includes the first correctness pass, verification rounds, the final style pass, and the post-exit verification. Print the summary before the next round or the close-out report. The summary carries this content.
-
-- The round number and kind.
-- The round's scope and group count.
-- Findings found, declined, and fixed with their root causes.
+- Round number and kind.
+- Scope and group count.
+- Verdict counts of the round (Critical, Major, and Minor).
+- Findings found, declined, and fixed with root causes.
 - Acceptance-criteria movement.
 - Check results.
-- The next step.
+- Next step.
 
 A round that stops the run still prints its summary ahead of the stop report.
 
-Dispatch every role using the effective profile selected through `<package>/references/dispatch.md`. If delegation or that profile's model or supported effort is unavailable, stop. Report which required implementation or independent inspection could not run.
+Dispatch every role using the effective profile selected through `<package>/references/dispatch.md`. If delegation or that profile's model or supported effort is unavailable, stop. Report which necessary implementation or independent inspection could not run.
 
-A blocked, failed, or incomplete agent result is not a pass. Use the current round's retry allowance to supply missing context, recover a failed call, or fill coverage and acceptance gaps. Each group gets at most one replacement call per round. That single call must address every gap the group's result reported together. Such gaps are coverage, list correction, and blocked or unreached acceptance items. If it still falls short, stop and report the gap. Keep the worktree unchanged while an inspection is running.
+A blocked, failed, or incomplete result is not a pass. Use the round's one replacement call for each group to supply missing context, recover a failed call, or fill all reported coverage, list, and acceptance gaps together. If it still falls short, stop and report the gap. Keep HEAD, the index, and scoped paths unchanged while an inspection is running.

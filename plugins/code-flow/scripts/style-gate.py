@@ -26,7 +26,7 @@ TOOL_TIMEOUT_SECONDS = 30
 GATE_WORKERS = 8
 REPO_CONFIG_NAME = '.style-gate.json'
 _HOST_USER_PATH = re.compile(r'/(?:Users|home)/[^\s/]+/')
-_PLACEHOLDER = re.compile(r'\{(path|relpath)\}')
+_PLACEHOLDER = re.compile(r'\{(path|relpath|cpath)\}')
 
 RULE_FAMILY_COVERAGE = {
     'Imports': ['goimports'],
@@ -235,10 +235,26 @@ def load_tool_config(repo):
                 raise ValueError(
                     f'{REPO_CONFIG_NAME}: {name}.strip_prefix must be a string or null'
                 )
+        has_container_root = False
+        if 'container_root' in settings:
+            container_root = settings['container_root']
+            if (
+                not isinstance(container_root, str)
+                or not container_root.startswith('/')
+                or not container_root.rstrip('/')
+            ):
+                raise ValueError(
+                    f'{REPO_CONFIG_NAME}: {name}.container_root must be a nonempty absolute POSIX path'
+                )
+            has_container_root = True
         for key in ('write', 'check'):
             template = settings.get(key)
             if template is not None:
                 _validate_template(name, key, template)
+                if not has_container_root and any('{cpath}' in part for part in template):
+                    raise ValueError(
+                        f'{REPO_CONFIG_NAME}: {name}.{key} uses {{cpath}} without container_root'
+                    )
     return data['tools']
 
 
@@ -299,8 +315,9 @@ def configured_entry(name, settings, path, repo):
         rel_path = path.relative_to(repo)
     except ValueError:
         return None
+    repo_rel_posix = rel_path.as_posix()
     argument = str(path)
-    rel_argument = rel_path.as_posix()
+    rel_argument = repo_rel_posix
     strip_prefix = settings.get('strip_prefix')
     if strip_prefix:
         try:
@@ -311,6 +328,11 @@ def configured_entry(name, settings, path, repo):
         rel_argument = argument
 
     substitutions = {'path': argument, 'relpath': rel_argument}
+    container_root = settings.get('container_root')
+    if isinstance(container_root, str):
+        normalized_root = container_root.rstrip('/')
+        if normalized_root:
+            substitutions['cpath'] = f'{normalized_root}/{repo_rel_posix}'
 
     def build(key):
         template = settings.get(key)

@@ -14,6 +14,9 @@ from unittest.mock import ANY, Mock, call, patch
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/run-check.py'
+RECORDER = (
+    Path(__file__).resolve().parents[2] / 'usage-metrics' / 'scripts' / 'metrics.py'
+)
 
 
 class RunCheckTests(unittest.TestCase):
@@ -23,14 +26,35 @@ class RunCheckTests(unittest.TestCase):
         self.directory = Path(self.temporary.name)
         self.repo = self.directory / 'repository with spaces'
         self.repo.mkdir()
+        self.metrics_dir = self.directory / 'metrics'
+        env_patch = patch.dict(
+            os.environ,
+            {
+                'AGENTS_HOME': str(self.directory / 'metrics home'),
+                'AGENTS_METRICS_DIR': str(self.metrics_dir),
+            },
+        )
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
 
-    def cli(self, *arguments):
+    def cli(self, *arguments, env_overrides=None):
+        env = dict(
+            os.environ,
+            AGENTS_HOME=str(self.directory / 'metrics home'),
+            AGENTS_METRICS_DIR=str(self.metrics_dir),
+        )
+        if env_overrides:
+            for key, value in env_overrides.items():
+                if value is None:
+                    env.pop(key, None)
+                else:
+                    env[key] = value
         result = subprocess.run(
             [sys.executable, str(SCRIPT), *map(str, arguments)],
             capture_output=True,
             text=True,
             timeout=20,
-            env=dict(os.environ, AGENTS_HOME=str(self.directory / 'metrics home')),
+            env=env,
         )
         data = json.loads(result.stdout)
         if data.get('log_path'):
@@ -235,7 +259,6 @@ os.close(read_fd)
         )
         log = launch.call_args.kwargs['stdout']
         self.assertEqual(log.name, result['log_path'])
-        self.assertEqual(log.mode, 'rb+')
         kill_group.assert_called_once_with(12345, signal.SIGKILL)
         self.assertEqual(process.wait.call_args_list, [call(timeout=7), call()])
 
@@ -331,6 +354,47 @@ os.close(read_fd)
         launch.assert_called_once()
         kill_group.assert_called_once_with(12345, signal.SIGKILL)
         self.assertEqual(process.wait.call_args_list, [call(timeout=300), call()])
+
+    @unittest.skipUnless(
+        RECORDER.is_file(), 'usage-metrics package is not installed alongside'
+    )
+    def test_run_id_and_command_are_recorded_in_metrics_without_changing_json_schema(
+        self,
+    ):
+        long_arg = 'x' * 250
+        code, result = self.cli(
+            '--cwd',
+            self.repo,
+            '--run-id',
+            'run-check-explicit-42',
+            '--',
+            sys.executable,
+            '-c',
+            'print("ok")',
+            long_arg,
+            env_overrides={
+                'AGENTS_METRICS': None,
+                'AGENTS_METRICS_MODULE': '',
+                'AGENTS_RUN_ID': None,
+            },
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            set(result), {'command', 'cwd', 'exit_status', 'timed_out', 'log_path'}
+        )
+        raw = ''.join(
+            path.read_text(encoding='utf-8')
+            for path in sorted(self.metrics_dir.glob('usage-*.jsonl'))
+        )
+        events = [json.loads(line) for line in raw.splitlines()]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]['run'], 'run-check-explicit-42')
+        self.assertEqual(events[0]['event'], 'run-check')
+        self.assertEqual(events[0]['status'], 'ok')
+        self.assertEqual(len(events[0]['command']), 200)
+        self.assertTrue(
+            events[0]['command'].startswith(f'{sys.executable} -c print("ok") ')
+        )
 
 
 if __name__ == '__main__':

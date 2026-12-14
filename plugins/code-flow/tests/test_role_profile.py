@@ -372,7 +372,7 @@ class RoundKindEffortTest(unittest.TestCase):
     def test_round_kind_does_not_change_other_roles(self):
         self.assertEqual(
             resolve_effort('codex', 'worker', '--round-kind', 'post-exit-correctness'),
-            'high',
+            'medium',
         )
 
     def test_unsupported_policy_keeps_null_effort(self):
@@ -415,7 +415,7 @@ class ProviderTableTest(unittest.TestCase):
         return {name: f'{prefix}/{name}-model' for name in self.committed['roles']}
 
     def native_tools(self, name):
-        role = self.committed['roles'][name]
+        role = load_role(self.package / 'roles' / f'{name}.toml')
         return [self.committed['tool_names'][tool] for tool in role['tools']]
 
     def resolve(self, harness, role, *extra):
@@ -446,15 +446,15 @@ class ProviderTableTest(unittest.TestCase):
 
     def test_role_source_identifies_exact_toml_bytes_for_each_resolution(self):
         role = 'spec-reviewer'
-        path = self.package / 'harnesses' / 'codex' / f'{role}.toml'
+        path = self.package / 'roles' / f'{role}.toml'
         raw = path.read_bytes().replace(b'\n', b'\r\n')
         for harness, contents in (('agentic', raw), ('pi', raw + b'\r\n')):
             with self.subTest(harness=harness):
                 path.write_bytes(contents)
                 profile = self.profile(harness, role)
                 self.assertEqual(
-                    profile['developer_instructions'],
-                    load_role(path)['developer_instructions'],
+                    profile['instructions'],
+                    load_role(path)['instructions'],
                 )
                 self.assertEqual(
                     profile['role_source'],
@@ -484,8 +484,8 @@ class ProviderTableTest(unittest.TestCase):
                 self.assertEqual(profile['tools'], self.native_tools(name))
         worker = self.profile('pi', 'worker')
         self.assertEqual(
-            worker['developer_instructions'],
-            load_role(ROLES / 'worker.toml')['developer_instructions'],
+            worker['instructions'],
+            load_role(ROLES / 'worker.toml')['instructions'],
         )
 
     def test_entry_effort_overrides_while_policy_stays_role_owned(self):
@@ -658,15 +658,19 @@ class ProviderTableTest(unittest.TestCase):
                 ),
             ),
             (
-                'empty role tools list',
-                lambda mapping: mapping['pi']['roles']['worker'].__setitem__(
-                    'tools', []
+                'invalid explicit effort for codex',
+                lambda mapping: mapping['codex']['roles']['worker'].__setitem__(
+                    'effort', 'bogus'
                 ),
             ),
             (
-                'unknown role tool name',
+                'missing tool_names entry',
+                lambda mapping: mapping['pi']['tool_names'].pop('read'),
+            ),
+            (
+                'unknown role key in mapping',
                 lambda mapping: mapping['pi']['roles']['worker'].__setitem__(
-                    'tools', ['nonexistent']
+                    'tools', ['read']
                 ),
             ),
             (
@@ -682,23 +686,35 @@ class ProviderTableTest(unittest.TestCase):
                 self.assert_json_error(self.resolve('pi', 'worker'))
 
         self.mapping_path.write_text(baseline)
-        worker_toml = self.package / 'harnesses' / 'codex' / 'worker.toml'
+        worker_toml = self.package / 'roles' / 'worker.toml'
         original_toml = worker_toml.read_text()
+        worker_desc = load_role(worker_toml)['description']
         for label, content in (
             (
                 'role name mismatch',
                 original_toml.replace('name = "worker"', 'name = "other"'),
             ),
             (
-                'invalid codex effort',
-                original_toml.replace(
-                    'model_reasoning_effort = "high"',
-                    'model_reasoning_effort = "bogus"',
-                ),
+                'unexpected role key',
+                'model = "gpt-6.2-sol"\n' + original_toml,
             ),
             (
                 'empty required field',
-                original_toml.replace('model = "gpt-6.2-sol"', 'model = ""'),
+                original_toml.replace(worker_desc, ''),
+            ),
+            (
+                'empty role tools list',
+                original_toml.replace(
+                    'tools = ["read", "write", "edit", "grep", "glob", "bash"]',
+                    'tools = []',
+                ),
+            ),
+            (
+                'non-string role tool',
+                original_toml.replace(
+                    'tools = ["read", "write", "edit", "grep", "glob", "bash"]',
+                    'tools = [1]',
+                ),
             ),
         ):
             with self.subTest(case=label):
@@ -715,7 +731,8 @@ class ProviderTableTest(unittest.TestCase):
             )
         )
         antigravity_mapping = json.loads(self.mapping_path.read_text())['antigravity']
-        for name, role in antigravity_mapping['roles'].items():
+        for name in antigravity_mapping['roles']:
+            role_tools = load_role(self.package / 'roles' / f'{name}.toml')['tools']
             with self.subTest(role=name):
                 profile = self.profile('antigravity', name)
                 self.assertEqual(profile['model'], f'acme/{name}-model')
@@ -723,7 +740,7 @@ class ProviderTableTest(unittest.TestCase):
                 self.assertEqual(profile['effort_policy'], 'unsupported')
                 self.assertEqual(
                     profile['tools'],
-                    [antigravity_mapping['tool_names'][tool] for tool in role['tools']],
+                    [antigravity_mapping['tool_names'][tool] for tool in role_tools],
                 )
         self.assertEqual(
             self.profile('antigravity', 'reviewer', '--provider', 'beta')['model'],
@@ -800,6 +817,27 @@ class ProviderTableTest(unittest.TestCase):
         self.assertIsNone(round_profile['effort'])
         self.assertEqual(round_profile['effort_policy'], 'unsupported')
 
+    def test_antigravity_tiers_provider_and_default_profile(self):
+        expected_tiers = {
+            'worker': 'inherit',
+            'reviewer': 'pro',
+            'style-reviewer': 'flash',
+            'design-reviewer': 'pro',
+            'plan-reviewer': 'pro',
+            'spec-reviewer': 'pro',
+            'tool-runner': 'flash_lite',
+        }
+        for role, expected_model in expected_tiers.items():
+            with self.subTest(provider='default', role=role):
+                self.assertEqual(
+                    self.profile('antigravity', role)['model'], 'runtime-default'
+                )
+            with self.subTest(provider='tiers', role=role):
+                self.assertEqual(
+                    self.profile('antigravity', role, '--provider', 'tiers')['model'],
+                    expected_model,
+                )
+
     def test_unselected_malformed_table_still_exits_with_json_error(self):
         for arguments in ((), ('--provider', 'acme')):
             with self.subTest(arguments=arguments):
@@ -819,7 +857,7 @@ class HarnessListingTest(unittest.TestCase):
         mapping = json.loads((ROOT / 'harnesses' / 'mapping.json').read_text())
         self.assertEqual(
             json.loads(result.stdout),
-            {'harnesses': sorted(['agentic', 'codex', *mapping])},
+            {'harnesses': sorted(['agentic', *mapping])},
         )
 
     def test_missing_harness_or_role_without_the_listing_exits_with_json_error(self):
@@ -911,7 +949,7 @@ class BatchRoleResolutionTest(unittest.TestCase):
             )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         profiles = json.loads(result.stdout)['profiles']
-        self.assertEqual(profiles['worker']['effort'], 'high')
+        self.assertEqual(profiles['worker']['effort'], 'medium')
         self.assertEqual(profiles['style-reviewer']['effort'], 'low')
         self.assertEqual(profiles['reviewer']['effort'], 'medium')
 

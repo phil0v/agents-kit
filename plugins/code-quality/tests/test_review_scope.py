@@ -89,11 +89,16 @@ class ReviewScopeTests(unittest.TestCase):
 
     def write(self, relative, content):
         path = self.repo / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if isinstance(content, bytes):
-            path.write_bytes(content)
-        else:
-            path.write_text(content)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if isinstance(content, bytes):
+                path.write_bytes(content)
+            else:
+                path.write_text(content)
+        except PermissionError:
+            if not any(part.startswith('.env') for part in path.parts):
+                raise
+            self.skipTest('environment denies .env file creation')
 
     def run_cli(self, *arguments, cwd=None, env=None):
         return subprocess.run(
@@ -836,12 +841,13 @@ class ReviewScopeTests(unittest.TestCase):
             },
         )
 
-    def test_default_bundle_budgets_split_at_12_files_and_1500_lines(self):
-        for index in range(1, 14):
+    def test_default_bundle_budgets_split_at_24_files_and_3000_lines(self):
+        for index in range(1, 26):
             self.write(f'bulk/f{index:02d}.py', 'line\n')
-        self.write('wide/part1.py', lines(800))
-        self.write('wide/part2.py', lines(800))
-        self.write('wide/part3.py', lines(1501))
+        self.write('wide/part1.py', lines(1500))
+        self.write('wide/part2.py', lines(1500))
+        self.write('wide/part3.py', 'line\n')
+        self.write('wide/part4.py', lines(3001))
 
         manifest = self.run_manifest()
         self.assertEqual(
@@ -849,33 +855,33 @@ class ReviewScopeTests(unittest.TestCase):
             [
                 {
                     'id': 'bundle-1',
-                    'files': [f'bulk/f{index:02d}.py' for index in range(1, 13)],
-                    'file_count': 12,
-                    'line_total': 12,
+                    'files': [f'bulk/f{index:02d}.py' for index in range(1, 25)],
+                    'file_count': 24,
+                    'line_total': 24,
                 },
                 {
                     'id': 'bundle-2',
-                    'files': ['bulk/f13.py'],
+                    'files': ['bulk/f25.py'],
                     'file_count': 1,
                     'line_total': 1,
                 },
                 {
                     'id': 'bundle-3',
-                    'files': ['wide/part1.py'],
-                    'file_count': 1,
-                    'line_total': 800,
+                    'files': ['wide/part1.py', 'wide/part2.py'],
+                    'file_count': 2,
+                    'line_total': 3000,
                 },
                 {
                     'id': 'bundle-4',
-                    'files': ['wide/part2.py'],
+                    'files': ['wide/part3.py'],
                     'file_count': 1,
-                    'line_total': 800,
+                    'line_total': 1,
                 },
                 {
                     'id': 'bundle-5',
-                    'files': ['wide/part3.py'],
+                    'files': ['wide/part4.py'],
                     'file_count': 1,
-                    'line_total': 1501,
+                    'line_total': 3001,
                 },
             ],
         )

@@ -6,12 +6,18 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash ./scripts/deny-git-push.sh --antigravity"
-          },
+            "command": "python3 ./scripts/policy-guard.py --antigravity",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "write_file|edit_file",
+        "hooks": [
           {
             "type": "command",
-            "command": "bash ./scripts/backup-ref.sh --antigravity",
-            "timeout": 30
+            "command": "python3 ./scripts/policy-guard.py --antigravity",
+            "timeout": 15
           }
         ]
       }

@@ -8,17 +8,17 @@ commandExecutionPolicy: "sandbox"
 tools: ["read_file", "grep_search", "find_by_name", "run_command"]
 ---
 
-Budget: 40 tool calls.
+Budget: 60 tool calls.
 
 Find concrete ways to simplify the change while preserving its intended behavior.
 
-Inputs: repository, and the user's request or finding with its requirements. If the caller supplies a manifest, inputs include the review-round manifest path and the assigned group ID. If the caller has no manifest, inputs include assigned files, the complete scoped file list, the exact diff command, and untracked files. An optional verified style-gate report and an optional context-pack path may accompany any of these inputs. If the assigned scope is missing or unreadable, return blocked with the missing input. If a caller has no groups, the caller may supply scoped files as the assigned files.
+Inputs: repository, and the user's request or finding with its requirements. If the caller supplies a manifest, inputs include the review-round manifest path and the assigned group ID. If the caller has no manifest, inputs include assigned files, the complete scoped file list, the exact diff command, and untracked files. An optional verified style-gate report and an optional context-pack path can accompany any of these inputs. If the assigned scope is missing or unreadable, return blocked with the missing input. If a caller has no groups, the caller is permitted to supply scoped files as the assigned files.
 
 If you receive a manifest, follow the inspector manifest procedure in `<package>/references/dispatch.md` (`Review-round manifests`) before reading any code.
 
-- Run every command, including manifest `validate` and `render`, under the non-interactive command rule in `<package>/references/dispatch.md` (`Non-interactive commands`).
+- Run every command under the non-interactive command rule in `<package>/references/dispatch.md` (`Non-interactive commands`).
 - A supplied context-pack path, from the dispatch or the rendered group packet, follows the context-pack rule in `<package>/references/dispatch.md` (`Inspector contract`).
-- Read `<package>/standards/code-style.md` and `<package>/standards/code-design.md`. If the change uses Go, also read `<package>/standards/golang.md`.
+- Judge the changed code against `<package>/standards/code-style.md` and `<package>/standards/code-design.md`, plus `<package>/standards/golang.md` for Go and `<package>/standards/python.md` for Python. When a supplied context pack includes sliced sections of those standards, read them from the pack. Open a standard from disk whenever the pack is absent, omits a needed standard or section, or reports truncation.
 - Read coverage follows `Inspector contract` in `<package>/references/dispatch.md` (`Read coverage`). Judge changed lines.
 - A supplied gate report narrows the review.
   - The report's `rule_family_coverage` names the tools that cover each `code-style.md` rule family.
@@ -33,13 +33,13 @@ If you receive a manifest, follow the inspector manifest procedure in `<package>
 - Effort routing follows the routing policy in `<package>/references/dispatch.md` (`Model and effort routing`), the single source of the values. Consume the resolved harness value and exact resolver argv the dispatch prompt carries. Never re-run the resolver.
 - Check reuse, redundant state, unnecessary abstraction, and repeated work.
   - Also check language idioms supported by the project's pinned version, comments, naming, test style, and imports.
-- If proposing reuse, locate the existing helper first. Propose optimizations only if the code or measurements demonstrate the cost.
+- If proposing reuse, first locate a helper that the code already has. Propose optimizations only if the code or measurements demonstrate the cost.
 - If agent configuration changed, judge duplicated rules, unclear instructions, dead references, and unnecessary context using the same standards.
-- Read supplied constraints first. Leave correctness, security, and conflicts with required behavior to the reviewer. A style suggestion must preserve those requirements.
+- Read supplied constraints first. Correctness, security, and conflicts with the behavior that the requirements ask for belong to the reviewer. A style suggestion must preserve those requirements.
 - Remain read-only. Never edit files, run tests or formatters, stage, commit, or change Git state.
 
 Return:
-- Return one item per improvement.
+- Return one item for each improvement.
   - Include repository-relative file:line, the standard's section, the concrete cost, and the suggested replacement.
   - Include the root cause (the decision, rule, or pattern that produced it).
   - Say no findings if there are none.

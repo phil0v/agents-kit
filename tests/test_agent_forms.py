@@ -61,8 +61,7 @@ class AgentFormsTest(unittest.TestCase):
                         frontmatter['model'], f'"{config["roles"][name]["model"]}"'
                     )
                     expected_tools = ', '.join(
-                        config['tool_names'][tool]
-                        for tool in config['roles'][name]['tools']
+                        config['tool_names'][tool] for tool in role['tools']
                     )
                     self.assertEqual(frontmatter['tools'], expected_tools)
                     self.assertEqual(
@@ -107,7 +106,7 @@ class AgentFormsTest(unittest.TestCase):
         )
 
     def write_role(self, repository, filename, text):
-        for directory in ('roles', 'plugins/code-flow/harnesses/codex'):
+        for directory in ('roles', 'plugins/code-flow/roles'):
             (repository / directory / filename).write_text(text, encoding='utf-8')
 
     def snapshot_forms(self, repository):
@@ -115,7 +114,9 @@ class AgentFormsTest(unittest.TestCase):
             path.relative_to(repository): path.read_bytes()
             for path in (
                 *(repository / 'plugins/agy-agents/agents').glob('*.md'),
+                *(repository / 'plugins/code-flow/roles').glob('*.toml'),
                 *(repository / 'plugins/code-flow/harnesses').rglob('*.md'),
+                *(repository / 'plugins/code-flow/harnesses/codex').glob('*.toml'),
             )
         }
 
@@ -150,9 +151,7 @@ class AgentFormsTest(unittest.TestCase):
             for field in (
                 'name',
                 'description',
-                'model',
-                'model_reasoning_effort',
-                'developer_instructions',
+                'instructions',
             ):
                 for label, replacement in (('missing', {}), ('blank', {field: ' \t '})):
                     with self.subTest(field=field, case=label):
@@ -174,11 +173,40 @@ class AgentFormsTest(unittest.TestCase):
                             'reviewer',
                             f'reviewer.toml.{field}: expected a nonempty string',
                         )
+            for label, tools in (
+                ('missing', None),
+                ('empty', []),
+                ('non-list', 'read'),
+                ('blank item', [' ']),
+            ):
+                with self.subTest(field='tools', case=label):
+                    role = self.roles['reviewer'].copy()
+                    if tools is None:
+                        del role['tools']
+                    else:
+                        role['tools'] = tools
+                    self.write_role(
+                        repository,
+                        'reviewer.toml',
+                        '\n'.join(
+                            f'{key} = {json.dumps(value)}'
+                            for key, value in role.items()
+                        )
+                        + '\n',
+                    )
+                    self.assert_rejection_preserves_forms(
+                        repository,
+                        'codex',
+                        'reviewer',
+                        'reviewer.toml.tools: expected a nonempty list of strings',
+                    )
 
-    def test_invalid_canonical_effort_fails_before_forms_are_written(self):
+    def test_unexpected_canonical_role_key_and_invalid_codex_effort_fail_before_forms_are_written(
+        self,
+    ):
         with tempfile.TemporaryDirectory() as directory:
             repository, package = self.copy_fixture(directory)
-            role = self.roles['reviewer'] | {'model_reasoning_effort': 'unknown'}
+            role = self.roles['reviewer'] | {'model': 'gpt-6.2-sol'}
             self.write_role(
                 repository,
                 'reviewer.toml',
@@ -189,7 +217,19 @@ class AgentFormsTest(unittest.TestCase):
                 repository,
                 'codex',
                 'reviewer',
-                'reviewer.toml: invalid Codex effort',
+                "reviewer.toml: unexpected role keys ['model']",
+            )
+        with tempfile.TemporaryDirectory() as directory:
+            repository, package = self.copy_fixture(directory)
+            mapping_path = package / 'harnesses/mapping.json'
+            mapping = json.loads(mapping_path.read_text(encoding='utf-8'))
+            mapping['codex']['roles']['reviewer']['effort'] = 'unknown'
+            mapping_path.write_text(json.dumps(mapping), encoding='utf-8')
+            self.assert_rejection_preserves_forms(
+                repository,
+                'codex',
+                'reviewer',
+                'codex.reviewer: invalid explicit effort',
             )
 
     def test_role_name_mismatch_fails_before_forms_are_written(self):
@@ -222,7 +262,7 @@ class AgentFormsTest(unittest.TestCase):
     def test_empty_roles_directory_fails_before_forms_are_written(self):
         with tempfile.TemporaryDirectory() as directory:
             repository, package = self.copy_fixture(directory)
-            for directory_path in (repository / 'roles', package / 'harnesses/codex'):
+            for directory_path in (repository / 'roles', package / 'roles'):
                 for path in directory_path.glob('*.toml'):
                     path.unlink()
             self.assert_rejection_preserves_forms(
@@ -256,19 +296,18 @@ class AgentFormsTest(unittest.TestCase):
                             f'{harness}: invalid frontmatter defaults',
                         )
 
-    def test_codex_profiles_use_canonical_model_effort_and_instructions(self):
+    def test_codex_profiles_use_mapping_model_effort_and_canonical_instructions(self):
+        codex_roles = self.harnesses['codex']['roles']
         for name, role in self.roles.items():
             with self.subTest(role=name):
                 result = self.resolve_profile('codex', name)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 profile = json.loads(result.stdout)
                 self.assertEqual(profile['name'], name)
-                self.assertEqual(
-                    profile['developer_instructions'], role['developer_instructions']
-                )
+                self.assertEqual(profile['instructions'], role['instructions'])
                 self.assertEqual(profile['effort_policy'], 'explicit')
-                self.assertEqual(profile['model'], role['model'])
-                self.assertEqual(profile['effort'], role['model_reasoning_effort'])
+                self.assertEqual(profile['model'], codex_roles[name]['model'])
+                self.assertEqual(profile['effort'], codex_roles[name]['effort'])
                 self.assertNotIn('tools', profile)
 
     def test_agentic_profiles_leave_model_and_effort_to_the_runtime(self):
@@ -278,16 +317,16 @@ class AgentFormsTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 profile = json.loads(result.stdout)
                 self.assertEqual(profile['name'], name)
-                self.assertEqual(
-                    profile['developer_instructions'], role['developer_instructions']
-                )
+                self.assertEqual(profile['instructions'], role['instructions'])
                 self.assertEqual(profile['model'], 'runtime-default')
                 self.assertIsNone(profile['effort'])
                 self.assertEqual(profile['effort_policy'], 'unsupported')
                 self.assertNotIn('tools', profile)
 
     def test_runtime_default_profiles_resolve_with_native_tools(self):
-        self.assertEqual(set(self.harnesses), {'antigravity', 'claude', 'delta', 'pi'})
+        self.assertEqual(
+            set(self.harnesses), {'antigravity', 'claude', 'codex', 'delta', 'pi'}
+        )
         for harness in ('antigravity', 'delta'):
             config = self.harnesses[harness]
             for name, role in self.roles.items():
@@ -296,31 +335,25 @@ class AgentFormsTest(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     profile = json.loads(result.stdout)
                     self.assertEqual(profile['name'], name)
-                    self.assertEqual(
-                        profile['developer_instructions'],
-                        role['developer_instructions'],
-                    )
+                    self.assertEqual(profile['instructions'], role['instructions'])
                     self.assertEqual(profile['model'], 'runtime-default')
                     self.assertIsNone(profile['effort'])
                     self.assertEqual(profile['effort_policy'], 'unsupported')
                     expected = list(
                         dict.fromkeys(
-                            config['tool_names'][tool]
-                            for tool in config['roles'][name]['tools']
+                            config['tool_names'][tool] for tool in role['tools']
                         )
                     )
                     self.assertEqual(profile['tools'], expected)
 
-    def test_all_harnesses_declare_identical_capability_sets(self):
-        for name in self.roles:
-            with self.subTest(role=name):
-                tool_lists = {
-                    harness: config['roles'][name]['tools']
-                    for harness, config in self.harnesses.items()
-                }
-                canonical = tool_lists['claude']
-                for harness, tools in tool_lists.items():
-                    self.assertEqual(tools, canonical, f'{harness}.{name}.tools')
+    def test_every_tool_mapping_harness_maps_all_canonical_tools(self):
+        self.assertNotIn('tool_names', self.harnesses['codex'])
+        for harness in ('antigravity', 'claude', 'delta', 'pi'):
+            tool_names = self.harnesses[harness]['tool_names']
+            for name, role in self.roles.items():
+                with self.subTest(harness=harness, role=name):
+                    for tool in role['tools']:
+                        self.assertIn(tool, tool_names)
 
     def test_mapping_must_declare_every_bundled_harness(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -333,7 +366,7 @@ class AgentFormsTest(unittest.TestCase):
                 repository,
                 'codex',
                 'reviewer',
-                'harness mapping must declare antigravity, claude, delta, and pi',
+                'harness mapping must declare antigravity, claude, codex, delta, and pi',
             )
 
     def test_generator_writes_forms_only_for_registry_backed_harnesses(self):
@@ -358,10 +391,7 @@ class AgentFormsTest(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     profile = json.loads(result.stdout)
                     self.assertEqual(profile['name'], name)
-                    self.assertEqual(
-                        profile['developer_instructions'],
-                        role['developer_instructions'],
-                    )
+                    self.assertEqual(profile['instructions'], role['instructions'])
                     self.assertEqual(profile['effort_policy'], 'explicit')
                     frontmatter, body = self.parse_form(self.forms(harness)[name])
                     self.assertEqual(json.loads(frontmatter['model']), profile['model'])
@@ -369,9 +399,22 @@ class AgentFormsTest(unittest.TestCase):
                         json.loads(frontmatter[effort_field]), profile['effort']
                     )
                     self.assertEqual(frontmatter['tools'], ', '.join(profile['tools']))
-                    self.assertEqual(
-                        body, profile['developer_instructions'].strip('\n')
-                    )
+                    self.assertEqual(body, profile['instructions'].strip('\n'))
+        for name, role in self.roles.items():
+            with self.subTest(harness='codex', role=name):
+                result = self.resolve_profile('codex', name)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                profile = json.loads(result.stdout)
+                codex_form = load_role(HARNESSES / 'codex' / f'{name}.toml')
+                self.assertEqual(codex_form['name'], profile['name'])
+                self.assertEqual(codex_form['description'], profile['description'])
+                self.assertEqual(codex_form['model'], profile['model'])
+                self.assertEqual(
+                    codex_form['model_reasoning_effort'], profile['effort']
+                )
+                self.assertEqual(
+                    codex_form['developer_instructions'], profile['instructions']
+                )
 
     def test_profile_cli_rejects_unknown_harness_or_role_with_json_error(self):
         for harness, role in (
@@ -500,8 +543,7 @@ class AgentFormsTest(unittest.TestCase):
             ('explicit without effort', 'roles.reviewer.effort', None),
             ('invalid effort', 'roles.reviewer.effort', 'unknown'),
             ('invalid model', 'roles.reviewer.model', ''),
-            ('invalid tools', 'roles.reviewer.tools', 'read'),
-            ('empty tools', 'roles.reviewer.tools', []),
+            ('unknown role key', 'roles.reviewer.tools', ['read']),
         )
         with tempfile.TemporaryDirectory() as directory:
             repository, package = self.copy_fixture(directory)
@@ -665,7 +707,8 @@ class AgentFormsTest(unittest.TestCase):
     def test_package_role_copies_are_laid_from_the_canonical_roles(self):
         with tempfile.TemporaryDirectory() as directory:
             repository, package = self.copy_fixture(directory)
-            package_roles = package / 'harnesses/codex'
+            package_roles = package / 'roles'
+            codex_forms = package / 'harnesses/codex'
             canonical = {
                 path.name: path.read_bytes()
                 for path in (repository / 'roles').glob('*.toml')
@@ -673,21 +716,26 @@ class AgentFormsTest(unittest.TestCase):
             check = self.sync(repository, '--check')
             self.assertEqual(check.returncode, 0, check.stderr)
 
-            for path in package_roles.glob('*.toml'):
-                path.unlink()
-            (package_roles / 'reviewer.toml').write_text('drifted\n', encoding='utf-8')
-            (package_roles / 'retired.toml').write_text(
-                'name = "retired"\n', encoding='utf-8'
-            )
+            for target_dir in (package_roles, codex_forms):
+                for path in target_dir.glob('*.toml'):
+                    path.unlink()
+                (target_dir / 'reviewer.toml').write_text('drifted\n', encoding='utf-8')
+                (target_dir / 'retired.toml').write_text(
+                    'name = "retired"\n', encoding='utf-8'
+                )
             unmanaged = package_roles / 'README.md'
             unmanaged.write_text('# Unmanaged documentation\n', encoding='utf-8')
+            codex_unmanaged = codex_forms / 'README.md'
+            codex_unmanaged.write_text('# Unmanaged codex doc\n', encoding='utf-8')
 
             stale_check = self.sync(repository, '--check')
             self.assertEqual(stale_check.returncode, 1)
-            for name in ('reviewer.toml', 'retired.toml', 'worker.toml'):
-                self.assertIn(
-                    f'plugins/code-flow/harnesses/codex/{name}', stale_check.stderr
-                )
+            for prefix in (
+                'plugins/code-flow/roles',
+                'plugins/code-flow/harnesses/codex',
+            ):
+                for name in ('reviewer.toml', 'retired.toml', 'worker.toml'):
+                    self.assertIn(f'{prefix}/{name}', stale_check.stderr)
             self.assertNotIn('README.md', stale_check.stderr)
 
             sync = self.sync(repository)
@@ -696,9 +744,20 @@ class AgentFormsTest(unittest.TestCase):
                 path.name: path.read_bytes() for path in package_roles.glob('*.toml')
             }
             self.assertEqual(laid, canonical)
+            self.assertEqual(
+                {path.name: path.read_bytes() for path in codex_forms.glob('*.toml')},
+                {
+                    path.name: path.read_bytes()
+                    for path in (HARNESSES / 'codex').glob('*.toml')
+                },
+            )
             self.assertFalse((package_roles / 'retired.toml').exists())
+            self.assertFalse((codex_forms / 'retired.toml').exists())
             self.assertEqual(
                 unmanaged.read_text(encoding='utf-8'), '# Unmanaged documentation\n'
+            )
+            self.assertEqual(
+                codex_unmanaged.read_text(encoding='utf-8'), '# Unmanaged codex doc\n'
             )
             check = self.sync(repository, '--check')
             self.assertEqual(check.returncode, 0, check.stderr)
@@ -714,11 +773,15 @@ class AgentFormsTest(unittest.TestCase):
                 + '\n'
             )
             (repository / 'roles/reviewer.toml').write_text(text, encoding='utf-8')
+            (package / 'roles/reviewer.toml').write_text(
+                self.roles['reviewer']['description'], encoding='utf-8'
+            )
             (package / 'harnesses/codex/reviewer.toml').write_text(
                 self.roles['reviewer']['description'], encoding='utf-8'
             )
             stale_check = self.sync(repository, '--check')
             self.assertEqual(stale_check.returncode, 1)
+            self.assertIn('plugins/code-flow/roles/reviewer.toml', stale_check.stderr)
             self.assertIn(
                 'plugins/code-flow/harnesses/codex/reviewer.toml', stale_check.stderr
             )
@@ -730,10 +793,13 @@ class AgentFormsTest(unittest.TestCase):
             self.assertEqual(
                 json.loads(frontmatter['description']), 'Updated reviewer description'
             )
-            self.assertEqual(body, role['developer_instructions'].strip('\n'))
+            self.assertEqual(body, role['instructions'].strip('\n'))
             self.assertEqual(
-                (package / 'harnesses/codex/reviewer.toml').read_bytes(), text.encode()
+                (package / 'roles/reviewer.toml').read_bytes(), text.encode()
             )
+            codex_form = load_role(package / 'harnesses/codex/reviewer.toml')
+            self.assertEqual(codex_form['description'], 'Updated reviewer description')
+            self.assertEqual(codex_form['developer_instructions'], role['instructions'])
 
     def test_unknown_generator_arguments_preserve_every_form(self):
         cases = (
@@ -805,7 +871,7 @@ class AgentFormsTest(unittest.TestCase):
                 self.assertNotIn('effort', frontmatter)
                 self.assertNotIn('thinking', frontmatter)
                 self.assertEqual(json.loads(frontmatter['tools']), profile['tools'])
-                self.assertEqual(body, role['developer_instructions'].strip('\n'))
+                self.assertEqual(body, role['instructions'].strip('\n'))
 
     def test_native_client_check_detects_stale_missing_and_extra_forms_and_preserves_unmanaged_files(
         self,
@@ -815,6 +881,13 @@ class AgentFormsTest(unittest.TestCase):
             (
                 'empryo',
                 'harnesses/empryo',
+                'code-flow-reviewer.md',
+                'code-flow-retired.md',
+                False,
+            ),
+            (
+                'opencode',
+                'harnesses/opencode',
                 'code-flow-reviewer.md',
                 'code-flow-retired.md',
                 False,
@@ -836,7 +909,8 @@ class AgentFormsTest(unittest.TestCase):
                     if client == 'antigravity'
                     else 'plugins/code-flow/' + rel_dir
                 )
-                toml_before = (package / 'harnesses/codex/reviewer.toml').read_bytes()
+                toml_before = (package / 'roles/reviewer.toml').read_bytes()
+                codex_before = (package / 'harnesses/codex/reviewer.toml').read_bytes()
 
                 check = self.sync(repository, '--check')
                 self.assertEqual(check.returncode, 0, check.stderr)
@@ -870,8 +944,12 @@ class AgentFormsTest(unittest.TestCase):
                         '# Unmanaged documentation\n',
                     )
                 self.assertEqual(
-                    (package / 'harnesses/codex/reviewer.toml').read_bytes(),
+                    (package / 'roles/reviewer.toml').read_bytes(),
                     toml_before,
+                )
+                self.assertEqual(
+                    (package / 'harnesses/codex/reviewer.toml').read_bytes(),
+                    codex_before,
                 )
                 expected = (
                     FORMS_PACKAGE / 'agents' / filename
@@ -888,13 +966,21 @@ class AgentFormsTest(unittest.TestCase):
                 self.assertEqual(missing_check.returncode, 1)
                 self.assertIn(f'{report_prefix}/{filename}', missing_check.stderr)
 
-    def test_diverged_harness_capability_sets_fail_before_writing(self):
-        def add_unknown_capability(package, mapping):
+    def test_invalid_role_capabilities_or_empryo_mapping_fail_before_writing(self):
+        def add_unknown_capability(repository, mapping):
+            role = self.roles['reviewer'].copy()
+            role['tools'] = [*role['tools'], 'web_search']
+            self.write_role(
+                repository,
+                'reviewer.toml',
+                '\n'.join(f'{key} = {json.dumps(value)}' for key, value in role.items())
+                + '\n',
+            )
             for config in mapping.values():
-                config['tool_names']['web_search'] = 'web_search'
-                config['roles']['reviewer']['tools'].append('web_search')
+                if 'tool_names' in config:
+                    config['tool_names']['web_search'] = 'web_search'
 
-        def add_unknown_role(repository, _package, mapping):
+        def add_unknown_role(repository, mapping):
             reviewer_toml = (repository / 'roles/reviewer.toml').read_text(
                 encoding='utf-8'
             )
@@ -905,39 +991,18 @@ class AgentFormsTest(unittest.TestCase):
             )
             for config in mapping.values():
                 config['roles']['archivist'] = dict(config['roles']['reviewer'])
+                for table in config.get('providers', {}).values():
+                    table['archivist'] = table['reviewer']
 
         cases = (
             (
-                'diverged tools',
-                lambda _repo, _pkg, mapping: mapping['antigravity']['roles'][
-                    'reviewer'
-                ].__setitem__('tools', ['read', 'grep']),
-                'reviewer: capability mismatch in claude:',
-            ),
-            (
-                'missing tools',
-                lambda _repo, _pkg, mapping: mapping['antigravity']['roles'][
-                    'reviewer'
-                ].pop('tools'),
-                'antigravity.reviewer: missing tools',
-            ),
-            (
-                'reordered tools',
-                lambda _repo, _pkg, mapping: mapping['antigravity']['roles'][
-                    'reviewer'
-                ].__setitem__(
-                    'tools',
-                    list(
-                        reversed(mapping['antigravity']['roles']['reviewer']['tools'])
-                    ),
-                ),
-                'reviewer: capability mismatch in claude:',
+                'missing tool_names entry',
+                lambda _repo, mapping: mapping['claude']['tool_names'].pop('read'),
+                'claude.worker: invalid tool mapping',
             ),
             (
                 'unknown empryo capability',
-                lambda repository, package, mapping: add_unknown_capability(
-                    package, mapping
-                ),
+                add_unknown_capability,
                 'reviewer: unknown empryo capability: web_search',
             ),
             (
@@ -952,7 +1017,7 @@ class AgentFormsTest(unittest.TestCase):
                 repository, package = self.copy_fixture(directory)
                 mapping_path = package / 'harnesses/mapping.json'
                 mapping = json.loads(mapping_path.read_text(encoding='utf-8'))
-                mutate(repository, package, mapping)
+                mutate(repository, mapping)
                 mapping_path.write_text(json.dumps(mapping), encoding='utf-8')
                 before = self.snapshot_forms(repository)
                 sync = self.sync(repository)
@@ -1022,7 +1087,53 @@ class AgentFormsTest(unittest.TestCase):
                 self.assertEqual(frontmatter['tools'], expected_tools[name])
                 self.assertNotIn('effort', frontmatter)
                 self.assertNotIn('thinking', frontmatter)
-                self.assertEqual(body, role['developer_instructions'].strip('\n'))
+                self.assertEqual(body, role['instructions'].strip('\n'))
+
+    def test_opencode_forms_match_subagent_mode_permissions_and_canonical_bodies(self):
+        native = load_script_module(
+            FLOW_PACKAGE / 'scripts/native_agent_forms.py', 'native_agent_forms'
+        )
+        edit_deny = [{'action': 'edit', 'resource': '*', 'effect': 'deny'}]
+        editor_keys = {'description', 'mode'}
+        reviewer_keys = {'description', 'mode', 'permissions'}
+        expected_keys = {
+            'worker': editor_keys,
+            'tool-runner': editor_keys,
+            'reviewer': reviewer_keys,
+            'style-reviewer': reviewer_keys,
+            'design-reviewer': reviewer_keys,
+            'plan-reviewer': reviewer_keys,
+            'spec-reviewer': reviewer_keys,
+        }
+        expected_permissions = {
+            'worker': None,
+            'tool-runner': None,
+            'reviewer': edit_deny,
+            'style-reviewer': edit_deny,
+            'design-reviewer': edit_deny,
+            'plan-reviewer': edit_deny,
+            'spec-reviewer': edit_deny,
+        }
+        self.assertEqual(set(expected_keys), set(self.roles))
+        for name, role in self.roles.items():
+            with self.subTest(role=name):
+                path = native.form_path(FLOW_PACKAGE, 'opencode', name)
+                self.assertTrue(path.is_file(), path)
+                self.assertEqual(path.parent, FLOW_PACKAGE / 'harnesses/opencode')
+                self.assertEqual(path.name, f'code-flow-{name}.md')
+                frontmatter, body = self.parse_form(path)
+                self.assertEqual(set(frontmatter), expected_keys[name])
+                self.assertEqual(
+                    json.loads(frontmatter['description']), role['description']
+                )
+                self.assertEqual(json.loads(frontmatter['mode']), 'subagent')
+                self.assertEqual(
+                    json.loads(frontmatter.get('permissions', 'null')),
+                    expected_permissions[name],
+                )
+                self.assertEqual(body, role['instructions'].strip('\n'))
+        with self.assertRaisesRegex(ValueError, 'unknown opencode role: archivist'):
+            native.opencode_fields({**self.roles['reviewer'], 'name': 'archivist'})
 
 
 if __name__ == '__main__':

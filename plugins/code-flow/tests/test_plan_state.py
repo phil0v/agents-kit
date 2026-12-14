@@ -2188,6 +2188,9 @@ class RunStateValidationTests(RunStateTestBase):
             ("claim", {"expected_revision": True}),
             ("release", {"owner": "owner", "watched_files": [1]}),
             ("start", {"owner": "owner", "step": {}}),
+            ("start", {"owner": "owner", "step": 1, "parallel": "true"}),
+            ("start", {"owner": "owner", "step": 1, "parallel": 1}),
+            ("start", {"owner": "owner", "step": 1, "parallel": None}),
             ("record", {"owner": "owner", "step": 1, "handback": [1]}),
             (
                 "record",
@@ -2862,6 +2865,151 @@ class RunStateDependencyTests(RunStateTestBase):
         self.assertEqual(
             self.error_code("start", owner=owner, step=1), "step_not_pending"
         )
+
+    def test_parallel_start_still_enforces_dependency_and_pending_gates(self):
+        owner = self.mutate("claim")["owner"]
+        self.accept_plan()
+        self.mutate("start", owner=owner, step=1, parallel=True)
+        self.assertEqual(
+            self.error_code("start", owner=owner, step=1, parallel=True),
+            "step_not_pending",
+        )
+        self.assertEqual(
+            self.error_code("start", owner=owner, step=2, parallel=True),
+            "dependency_not_done",
+        )
+
+
+class RunStateParallelWaveTests(RunStateTestBase):
+    DEFAULT_STEP_IDS = [1, 2, 3]
+
+    def test_parallel_start_opens_wave_and_default_start_still_refuses(self):
+        owner = self.claim_owner()
+        self.accept_plan()
+        self.mutate("start", owner=owner, step=1, parallel=True)
+        self.mutate("start", owner=owner, step=2, parallel=True)
+
+        state = self.call("show")[1]
+        self.assertEqual(state["steps"]["1"]["status"], "running")
+        self.assertEqual(state["steps"]["2"]["status"], "running")
+        self.assertEqual(state["steps"]["3"]["status"], "pending")
+
+        self.assertEqual(
+            self.error_code("start", owner=owner, step=3),
+            "step_already_running",
+        )
+        self.assertEqual(
+            self.error_code("start", owner=owner, step=3, parallel=False),
+            "step_already_running",
+        )
+        after = self.call("show")[1]
+        self.assertEqual(after["steps"]["1"]["status"], "running")
+        self.assertEqual(after["steps"]["2"]["status"], "running")
+        self.assertEqual(after["steps"]["3"]["status"], "pending")
+
+    def test_parallel_start_still_enforces_review_gates(self):
+        owner = self.claim_owner()
+        self.assertEqual(
+            self.error_code("start", owner=owner, step=1, parallel=True),
+            "not_authorized",
+        )
+        self.mutate("accept", digest="d" * 64, criteria=["A1"])
+        self.assertEqual(
+            self.error_code("start", owner=owner, step=1, parallel=True),
+            "review_missing",
+        )
+        self.mutate("review", digest="e" * 64, result="clean")
+        self.assertEqual(
+            self.error_code("start", owner=owner, step=1, parallel=True),
+            "review_stale",
+        )
+        self.mutate("review", digest="d" * 64, result="findings")
+        self.assertEqual(
+            self.error_code("start", owner=owner, step=1, parallel=True),
+            "review_unclean",
+        )
+
+    def test_record_and_recover_address_each_running_step_in_wave(self):
+        owner = self.claim_owner()
+        self.accept_plan()
+        self.mutate("start", owner=owner, step=1, parallel=True)
+        self.mutate("start", owner=owner, step=2, parallel=True)
+        self.mutate("start", owner=owner, step=3, parallel=True)
+
+        self.mutate(
+            "record",
+            owner=owner,
+            step=2,
+            handback="finished step 2",
+            changed_files=["src/app.py"],
+            checks=[passing_check()],
+            hashes={"src/app.py": self.app_hash()},
+        )
+        after_record = self.call("show")[1]
+        self.assertEqual(after_record["steps"]["1"]["status"], "running")
+        self.assertEqual(after_record["steps"]["2"]["status"], "done")
+        self.assertEqual(after_record["steps"]["3"]["status"], "running")
+
+        self.mutate("recover", owner=owner, step=1, outcome="pending")
+        after_recover_pending = self.call("show")[1]
+        self.assertEqual(after_recover_pending["steps"]["1"]["status"], "pending")
+        self.assertEqual(after_recover_pending["steps"]["2"]["status"], "done")
+        self.assertEqual(after_recover_pending["steps"]["3"]["status"], "running")
+
+        self.mutate(
+            "recover",
+            owner=owner,
+            step=3,
+            outcome="done",
+            evidence={
+                "checks": [passing_check()],
+                "changed_files": ["src/app.py"],
+                "hashes": {"src/app.py": self.app_hash()},
+            },
+        )
+        after_recover_done = self.call("show")[1]
+        self.assertEqual(after_recover_done["steps"]["1"]["status"], "pending")
+        self.assertEqual(after_recover_done["steps"]["2"]["status"], "done")
+        self.assertEqual(after_recover_done["steps"]["3"]["status"], "done")
+
+    def test_reconcile_head_refuses_while_parallel_wave_steps_run(self):
+        owner = self.claim_owner()
+        self.accept_plan()
+        self.mutate("start", owner=owner, step=1, parallel=True)
+        self.mutate("start", owner=owner, step=2, parallel=True)
+
+        before = self.call("show")[1]
+        request = self.identity_request(
+            expected_revision=self.revision,
+            owner=owner,
+            prior_head=self.head,
+        )
+        request["identity"]["head"] = "a" * 40
+        code, payload = self.call("reconcile-head", request)
+        self.assertEqual(code, 1, payload)
+        self.assertEqual(payload["error"]["code"], "step_already_running")
+        self.assertEqual(self.call("show")[1], before)
+
+        self.mutate(
+            "record",
+            owner=owner,
+            step=2,
+            handback="finished step 2",
+            changed_files=["src/app.py"],
+            checks=[passing_check()],
+            hashes={"src/app.py": self.app_hash()},
+        )
+        before_second = self.call("show")[1]
+        request = self.identity_request(
+            expected_revision=self.revision,
+            owner=owner,
+            prior_head=self.head,
+        )
+        request["identity"]["head"] = "a" * 40
+        code, payload = self.call("reconcile-head", request)
+        self.assertEqual(code, 1, payload)
+        self.assertEqual(payload["error"]["code"], "step_already_running")
+        self.assertEqual(self.call("show")[1], before_second)
 
 
 class RunStateAmendmentTests(RunStateTestBase):
@@ -4027,6 +4175,11 @@ class RunStateDescribeTests(unittest.TestCase):
             self.assertEqual(set(entry), {"required", "optional", "shapes"}, command)
             self.assertEqual(entry["required"], spec["required"], command)
             self.assertEqual(entry["optional"], spec["optional"], command)
+
+    def test_describe_lists_parallel_on_start(self):
+        start_spec = self.describe_output()["start"]
+        self.assertEqual(start_spec["required"], ["owner", "step"])
+        self.assertEqual(start_spec["optional"], ["parallel", "watched_files"])
 
     def test_describe_documents_takeover_evidence_shapes(self):
         self.assertEqual(
