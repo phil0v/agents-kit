@@ -2,6 +2,7 @@ from functools import lru_cache
 import importlib.util
 import json
 from pathlib import Path
+import sys
 
 from .state import (
     SCRIPTS_DIR,
@@ -26,10 +27,10 @@ RECOGNIZED_ACCEPTANCE_STATUSES = frozenset(
 @lru_cache(maxsize=None)
 def _load_sibling_module(filename):
     path = SCRIPTS_DIR / filename
-    spec = importlib.util.spec_from_file_location(
-        f'_flow_{path.stem.replace("-", "_")}', path
-    )
+    name = f'_flow_{path.stem.replace("-", "_")}'
+    spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
 

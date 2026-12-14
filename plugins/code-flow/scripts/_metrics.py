@@ -1,6 +1,7 @@
 import importlib.util
 import os
 from pathlib import Path
+import sys
 import time
 
 
@@ -40,6 +41,7 @@ def recorder_module(anchor_file=None):
             'usage_metrics_recorder', source
         )
         module = importlib.util.module_from_spec(specification)
+        sys.modules['usage_metrics_recorder'] = module
         specification.loader.exec_module(module)
     except Exception:
         return None

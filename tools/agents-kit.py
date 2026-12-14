@@ -41,6 +41,7 @@ def _load_manifest_target_paths():
     sync_manifests_path = ROOT / 'tools' / 'sync-manifests.py'
     spec = importlib.util.spec_from_file_location('sync_manifests', sync_manifests_path)
     module = importlib.util.module_from_spec(spec)
+    sys.modules['sync_manifests'] = module
     spec.loader.exec_module(module)
     return module.TARGET_PATHS
 

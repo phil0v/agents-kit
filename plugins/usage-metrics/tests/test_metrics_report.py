@@ -14,6 +14,7 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 REPORT_PATH = PACKAGE_ROOT / 'scripts' / 'metrics-report.py'
 SPEC = importlib.util.spec_from_file_location('usage_metrics_report', REPORT_PATH)
 metrics_report = importlib.util.module_from_spec(SPEC)
+sys.modules['usage_metrics_report'] = metrics_report
 SPEC.loader.exec_module(metrics_report)
 
 

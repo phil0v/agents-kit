@@ -39,6 +39,7 @@ def _load_fences():
     source = Path(__file__).resolve().with_name("markdown_fences.py")
     spec = importlib.util.spec_from_file_location("_project_rules_fences", source)
     module = importlib.util.module_from_spec(spec)
+    sys.modules["_project_rules_fences"] = module
     exec(
         compile(source.read_bytes(), str(source), "exec", dont_inherit=True),
         module.__dict__,
@@ -684,6 +685,7 @@ def _make_fences():
     shared = Path(__file__).resolve().parents[3] / "scripts" / "markdown_fences.py"
     spec = importlib.util.spec_from_file_location("_code_flow_fences", shared)
     module = importlib.util.module_from_spec(spec)
+    sys.modules["_code_flow_fences"] = module
     spec.loader.exec_module(module)
     return module._Fences()
 

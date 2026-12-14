@@ -18,6 +18,7 @@ def _load_plan_module():
         "plan_state_plan_module", here / "plan.py"
     )
     module = importlib.util.module_from_spec(spec)
+    sys.modules["plan_state_plan_module"] = module
     spec.loader.exec_module(module)
     return module
 

@@ -14,6 +14,7 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 RECORDER_PATH = PACKAGE_ROOT / 'scripts' / 'metrics.py'
 SPEC = importlib.util.spec_from_file_location('usage_metrics_recorder', RECORDER_PATH)
 recorder = importlib.util.module_from_spec(SPEC)
+sys.modules['usage_metrics_recorder'] = recorder
 SPEC.loader.exec_module(recorder)
 
 METRICS_ENV_KEYS = (

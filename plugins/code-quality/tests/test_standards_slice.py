@@ -14,6 +14,7 @@ SCRIPT = SKILL_DIR / 'scripts' / 'standards-slice.py'
 def load_slice_module():
     spec = importlib.util.spec_from_file_location('standards_slice', SCRIPT)
     module = importlib.util.module_from_spec(spec)
+    sys.modules['standards_slice'] = module
     spec.loader.exec_module(module)
     return module
 

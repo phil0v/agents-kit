@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import re
+import sys
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
@@ -15,6 +16,7 @@ def _load_shared_fences():
             "_code_flow_markdown_fences", source
         )
         module = importlib.util.module_from_spec(spec)
+        sys.modules["_code_flow_markdown_fences"] = module
         spec.loader.exec_module(module)
         return module
     except Exception:

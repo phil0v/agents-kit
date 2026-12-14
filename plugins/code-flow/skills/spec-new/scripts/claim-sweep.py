@@ -18,6 +18,7 @@ def _load_package_helper(module_name, filename):
         module_name, package_root / "scripts" / filename
     )
     module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
     spec.loader.exec_module(module)
     return module
 

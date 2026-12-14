@@ -14,6 +14,7 @@ SCRIPT = (
 )
 REVIEW_SCOPE_SPEC = importlib.util.spec_from_file_location('review_scope', SCRIPT)
 review_scope = importlib.util.module_from_spec(REVIEW_SCOPE_SPEC)
+sys.modules['review_scope'] = review_scope
 REVIEW_SCOPE_SPEC.loader.exec_module(review_scope)
 
 

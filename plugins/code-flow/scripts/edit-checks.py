@@ -295,6 +295,7 @@ def _shared_commands():
             "code_flow_style_gate", source
         )
         module = importlib.util.module_from_spec(specification)
+        sys.modules['code_flow_style_gate'] = module
         specification.loader.exec_module(module)
         return module.commands
     except Exception:

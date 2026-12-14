@@ -1119,6 +1119,7 @@ class PluginHookTests(unittest.TestCase):
             self.plugin / "skills/setup/scripts/check.py",
         )
         module = importlib.util.module_from_spec(spec)
+        sys.modules["local_guards_setup_check"] = module
         spec.loader.exec_module(module)
         with (
             mock.patch.object(module, "tomllib", None),

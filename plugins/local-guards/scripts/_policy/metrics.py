@@ -1,6 +1,7 @@
 import importlib.util
 import os
 from pathlib import Path
+import sys
 import time
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[1]
@@ -53,6 +54,7 @@ def metrics_recorder(scripts_dir=None):
         if spec is None or spec.loader is None:
             return None
         module = importlib.util.module_from_spec(spec)
+        sys.modules['usage_metrics_recorder'] = module
         spec.loader.exec_module(module)
         return module
     except Exception:

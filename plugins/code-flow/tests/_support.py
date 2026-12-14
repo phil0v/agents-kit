@@ -39,5 +39,6 @@ def load_plan_module():
 def load_script_module(script, name):
     spec = importlib.util.spec_from_file_location(name, script)
     module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
