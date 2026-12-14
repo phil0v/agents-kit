@@ -831,6 +831,15 @@ class ReviewSnapshotTests(unittest.TestCase):
             check=True,
             capture_output=True,
         )
+        for arguments in (
+            ('config', 'user.name', 'Sub Test'),
+            ('config', 'user.email', 'sub@example.test'),
+        ):
+            subprocess.run(
+                ['git', '-C', str(self.repo / 'vendor/sub'), *arguments],
+                check=True,
+                capture_output=True,
+            )
         self.git('commit', '-qm', 'Add submodule')
 
         clean = self.capture()
