@@ -55,6 +55,8 @@ def render_plugin_hooks(spec):
                 }
                 if 'timeout' in hook:
                     entry['timeout'] = hook['timeout']
+                if harness in ('claude', 'codex') and 'statusMessage' in hook:
+                    entry['statusMessage'] = hook['statusMessage']
                 rendered_hooks.append(entry)
             per_harness[harness].setdefault(event, []).append(
                 {'matcher': matcher, 'hooks': rendered_hooks}

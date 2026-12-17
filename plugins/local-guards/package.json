@@ -1,6 +1,6 @@
 {
   "name": "@phil0v/local-guards",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Local Git push protection, branch backups, and PreToolUse policy guards.",
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*"

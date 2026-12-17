@@ -12,6 +12,7 @@ antigravity = "run_command"
 interpreter = "python3"
 script = "scripts/policy-guard.py"
 timeout = 30
+statusMessage = "local-guards: shell policy"
 
 [[groups]]
 event = "PreToolUse"
@@ -25,3 +26,4 @@ antigravity = "write_file|edit_file"
 interpreter = "python3"
 script = "scripts/policy-guard.py"
 timeout = 15
+statusMessage = "local-guards: edit policy"

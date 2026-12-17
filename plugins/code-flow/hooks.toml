@@ -12,6 +12,7 @@ antigravity = "write_file|edit_file"
 interpreter = "python3"
 script = "scripts/edit-checks.py"
 timeout = 30
+statusMessage = "code-flow: edit checks (pre)"
 
 [[groups]]
 event = "PostToolUse"
@@ -25,3 +26,4 @@ antigravity = "write_file|edit_file"
 interpreter = "python3"
 script = "scripts/edit-checks.py"
 timeout = 120
+statusMessage = "code-flow: edit checks (post)"

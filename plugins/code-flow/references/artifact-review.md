@@ -27,10 +27,10 @@ In a correction round, repeat the comparison for each decision that the correcti
 Before every spec-reviewer dispatch, the author runs the claim sweep after strict validation:
 
 ```bash
-python3 <package>/skills/spec-new/scripts/claim-sweep.py --repo <repository> --change <change directory> --report <path>
+python3 <package>/skills/spec-new/scripts/claim-sweep.py --repo <repository> --change <change directory> --report "${TMPDIR:-/tmp}/claim-sweep-report.json"
 ```
 
-Add `--check-fixtures` when the tasks create test files or fixtures. A nonzero exit blocks the dispatch. Record the report path and its SHA-256 with the validation evidence. The dispatch payload carries the report path and its SHA-256 for the current artifact revision. Rerun the sweep after every artifact correction.
+Add `--check-fixtures` when the tasks create test files or fixtures. A nonzero exit blocks the dispatch. The report path must stay outside the repository of record, the change directory, and each root; `claim-sweep.py` rejects a report path inside them. Keep the report in a temporary directory. Delete the report after the review round closes. Record the report path and its SHA-256 with the validation evidence. The dispatch payload carries the report path and its SHA-256 for the current artifact revision. Rerun the sweep after every artifact correction.
 
 The reviewer opens the report and computes its SHA-256. The reviewer also recomputes the SHA-256 of each artifact in the report's `artifact_sha256` map. Each key is a file path relative to the change directory. Return `blocked`, not a finding round, in each of these conditions:
 

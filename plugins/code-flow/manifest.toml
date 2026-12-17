@@ -1,5 +1,5 @@
 name = "code-flow"
-version = "0.2.1"
+version = "0.2.2"
 description = "Coordinate implementation, independent close-out review, and OpenSpec change workflows with bundled agent resources and local edit checks."
 license = "MIT"
 targets = ["claude", "codex", "antigravity", "pi"]

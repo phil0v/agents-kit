@@ -48,6 +48,7 @@ Prioritize structural and architectural changes over small incremental tweaks. S
 - Keep skills compact. Use short, direct instructions. State the necessary steps, approvals, stop conditions, and exceptions in `SKILL.md`. For shared procedures, point to the exact reference section instead of repeating it. Remove repetition, not requirements.
 - Always include `argument-hint` in the YAML frontmatter of every `SKILL.md`.
 - Keep scripts portable. Do not add credentials, machine-specific paths, private data, or unrelated changes.
+- Target Linux and macOS only. The kit assumes a POSIX environment (`bash`, `python3`, symlinks, `$HOME` state directories). Do not add Windows support or Windows-only code paths; say that Windows is out of scope when a request needs it.
 
 ## Contribution conventions
 

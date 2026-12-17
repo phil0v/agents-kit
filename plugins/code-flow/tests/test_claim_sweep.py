@@ -427,6 +427,23 @@ class ClaimSweepTests(unittest.TestCase):
             document["summary"]["unconfirmed"], len(self.unconfirmed(document))
         )
 
+    def test_report_path_inside_a_sweep_tree_is_rejected(self):
+        vendor = self.base / "vendor"
+        vendor.mkdir()
+        cases = (
+            ((), self.repo / ".claim-sweep.json"),
+            ((), self.change / "claim-sweep.json"),
+            (("--root", str(vendor)), vendor / "report.json"),
+        )
+        for extra, report in cases:
+            with self.subTest(report=str(report)):
+                result, document = self.sweep(*extra, report=report)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIsNone(document)
+                self.assertIn("inside", result.stderr)
+                self.assertIn(str(report), result.stderr)
+                self.assertFalse(report.exists())
+
     def test_usage_error_exits_two(self):
         result = subprocess.run(
             [

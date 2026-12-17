@@ -50,8 +50,9 @@ stop conditions.
 
 ## Installation
 
-Requirements: `git`, `bash`, `python3` (3.9+), and the CLI of your
-client. Clone the repository to any directory:
+Requirements: Linux or macOS; Windows is not supported. You need `git`,
+`bash`, `python3` (3.9+), and the CLI of your client. Clone the repository to
+any directory:
 
 ```sh
 git clone https://github.com/phil0v/agents-kit.git

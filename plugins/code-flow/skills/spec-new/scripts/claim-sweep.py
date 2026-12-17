@@ -130,7 +130,11 @@ def parse_arguments(argv):
         required=True,
         help="change directory holding proposal.md, design.md, tasks.md and specs/",
     )
-    parser.add_argument("--report", help="also write the JSON report to this path")
+    parser.add_argument(
+        "--report",
+        help="also write the JSON report to this path; the path must stay outside "
+        "--repo, --change and every --root",
+    )
     parser.add_argument(
         "--root",
         action="append",
@@ -152,6 +156,23 @@ def parse_arguments(argv):
 def exit_usage_error(message):
     print(f"claim-sweep: {message}", file=sys.stderr)
     sys.exit(EXIT_USAGE)
+
+
+def report_containment_error(report, bases):
+    report_real = os.path.realpath(report)
+    for label, base in bases:
+        base_real = os.path.realpath(base)
+        try:
+            inside = os.path.commonpath([report_real, base_real]) == base_real
+        except ValueError:
+            inside = False
+        if inside:
+            return (
+                f"--report {report}: the path is inside {label} {base}; write the "
+                "report outside the repository of record, for example to a "
+                "temporary directory"
+            )
+    return None
 
 
 def truncate(text):
@@ -550,6 +571,17 @@ def run(argv):
     ]:
         if not path.is_dir():
             exit_usage_error(f"{label} {path}: not a directory")
+    if options.report:
+        error = report_containment_error(
+            options.report,
+            (
+                ("--repo", repo),
+                ("--change", change),
+                *(("--root", root) for root in roots),
+            ),
+        )
+        if error is not None:
+            exit_usage_error(error)
     claims, tokens = sweep_artifacts(repo, change, roots)
     claims.extend(task_order_claims(repo, read_lines(change / "tasks.md")))
     if options.check_fixtures:

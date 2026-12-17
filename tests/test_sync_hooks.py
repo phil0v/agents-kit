@@ -1,9 +1,12 @@
+import json
 import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 import unittest
+
+from _support import load_script_module
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'tools' / 'sync-hooks.py'
@@ -67,6 +70,54 @@ class SyncHooksTests(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(check_clean.returncode, 0, check_clean.stderr)
+
+
+class RenderStatusMessageTests(unittest.TestCase):
+    SPEC = {
+        'plugin': 'sample',
+        'groups': [
+            {
+                'event': 'PreToolUse',
+                'matchers': {
+                    'claude': 'Bash',
+                    'codex': 'Bash',
+                    'antigravity': 'run_command',
+                },
+                'hooks': [
+                    {
+                        'interpreter': 'python3',
+                        'script': 'scripts/guard.py',
+                        'timeout': 30,
+                    },
+                ],
+            },
+        ],
+    }
+
+    def render(self, hook):
+        sync_hooks = load_script_module(SCRIPT, 'tests_sync_hooks_module')
+        spec = json.loads(json.dumps(self.SPEC))
+        spec['groups'][0]['hooks'][0].update(hook)
+        return sync_hooks.render_plugin_hooks(spec)
+
+    def test_status_message_reaches_claude_and_codex_but_not_antigravity(self):
+        rendered = self.render({'statusMessage': 'sample: shell policy'})
+        for name in ('hooks/claude.json', 'hooks/codex.json'):
+            manifest = json.loads(rendered[name])
+            entry = manifest['hooks']['PreToolUse'][0]['hooks'][0]
+            self.assertEqual(entry['statusMessage'], 'sample: shell policy')
+        antigravity = json.loads(rendered['hooks.json'])
+        entry = antigravity['sample']['PreToolUse'][0]['hooks'][0]
+        self.assertNotIn('statusMessage', entry)
+
+    def test_status_message_stays_absent_when_unspecified(self):
+        rendered = self.render({})
+        for name in rendered:
+            manifest = json.loads(rendered[name])
+            groups = next(iter(manifest.values()))['PreToolUse']
+            for group in groups:
+                for entry in group['hooks']:
+                    self.assertNotIn('statusMessage', entry)
 
 
 if __name__ == '__main__':

@@ -1,5 +1,5 @@
 name = "agy-agents"
-version = "0.2.1"
+version = "0.2.2"
 description = "Antigravity native subagent forms for the code-flow workflow roles."
 license = "MIT"
 targets = ["plugin"]
