@@ -210,7 +210,11 @@ def _load_findings(spec):
         raw = json.loads(Path(spec[1:]).read_text(encoding='utf-8'))
     else:
         path = Path(spec)
-        if path.is_file():
+        try:
+            is_file = path.is_file()
+        except (OSError, ValueError):
+            is_file = False
+        if is_file:
             raw = json.loads(path.read_text(encoding='utf-8'))
         else:
             raw = json.loads(spec)
