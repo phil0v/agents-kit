@@ -8,7 +8,7 @@ argument-hint: "[<project-path>] [--rules-file <path>]"
 
 ## Package resources
 
-Resolve this package root from the absolute filesystem path used to load this `SKILL.md`. The file is under `skills/<skill>/SKILL.md`, so the package root is two directories above its containing skill directory. Resolve symlinks first. If the loader supplies a resource URI, use its package-location metadata; stop if the package location cannot be established. Keep the package root separate from the target root.
+Resolve symlinks on the loaded `SKILL.md` path first (for example, `realpath <path>`). Some harnesses link each skill directory into `~/.agents/skills/`, so compute `<package>` from the real path (two directories above the real skill directory under `skills/<skill>/SKILL.md`), never from the symlink. If the loader supplies a resource URI, use its package-location metadata; stop if the package location cannot be established. Keep the package root separate from the target root.
 
 Set `validator` to `<package>/skills/project-rules/scripts/rules.py`. Run it with system Python 3.9 or newer. It reads and checks; it never writes.
 
@@ -47,7 +47,7 @@ Read in one batch. Read root `AGENTS.md` and every file in `rule_sources`. Read 
 2. Assess what the project needs. The needs include domain complexity, integration surface, data ownership, and contract consumers. They also include risk, scale, change cadence, and legacy constraints. Propose the approaches that serve those needs, including ones the tree does not practice yet. Give each approach with the need it serves and its cost.
 3. Let the user choose. An approach the user names in the request is confirmed by that instruction. Conflicting signals become a question in the draft, not a declared approach.
 
-**Checks.** Find what the project runs and how. Sources are a `## Checks` section in `AGENTS.md` (lines `- <repo>: <command>`), `Makefile` targets, package scripts, and CI steps. Record each exact non-interactive command without TTY flags: omit `docker exec -it` and `-ti`, and pass `-T` to `docker compose exec`. Record it without user-home host paths. Record the working directory and the prerequisites (services, env files, flags). Also record a timeout and the green output. Record any baseline test noise: failures, skips, or warnings that are already in the repository. If dependencies or env files are absent in a fresh worktree, record an isolated worktree or replica setup recipe. If `style_gate` is `invalid`, or a containerized check needs a `.style-gate.json`, draft it. Use portable `{relpath}` templates and no user-home host paths. No checks found is a fact to write, not a reason to skip the section. When a stack lacks strict static-analysis gates, propose them in the draft. Python: `ruff` `B`/`S`/`ASYNC`/`DTZ`/`RET` and strict `mypy`/`pyright`. Go: `golangci-lint` `errcheck`/`bodyclose`/`noctx`/`exhaustive`/`nilerr` and `go test -race`. TypeScript: `strict` with `noUncheckedIndexedAccess` and `exactOptionalPropertyTypes`.
+**Checks.** Find what the project runs and how. Sources are a `## Checks` section in `AGENTS.md` (lines `- <repo>: <command>`), `Makefile` targets, package scripts, and CI steps. Record each exact non-interactive command without TTY flags: omit `docker exec -it` and `-ti`, and pass `-T` to `docker compose exec`. Record it without user-home host paths. Record the working directory and the prerequisites (services, env files, flags). Also record a timeout and the green output. Record any baseline test noise: failures, skips, or warnings that are already in the repository. If dependencies or env files are absent in a fresh worktree, record an isolated worktree or replica setup recipe. If `style_gate` is `invalid`, or a containerized check needs a `.style-gate.json`, draft it. Use portable `{relpath}` templates and no user-home host paths. No checks found is a fact to write, not a reason to skip the section. When a stack lacks strict static-analysis gates, propose them in the draft. Python: `ruff` `B`/`S`/`ASYNC`/`DTZ`/`RET` and strict `mypy`/`pyright`. Go: `golangci-lint` `errcheck`/`bodyclose`/`noctx`/`exhaustive`/`nilerr` and `go test -race`. TypeScript: `strict` with `noUncheckedIndexedAccess` and `exactOptionalPropertyTypes`. Java and Kotlin: `Spotless` or `ktlint`, `Error Prone` or `SpotBugs`, and `detekt`.
 
 **Rule sources.** Take substantive rules only. Skip routing, review protocol, execution steps, and findings format.
 
@@ -56,6 +56,7 @@ Read in one batch. Read root `AGENTS.md` and every file in `rule_sources`. Read 
 | Every scope | `<package>/standards/code-style.md`, `<package>/standards/test-quality.md`, `<package>/standards/code-design.md` |
 | Go | add `<package>/standards/golang.md`; honor the `go.mod` minimum |
 | Python | add `<package>/standards/python.md`; honor the `requires-python` minimum |
+| Java and Kotlin (JVM) | add `<package>/standards/jvm.md`; honor the declared JDK and Kotlin minimums |
 | The Symfony stack, with its bundled TypeScript | `<package>/standards/symfony.md`: `## Conventions` and `## Doctrine Collections` |
 | Independently packaged frontend | `<package>/standards/frontend.md`: `## Conventions` and the families the package uses |
 | Agent configuration alone | `<package>/standards/agent-config.md`: `## Conventions` |
@@ -78,7 +79,7 @@ Pin in `## Framework` the official documentation pages for the parts the project
 Read [the project rules](docs/project-rules.md) before you edit, and again after a context reset.
 Approaches:
 - Vertical slices — a feature's code and tests live in one `src/<Feature>/` directory; no shared `Utils/`.
-- Test-first — a behavior change ships a test that fails without it; a fix ships the reproducing test.
+- Test-first — a behavior change ships a test that fails without it; a fix ships the reproducing test; a removal takes its tests and test-only fixtures with it.
 Done: `make test lint` exits 0. Handoff names the files, each check with its exit status, decisions taken, and open items. Change only what the task names; report unrelated edits.
 Frameworks: read and cite the pinned official documentation before your first edit; if no pin covers a question, read the official docs at the detected version and cite them in the handoff.
 <!-- project-rules:end -->

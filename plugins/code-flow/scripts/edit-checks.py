@@ -3,7 +3,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import shutil
 import signal
 import subprocess
 import sys
@@ -218,29 +217,6 @@ def validate(path, content):
             tomllib.loads(content)
 
 
-def find_tool(name, root):
-    for directory in (root / "node_modules/.bin", root / "vendor/bin"):
-        candidate = directory / name
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
-    return shutil.which(name)
-
-
-def _ruff_configured(path):
-    for directory in path.parents:
-        if any((directory / name).is_file() for name in ("ruff.toml", ".ruff.toml")):
-            return True
-        pyproject = directory / "pyproject.toml"
-        if not pyproject.is_file():
-            continue
-        try:
-            if "[tool.ruff" in pyproject.read_text(encoding="utf-8"):
-                return True
-        except OSError:
-            continue
-    return False
-
-
 def project_root(path):
     for directory in path.parents:
         if (directory / ".git").exists():
@@ -248,61 +224,31 @@ def project_root(path):
     return None
 
 
-def _embedded_commands(path, root):
-    extension = path.suffix
-    if extension == ".go":
-        formatter = find_tool("goimports", root) or find_tool("gofmt", root)
-        if formatter:
-            yield [formatter, "-w", str(path)]
-        if any(
-            (directory / name).is_file()
-            for directory in path.parents
-            for name in (".golangci.yml", ".golangci.yaml")
-        ):
-            linter = find_tool("golangci-lint", root)
-            if linter:
-                yield [linter, "run", "--new-from-rev", "HEAD", "./."]
-    elif extension == ".php":
-        formatter = find_tool("php-cs-fixer", root)
-        if formatter:
-            yield [formatter, "fix", "--quiet", str(path)]
-    elif extension in (".js", ".jsx", ".ts", ".tsx", ".vue"):
-        formatter = find_tool("prettier", root)
-        if formatter:
-            yield [formatter, "--write", str(path)]
-        linter = find_tool("eslint", root)
-        if linter:
-            yield [linter, str(path)]
-    elif extension == ".py":
-        linter = find_tool("ruff", root)
-        if linter:
-            if _ruff_configured(path):
-                yield [linter, "format", str(path)]
-            yield [linter, "check", "--output-format", "concise", str(path)]
-    elif extension == ".sh":
-        formatter = find_tool("shfmt", root)
-        if formatter and (root / ".editorconfig").is_file():
-            yield [formatter, "-w", str(path)]
-        linter = find_tool("shellcheck", root)
-        if linter:
-            yield [linter, "-f", "gcc", str(path)]
+SUPPORTED_EXTENSIONS = frozenset(
+    {".go", ".php", ".js", ".jsx", ".ts", ".tsx", ".vue", ".py", ".sh"}
+)
+_style_gate = None
 
 
-def _shared_commands():
+def _load_style_gate():
+    global _style_gate
+    if _style_gate is not None:
+        return _style_gate
     source = Path(__file__).resolve().parent / "style-gate.py"
-    try:
-        specification = importlib.util.spec_from_file_location(
-            "code_flow_style_gate", source
-        )
-        module = importlib.util.module_from_spec(specification)
-        sys.modules['code_flow_style_gate'] = module
-        specification.loader.exec_module(module)
-        return module.commands
-    except Exception:
-        return None
+    specification = importlib.util.spec_from_file_location(
+        "code_flow_style_gate", source
+    )
+    if specification is None or specification.loader is None:
+        raise ImportError(f"cannot load style-gate module from {source}")
+    module = importlib.util.module_from_spec(specification)
+    sys.modules["code_flow_style_gate"] = module
+    specification.loader.exec_module(module)
+    _style_gate = module
+    return module
 
 
-commands = _shared_commands() or _embedded_commands
+def commands(path, root):
+    return _load_style_gate().commands(path, root)
 
 
 def _record_run(status, started):
@@ -345,9 +291,12 @@ def _run_command(command, cwd, env, timeout):
 
 
 def check_files(files):
+    if not files:
+        return []
     deadline = time.monotonic() + 90
     diagnostics = []
     environment = dict(os.environ, CI="1", NO_COLOR="1", TERM="dumb")
+    custom_gate_cache = {}
     for path, content in files.items():
         if content is None or not path.is_file():
             continue
@@ -360,6 +309,14 @@ def check_files(files):
         root = project_root(path)
         if root is None:
             continue
+        has_custom_gate = custom_gate_cache.get(root)
+        if has_custom_gate is None:
+            has_custom_gate = (root / ".style-gate.json").is_file()
+            custom_gate_cache[root] = has_custom_gate
+        if path.suffix not in SUPPORTED_EXTENSIONS and not has_custom_gate:
+            continue
+        executed_cmds = []
+        file_failed = False
         for command in commands(path, root):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -368,7 +325,7 @@ def check_files(files):
             try:
                 directory = root
                 if path.suffix == ".go" and Path(command[0]).name == "golangci-lint":
-                    git = find_tool("git", root)
+                    git = _load_style_gate().find_tool("git", root)
                     if git is None:
                         continue
                     head_code, _, _ = _run_command(
@@ -392,13 +349,37 @@ def check_files(files):
                 )
             except (OSError, subprocess.TimeoutExpired) as error:
                 diagnostics.append(f"{command[0]}: {error}")
+                file_failed = True
                 continue
             if returncode:
+                file_failed = True
                 diagnostics.append(
                     f"{path}: {Path(command[0]).name} exited {returncode}\n"
                     + (stdout + stderr).strip()
                 )
+            else:
+                executed_cmds.append(command)
+        if not file_failed and executed_cmds:
+            _seed_style_gate_cache(path, root, executed_cmds)
     return diagnostics
+
+
+def _seed_style_gate_cache(path, root, executed_cmds):
+    if os.environ.get("AGENTS_STYLE_GATE_CACHE") == "off":
+        return
+    try:
+        gate_mod = sys.modules.get("code_flow_style_gate")
+        if gate_mod is None or not hasattr(gate_mod, "seed_clean_file_record"):
+            return
+        raw_cache = os.environ.get("AGENTS_STYLE_GATE_CACHE_DIR")
+        cache_dir = (
+            Path(raw_cache).expanduser()
+            if raw_cache
+            else (Path.home() / ".cache" / "agents-kit" / "style-gate")
+        )
+        gate_mod.seed_clean_file_record(path, root, cache_dir, executed_cmds)
+    except OSError:
+        return
 
 
 class GuardVerdictExit(SystemExit):

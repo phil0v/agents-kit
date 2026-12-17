@@ -19,8 +19,37 @@ ROUND_KINDS = (
     'final-style',
     'post-exit-correctness',
 )
-MAX_GROUP_FILES = 24
-MAX_GROUP_LINES = 3000
+_DEFAULT_GROUPING = {
+    'max_group_files': 24,
+    'small_diff_max_group_files': 60,
+    'small_diff_line_threshold': 500,
+    'max_group_lines': 3000,
+}
+_SCOPE_DEFAULTS_PATH = Path(__file__).resolve().with_name('scope-defaults.json')
+
+
+def _load_grouping_defaults():
+    defaults = dict(_DEFAULT_GROUPING)
+    if not _SCOPE_DEFAULTS_PATH.is_file():
+        return defaults
+    try:
+        data = json.loads(_SCOPE_DEFAULTS_PATH.read_text(encoding='utf-8'))
+    except (OSError, json.JSONDecodeError):
+        return defaults
+    grouping = data.get('grouping') if isinstance(data, dict) else None
+    if isinstance(grouping, dict):
+        for key in defaults:
+            val = grouping.get(key)
+            if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+                defaults[key] = val
+    return defaults
+
+
+_GROUPING_DEFAULTS = _load_grouping_defaults()
+MAX_GROUP_FILES = _GROUPING_DEFAULTS['max_group_files']
+SMALL_DIFF_MAX_GROUP_FILES = _GROUPING_DEFAULTS['small_diff_max_group_files']
+SMALL_DIFF_LINE_THRESHOLD = _GROUPING_DEFAULTS['small_diff_line_threshold']
+MAX_GROUP_LINES = _GROUPING_DEFAULTS['max_group_lines']
 TOP_LEVEL_FIELDS = frozenset(
     {
         'version',
@@ -47,9 +76,24 @@ def valid_path(value):
     )
 
 
-def require_path_list(value, label):
-    if not isinstance(value, list) or not all(valid_path(path) for path in value):
-        raise ValueError(f'invalid {label}: expected repository-relative paths')
+def validate_path_or_external(value):
+    return valid_path(value) or (
+        isinstance(value, str)
+        and bool(value)
+        and '\0' not in value
+        and os.path.isabs(value)
+    )
+
+
+def require_path_list(value, label, allow_external=False):
+    checker = validate_path_or_external if allow_external else valid_path
+    if not isinstance(value, list) or not all(checker(path) for path in value):
+        expected = (
+            'repository-relative or absolute paths'
+            if allow_external
+            else 'repository-relative paths'
+        )
+        raise ValueError(f'invalid {label}: expected {expected}')
     if len(set(value)) != len(value):
         raise ValueError(f'invalid {label}: duplicate paths')
     return set(value)
@@ -82,7 +126,7 @@ def validate_scope(manifest):
         manifest['scoped_untracked'], 'scoped_untracked'
     )
     excluded = require_path_list(manifest['excluded'], 'excluded')
-    require_path_list(manifest['constraints'], 'constraints')
+    require_path_list(manifest['constraints'], 'constraints', allow_external=True)
     if not original or not round_scope:
         raise ValueError('empty scope')
     added = manifest['added_paths']
@@ -252,6 +296,21 @@ def validate_groups(manifest, round_scope):
     return ids
 
 
+def criterion_owners(criterion):
+    owner = criterion.get('group')
+    if owner is None:
+        return []
+    if isinstance(owner, str):
+        return [owner]
+    if isinstance(owner, list) and all(isinstance(gid, str) for gid in owner):
+        return owner
+    raise ValueError(f"criterion {criterion.get('id')}: unknown owning group")
+
+
+def group_matches_criterion(criterion, group_id):
+    return group_id in criterion_owners(criterion)
+
+
 def validate_acceptance(manifest, group_ids):
     acceptance = manifest['acceptance']
     if not isinstance(acceptance, list):
@@ -279,19 +338,24 @@ def validate_acceptance(manifest, group_ids):
             raise ValueError(f"duplicate criterion id: {criterion['id']}")
         ids.add(criterion['id'])
         owner, evidence = criterion['group'], criterion['evidence']
-        if owner is not None and (not isinstance(owner, str) or owner not in group_ids):
+        owners = criterion_owners(criterion)
+        if owner is not None and (
+            not owners or not all(gid in group_ids for gid in owners)
+        ):
             raise ValueError(f"criterion {criterion['id']}: unknown owning group")
+        if len(set(owners)) != len(owners):
+            raise ValueError(f"criterion {criterion['id']}: repeated owning group")
         if not isinstance(evidence, list) or not all(
             isinstance(reference, str) and reference.strip() for reference in evidence
         ):
             raise ValueError(
                 f"criterion {criterion['id']}: invalid evidence references"
             )
-        if owner is not None and evidence:
+        if owners and evidence:
             raise ValueError(
                 f"criterion {criterion['id']}: contradictory assignment and carried evidence"
             )
-        if owner is None and not evidence:
+        if not owners and not evidence:
             raise ValueError(
                 f"criterion {criterion['id']}: unowned criterion without carried evidence"
             )
@@ -387,14 +451,23 @@ def untracked_line_count(root, path):
     return len(full.read_bytes().splitlines())
 
 
+def effective_max_group_files(total_lines):
+    return (
+        SMALL_DIFF_MAX_GROUP_FILES
+        if total_lines <= SMALL_DIFF_LINE_THRESHOLD
+        else MAX_GROUP_FILES
+    )
+
+
 def _check_group_limits(manifest, root, scoped_untracked):
     for group in manifest['groups']:
-        if len(group['paths']) > MAX_GROUP_FILES:
-            raise ValueError(f"group {group['id']}: more than {MAX_GROUP_FILES} files")
         per_path, renames = per_path_line_details(
             root, group['current_diff'], scoped_untracked, group['paths']
         )
         total = sum(per_path.values())
+        max_files = effective_max_group_files(total)
+        if len(group['paths']) > max_files:
+            raise ValueError(f"group {group['id']}: more than {max_files} files")
         if total > MAX_GROUP_LINES:
             units = atomic_units(group['paths'], renames)
             if len(units) != 1:
@@ -438,6 +511,7 @@ def render_group(manifest, group_id, manifest_path):
     if group_id not in groups:
         raise ValueError(f'unknown group: {group_id}')
     group = groups[group_id]
+
     packet = {
         'group_id': group_id,
         'manifest_path': str(manifest_path),
@@ -456,7 +530,7 @@ def render_group(manifest, group_id, manifest_path):
         'criteria': [
             criterion
             for criterion in manifest['acceptance']
-            if criterion['group'] == group_id
+            if group_matches_criterion(criterion, group_id)
         ],
         'carried_evidence': [
             criterion
@@ -584,31 +658,74 @@ def stripped_test_basename(name):
     return f'{stripped}.{extension}' if extension else stripped
 
 
-def partition_paths(units, counts):
-    groups = []
-    current = []
-    current_lines = 0
+def _pack_units_lpt(unit_records):
+    bins = []
+    for unit_lines, unit_paths in sorted(
+        unit_records, key=lambda rec: (-rec[0], rec[1][0])
+    ):
+        if unit_lines > MAX_GROUP_LINES:
+            bins.append([unit_lines, list(unit_paths)])
+            continue
+        best_index = None
+        best_lines = None
+        for idx, (bin_lines, bin_paths) in enumerate(bins):
+            if bin_lines > MAX_GROUP_LINES:
+                continue
+            combined_lines = bin_lines + unit_lines
+            combined_limit = effective_max_group_files(combined_lines)
+            if (
+                len(bin_paths) + len(unit_paths) <= combined_limit
+                and combined_lines <= MAX_GROUP_LINES
+            ):
+                if best_lines is None or bin_lines < best_lines:
+                    best_lines = bin_lines
+                    best_index = idx
+        if best_index is not None:
+            bins[best_index][0] += unit_lines
+            bins[best_index][1].extend(unit_paths)
+        else:
+            bins.append([unit_lines, list(unit_paths)])
+
+    normalized_bins = [sorted(paths) for _, paths in bins]
+    normalized_bins.sort(key=lambda paths: paths[0])
+    return normalized_bins
+
+
+def partition_paths(units, counts, balanced=False):
+    unit_records = []
     for unit in units:
         unit_paths = [unit] if isinstance(unit, str) else list(unit)
-        if len(unit_paths) > MAX_GROUP_FILES:
-            raise ValueError(
-                f'atomic unit has {len(unit_paths)} files, exceeding {MAX_GROUP_FILES}'
-            )
         unit_lines = sum(counts[path] for path in unit_paths)
-        if current and (
-            len(current) + len(unit_paths) > MAX_GROUP_FILES
-            or current_lines + unit_lines > MAX_GROUP_LINES
-        ):
+        unit_limit = effective_max_group_files(unit_lines)
+        if len(unit_paths) > unit_limit:
+            raise ValueError(
+                f'atomic unit has {len(unit_paths)} files, exceeding {unit_limit}'
+            )
+        unit_records.append((unit_lines, unit_paths))
+
+    if not balanced or len(unit_records) <= 1:
+        groups = []
+        current = []
+        current_lines = 0
+        for unit_lines, unit_paths in unit_records:
+            combined_lines = current_lines + unit_lines
+            combined_limit = effective_max_group_files(combined_lines)
+            if current and (
+                len(current) + len(unit_paths) > combined_limit
+                or combined_lines > MAX_GROUP_LINES
+            ):
+                groups.append(current)
+                current, current_lines = [], 0
+            if unit_lines > MAX_GROUP_LINES:
+                groups.append(unit_paths)
+                continue
+            current.extend(unit_paths)
+            current_lines += unit_lines
+        if current:
             groups.append(current)
-            current, current_lines = [], 0
-        if unit_lines > MAX_GROUP_LINES:
-            groups.append(unit_paths)
-            continue
-        current.extend(unit_paths)
-        current_lines += unit_lines
-    if current:
-        groups.append(current)
-    return groups
+        return groups
+
+    return _pack_units_lpt(unit_records)
 
 
 def directory_parts(path):
@@ -685,8 +802,10 @@ def atomic_units(paths, renames=()):
     return sorted(grouped.values(), key=lambda unit: unit[0])
 
 
-def auto_group_paths(round_scope, counts, renames=()):
-    return partition_paths(atomic_units(round_scope, renames), counts)
+def auto_group_paths(round_scope, counts, renames=(), balanced=False):
+    return partition_paths(
+        atomic_units(round_scope, renames), counts, balanced=balanced
+    )
 
 
 def explicit_group_paths(specifications):
@@ -702,19 +821,19 @@ def explicit_group_paths(specifications):
     return grouped
 
 
-def owning_group(identifier, paths, owner_by_path):
+def owning_groups(identifier, paths, owner_by_path):
     if not isinstance(paths, list) or not paths:
         raise ValueError(f'criterion {identifier}: expected a nonempty paths list')
-    owners = set()
+    owners = []
     for path in paths:
         if not valid_path(path) or path not in owner_by_path:
             raise ValueError(
                 f'criterion {identifier}: path outside every group: {path}'
             )
-        owners.add(owner_by_path[path])
-    if len(owners) != 1:
-        raise ValueError(f'criterion {identifier}: paths span more than one group')
-    return owners.pop()
+        gid = owner_by_path[path]
+        if gid not in owners:
+            owners.append(gid)
+    return owners[0] if len(owners) == 1 else sorted(owners)
 
 
 def acceptance_entries(value, grouped):
@@ -756,7 +875,7 @@ def acceptance_entries(value, grouped):
         if binding == 'group':
             criterion['group'] = entry['group']
         elif binding == 'paths':
-            criterion['group'] = owning_group(
+            criterion['group'] = owning_groups(
                 criterion['id'], entry['paths'], owner_by_path
             )
         else:
@@ -816,7 +935,9 @@ def init_manifest(arguments):
     )
     constraints = sorted(
         require_path_list(
-            load_json_arg(arguments.constraints, '--constraints'), '--constraints'
+            load_json_arg(arguments.constraints, '--constraints'),
+            '--constraints',
+            allow_external=True,
         )
     )
     acceptance_input = load_json_arg(arguments.acceptance, '--acceptance')
@@ -862,7 +983,13 @@ def init_manifest(arguments):
         grouped = [
             (f'g{index}', paths)
             for index, paths in enumerate(
-                auto_group_paths(round_scope, counts, renames), start=1
+                auto_group_paths(
+                    round_scope,
+                    counts,
+                    renames,
+                    balanced=bool(getattr(arguments, 'balanced_groups', False)),
+                ),
+                start=1,
             )
         ]
     elif arguments.group:

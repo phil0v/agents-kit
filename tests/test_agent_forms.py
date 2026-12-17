@@ -18,6 +18,7 @@ from _support import (
     load_role,
     load_script_module,
     split_frontmatter,
+    split_list_frontmatter,
 )
 
 
@@ -57,9 +58,6 @@ class AgentFormsTest(unittest.TestCase):
                     self.assertEqual(
                         json.loads(frontmatter['description']), role['description']
                     )
-                    self.assertEqual(
-                        frontmatter['model'], f'"{config["roles"][name]["model"]}"'
-                    )
                     expected_tools = ', '.join(
                         config['tool_names'][tool] for tool in role['tools']
                     )
@@ -70,6 +68,43 @@ class AgentFormsTest(unittest.TestCase):
                     )
                     for key, value in config.get('frontmatter_defaults', {}).items():
                         self.assertEqual(frontmatter[key], 'true' if value else 'false')
+
+    def roles_by_model(self, harness, pinned):
+        return {
+            name: entry['model']
+            for name, entry in self.harnesses[harness]['roles'].items()
+            if (entry['model'] != 'runtime-default') is pinned
+        }
+
+    def test_pinned_model_forms_carry_the_mapping_model(self):
+        checked = 0
+        for harness in ('claude', 'pi'):
+            forms = self.forms(harness)
+            for name, model in self.roles_by_model(harness, pinned=True).items():
+                checked += 1
+                with self.subTest(harness=harness, role=name):
+                    frontmatter, _ = self.parse_form(forms[name])
+                    self.assertEqual(frontmatter['model'], f'"{model}"')
+                    result = self.resolve_profile(harness, name)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(result.stdout)['model'], model)
+        self.assertGreater(checked, 0)
+
+    def test_runtime_default_forms_omit_model(self):
+        checked = 0
+        for harness in ('claude', 'pi'):
+            forms = self.forms(harness)
+            for name in self.roles_by_model(harness, pinned=False):
+                checked += 1
+                with self.subTest(harness=harness, role=name):
+                    frontmatter, _ = self.parse_form(forms[name])
+                    self.assertNotIn('model', frontmatter)
+                    result = self.resolve_profile(harness, name)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(
+                        json.loads(result.stdout)['model'], 'runtime-default'
+                    )
+        self.assertGreater(checked, 0)
 
     def test_committed_forms_match_regeneration(self):
         result = subprocess.run(
@@ -325,9 +360,11 @@ class AgentFormsTest(unittest.TestCase):
 
     def test_runtime_default_profiles_resolve_with_native_tools(self):
         self.assertEqual(
-            set(self.harnesses), {'antigravity', 'claude', 'codex', 'delta', 'pi'}
+            set(self.harnesses),
+            {'antigravity', 'claude', 'codex', 'delta', 'gigacode', 'pi'},
         )
-        for harness in ('antigravity', 'delta'):
+        explicit_efforts = {('delta', 'reviewer'): 'high'}
+        for harness in ('antigravity', 'delta', 'gigacode'):
             config = self.harnesses[harness]
             for name, role in self.roles.items():
                 with self.subTest(harness=harness, role=name):
@@ -337,18 +374,28 @@ class AgentFormsTest(unittest.TestCase):
                     self.assertEqual(profile['name'], name)
                     self.assertEqual(profile['instructions'], role['instructions'])
                     self.assertEqual(profile['model'], 'runtime-default')
-                    self.assertIsNone(profile['effort'])
-                    self.assertEqual(profile['effort_policy'], 'unsupported')
+                    expected_effort = explicit_efforts.get((harness, name))
+                    self.assertEqual(profile['effort'], expected_effort)
+                    self.assertEqual(
+                        profile['effort_policy'],
+                        'explicit' if expected_effort else 'unsupported',
+                    )
                     expected = list(
                         dict.fromkeys(
                             config['tool_names'][tool] for tool in role['tools']
                         )
                     )
                     self.assertEqual(profile['tools'], expected)
+                    if harness in ('delta', 'gigacode'):
+                        self.assertEqual(
+                            profile['profile'], config['roles'][name]['profile']
+                        )
+                    else:
+                        self.assertNotIn('profile', profile)
 
     def test_every_tool_mapping_harness_maps_all_canonical_tools(self):
         self.assertNotIn('tool_names', self.harnesses['codex'])
-        for harness in ('antigravity', 'claude', 'delta', 'pi'):
+        for harness in ('antigravity', 'claude', 'delta', 'gigacode', 'pi'):
             tool_names = self.harnesses[harness]['tool_names']
             for name, role in self.roles.items():
                 with self.subTest(harness=harness, role=name):
@@ -366,7 +413,7 @@ class AgentFormsTest(unittest.TestCase):
                 repository,
                 'codex',
                 'reviewer',
-                'harness mapping must declare antigravity, claude, codex, delta, and pi',
+                'harness mapping must declare antigravity, claude, codex, delta, gigacode, and pi',
             )
 
     def test_generator_writes_forms_only_for_registry_backed_harnesses(self):
@@ -394,7 +441,6 @@ class AgentFormsTest(unittest.TestCase):
                     self.assertEqual(profile['instructions'], role['instructions'])
                     self.assertEqual(profile['effort_policy'], 'explicit')
                     frontmatter, body = self.parse_form(self.forms(harness)[name])
-                    self.assertEqual(json.loads(frontmatter['model']), profile['model'])
                     self.assertEqual(
                         json.loads(frontmatter[effort_field]), profile['effort']
                     )
@@ -886,6 +932,13 @@ class AgentFormsTest(unittest.TestCase):
                 False,
             ),
             (
+                'gigacode',
+                'harnesses/gigacode',
+                'code-flow-reviewer.md',
+                'code-flow-retired.md',
+                False,
+            ),
+            (
                 'opencode',
                 'harnesses/opencode',
                 'code-flow-reviewer.md',
@@ -1134,6 +1187,40 @@ class AgentFormsTest(unittest.TestCase):
                 self.assertEqual(body, role['instructions'].strip('\n'))
         with self.assertRaisesRegex(ValueError, 'unknown opencode role: archivist'):
             native.opencode_fields({**self.roles['reviewer'], 'name': 'archivist'})
+
+    def test_gigacode_forms_match_tools_disallowed_tools_and_canonical_bodies(self):
+        native = load_script_module(
+            FLOW_PACKAGE / 'scripts/native_agent_forms.py', 'native_agent_forms'
+        )
+        tool_names = self.harnesses['gigacode']['tool_names']
+        write_tools = [tool_names['write'], tool_names['edit']]
+        for name, role in self.roles.items():
+            with self.subTest(role=name):
+                path = native.form_path(FLOW_PACKAGE, 'gigacode', name)
+                self.assertTrue(path.is_file(), path)
+                self.assertEqual(path.parent, FLOW_PACKAGE / 'harnesses/gigacode')
+                self.assertEqual(path.name, f'code-flow-{name}.md')
+
+                parsed, body = split_list_frontmatter(path)
+
+                result = self.resolve_profile('gigacode', name)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                profile = json.loads(result.stdout)
+
+                self.assertEqual(parsed['name'], f'code-flow-{name}')
+                self.assertEqual(parsed['description'], role['description'])
+                self.assertEqual(parsed['model'], 'inherit')
+                self.assertEqual(parsed['tools'], profile['tools'])
+                expected_disallowed = [
+                    tool for tool in write_tools if tool not in profile['tools']
+                ]
+                if name == 'worker':
+                    self.assertEqual(expected_disallowed, [])
+                if expected_disallowed:
+                    self.assertEqual(parsed['disallowedTools'], expected_disallowed)
+                else:
+                    self.assertNotIn('disallowedTools', parsed)
+                self.assertEqual(body.strip('\n'), role['instructions'].strip('\n'))
 
 
 if __name__ == '__main__':

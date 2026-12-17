@@ -15,6 +15,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _metrics
+from repository import DIFF_ENV_STRIP, clean_git_env
 
 CAPTURE_WORKERS = 8
 
@@ -26,18 +27,23 @@ class Parser(argparse.ArgumentParser):
 
 def git(repo, *arguments, allowed=(0,)):
     result = subprocess.run(
-        ['git', '-C', str(repo), *arguments],
+        ['git', '-C', str(repo), '--literal-pathspecs', *arguments],
         capture_output=True,
-        env=os.environ | {'GIT_OPTIONAL_LOCKS': '0'},
+        env=clean_git_env(strip=DIFF_ENV_STRIP),
     )
     if result.returncode not in allowed:
         raise ValueError(f'git {arguments[0]}: {os.fsdecode(result.stderr).strip()}')
     return result.stdout
 
 
-def cached_diff(repo, visibility):
-    records = git(
-        repo,
+def _chunk_pathspecs(paths, chunk_size=400):
+    ordered = sorted(paths)
+    for idx in range(0, len(ordered), chunk_size):
+        yield ordered[idx : idx + chunk_size]
+
+
+def cached_diff(repo, visibility, pathspecs=None):
+    base_args = (
         'diff',
         '--cached',
         '--raw',
@@ -51,7 +57,16 @@ def cached_diff(repo, visibility):
         '--ignore-submodules=none',
         f'--ita-{visibility}-in-index',
         '--',
-    ).split(b'\0')[:-1]
+    )
+    if pathspecs is not None:
+        if not pathspecs:
+            return {}
+        combined = {}
+        for batch in _chunk_pathspecs(pathspecs):
+            records = git(repo, *base_args, *batch).split(b'\0')[:-1]
+            combined.update(zip(records[1::2], records[::2]))
+        return combined
+    records = git(repo, *base_args).split(b'\0')[:-1]
     return dict(zip(records[1::2], records[::2]))
 
 
@@ -60,10 +75,23 @@ def repository_inputs(repo, scope=None):
         repo, 'rev-parse', '--verify', '--quiet', 'HEAD', allowed=(0, 1)
     ).strip()
     ref = git(repo, 'symbolic-ref', '--quiet', 'HEAD', allowed=(0, 1)).strip()
-    visible = cached_diff(repo, 'visible')
-    invisible = cached_diff(repo, 'invisible')
+    scoped_paths = sorted(scope) if scope is not None else None
+    visible = cached_diff(repo, 'visible', scoped_paths)
+    invisible = cached_diff(repo, 'invisible', scoped_paths)
     index = []
-    for entry in git(repo, 'ls-files', '-v', '--stage', '-z').split(b'\0')[:-1]:
+    if scoped_paths is not None and not scoped_paths:
+        ls_raw = b''
+    elif scoped_paths:
+        ls_chunks = [
+            git(repo, 'ls-files', '-v', '--stage', '-z', '--', *batch)
+            for batch in _chunk_pathspecs(scoped_paths)
+        ]
+        ls_raw = b''.join(ls_chunks)
+    else:
+        ls_raw = git(repo, 'ls-files', '-v', '--stage', '-z')
+    for entry in ls_raw.split(b'\0')[:-1]:
+        if not entry:
+            continue
         identity, path = entry.split(b'\t', 1)
         tag, mode, object_id, stage = identity.decode('ascii').split()
         index.append(
@@ -80,11 +108,25 @@ def repository_inputs(repo, scope=None):
     if scope is not None:
         index = [entry for entry in index if entry['path'] in scope]
     tracked = sorted({entry['path'] for entry in index})
+    if scoped_paths is not None and not scoped_paths:
+        untracked_raw = b''
+    elif scoped_paths:
+        untracked_raw = b''.join(
+            git(
+                repo,
+                'ls-files',
+                '--others',
+                '--exclude-standard',
+                '-z',
+                '--',
+                *batch,
+            )
+            for batch in _chunk_pathspecs(scoped_paths)
+        )
+    else:
+        untracked_raw = git(repo, 'ls-files', '--others', '--exclude-standard', '-z')
     untracked = sorted(
-        os.fsdecode(path)
-        for path in git(repo, 'ls-files', '--others', '--exclude-standard', '-z').split(
-            b'\0'
-        )[:-1]
+        os.fsdecode(path) for path in untracked_raw.split(b'\0')[:-1] if path
     )
     if scope is not None:
         untracked = [path for path in untracked if path in scope]

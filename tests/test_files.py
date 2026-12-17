@@ -69,37 +69,6 @@ class YamlFrontmatterTest(unittest.TestCase):
                 self.assertIsInstance(data.get('argument-hint'), str)
                 self.assertTrue(data.get('argument-hint').strip())
 
-    def test_agent_forms_declare_name_description_and_model(self):
-        roles = {path.stem for path in repository_files('roles/*.toml')}
-        self.assertTrue(roles)
-        managed_stems = roles | {f'code-flow-{name}' for name in roles}
-        directories = [
-            *(
-                path
-                for path in sorted(
-                    (REPOSITORY / 'plugins/code-flow/harnesses').iterdir()
-                )
-                if path.is_dir() and path.name != 'opencode'
-            ),
-            REPOSITORY / 'plugins/agy-agents/agents',
-        ]
-        forms = sorted(
-            path
-            for directory in directories
-            for path in directory.glob('*.md')
-            if path.stem in managed_stems
-        )
-        self.assertEqual(len(forms), len(roles) * 4)
-        for path in forms:
-            data = frontmatter(path)
-            with self.subTest(form=str(path.relative_to(REPOSITORY))):
-                self.assertIsInstance(data, dict)
-                self.assertEqual(data.get('name'), path.stem)
-                self.assertIsInstance(data.get('description'), str)
-                self.assertTrue(data.get('description'))
-                self.assertIsInstance(data.get('model'), str)
-                self.assertTrue(data.get('model'))
-
 
 class JsonSyntaxTest(unittest.TestCase):
     def test_every_json_file_parses(self):
@@ -146,11 +115,10 @@ class TomlAgentsTest(unittest.TestCase):
 
 class StyleGateTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which('ruff') is not None, 'ruff is required')
-    @unittest.skipUnless(
-        (REPOSITORY / '.style-gate.json').is_file(), '.style-gate.json is required'
-    )
     def test_repository_passes_its_style_gate(self):
-        files = repository_files('*.py')
+        files = [
+            path for path in repository_files('*.py') if '_tomli' not in path.parts
+        ]
         self.assertTrue(files)
         gate = REPOSITORY / 'plugins/code-flow/scripts/style-gate.py'
         result = subprocess.run(

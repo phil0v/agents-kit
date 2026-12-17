@@ -970,6 +970,204 @@ class ContextPackTests(unittest.TestCase):
         self.assertIn('sliced_standards:', pack_text)
         self.assertIn('### python.md ::', pack_text)
 
+    def test_cache_dir_reuses_pack_and_invalidates_on_edit(self):
+        for args in (
+            ('init', '-q'),
+            ('config', 'user.name', 'Cache Test'),
+            ('config', 'user.email', 'cache@example.test'),
+            ('add', '.'),
+            ('commit', '-qm', 'base'),
+        ):
+            subprocess.run(['git', '-C', str(self.repo), *args], check=True)
+        cache_dir = Path(self.temporary.name) / 'cp-cache'
+        out1 = self.pack('--cache-dir', str(cache_dir), 'src/alpha.py')
+        self.assertIn('src/alpha.py', out1)
+        entries = list(cache_dir.glob('*.out'))
+        self.assertEqual(len(entries), 1)
+        sentinel = 'SENTINEL_CACHED_PACK\n'
+        entries[0].write_text(sentinel, encoding='utf-8')
+        out2 = self.pack('--cache-dir', str(cache_dir), 'src/alpha.py')
+        self.assertEqual(out2, sentinel)
+
+        self.write('src/alpha.py', 'def alpha_changed():\n    return 2\n')
+        out3 = self.pack('--cache-dir', str(cache_dir), 'src/alpha.py')
+        self.assertIn('alpha_changed', out3)
+        self.assertEqual(len(list(cache_dir.glob('*.out'))), 2)
+
+    def test_cache_invalidates_when_standard_markdown_changes(self):
+        for args in (
+            ('init', '-q'),
+            ('config', 'user.name', 'Cache Test'),
+            ('config', 'user.email', 'cache@example.test'),
+            ('add', '.'),
+            ('commit', '-qm', 'base'),
+        ):
+            subprocess.run(['git', '-C', str(self.repo), *args], check=True)
+        std_dir = Path(self.temporary.name) / 'cache-standards'
+        std_dir.mkdir()
+        python_std = std_dir / 'python.md'
+        python_std.write_text('## Core\n\nOriginal rule.\n', encoding='utf-8')
+        cache_dir = Path(self.temporary.name) / 'std-cache'
+
+        first = json.loads(
+            self.pack(
+                '--format',
+                'json',
+                '--slice-standards',
+                '--standards-dir',
+                str(std_dir),
+                '--cache-dir',
+                str(cache_dir),
+                'src/alpha.py',
+            )
+        )
+        self.assertIn(
+            'Original rule.', first['sliced_standards']['sections'][0]['body']
+        )
+        self.assertEqual(len(list(cache_dir.glob('*.out'))), 1)
+
+        python_std.write_text('## Core\n\nUpdated rule.\n', encoding='utf-8')
+        second = json.loads(
+            self.pack(
+                '--format',
+                'json',
+                '--slice-standards',
+                '--standards-dir',
+                str(std_dir),
+                '--cache-dir',
+                str(cache_dir),
+                'src/alpha.py',
+            )
+        )
+        self.assertIn(
+            'Updated rule.', second['sliced_standards']['sections'][0]['body']
+        )
+        self.assertEqual(len(list(cache_dir.glob('*.out'))), 2)
+
+    def test_linked_worktree_discovers_callers_via_git_grep(self):
+        for args in (
+            ('init', '-q'),
+            ('config', 'user.name', 'Worktree Test'),
+            ('config', 'user.email', 'wt@example.test'),
+            ('add', '.'),
+            ('commit', '-qm', 'base'),
+        ):
+            subprocess.run(['git', '-C', str(self.repo), *args], check=True)
+        wt_dir = Path(self.temporary.name) / 'linked-wt'
+        subprocess.run(
+            [
+                'git',
+                '-C',
+                str(self.repo),
+                'worktree',
+                'add',
+                '-q',
+                str(wt_dir),
+                '-b',
+                'wt',
+            ],
+            check=True,
+        )
+        module = load_script_module(SCRIPT, 'context_pack_worktree')
+        contexts = {
+            'src/alpha.py': {
+                'stem': 'alpha',
+                'pattern': module.re.compile(r'\balpha_run\b'),
+                'hits': {'alpha_run': []},
+                'candidates': [],
+            }
+        }
+        self.assertTrue((wt_dir / '.git').is_file())
+        self.assertTrue(
+            module._git_grep_callers_and_tests(str(wt_dir), contexts, ['alpha_run'])
+        )
+        self.assertIn('src/caller.py:5', contexts['src/alpha.py']['hits']['alpha_run'])
+        self.assertIn('tests/test_alpha.py', contexts['src/alpha.py']['candidates'])
+
+    def test_jvm_files_recommend_standards_and_extract_declarations(self):
+        self.write(
+            'src/main/java/OrderService.java',
+            'package app;\nimport java.util.List;\npublic class OrderService {\n'
+            '    public void createOrder() {}\n'
+            '    public Map<String, Integer> totals() {\n        return Map.of();\n    }\n'
+            '    @Override public String toString() {\n        return "";\n    }\n'
+            '}\n',
+        )
+        self.write(
+            'src/main/kotlin/OrderController.kt',
+            'package app\nimport org.springframework.web.bind.annotation.RestController\nclass OrderController {\n'
+            '    suspend fun listOrders(): List<String> = emptyList()\n'
+            '    private fun Map<String, Int>.total(): Int = values.sum()\n'
+            '}\n'
+            'fun <T> List<T>.second(): T = this[1]\n',
+        )
+        self.write('src/test/java/OrderServiceTest.java', 'class OrderServiceTest {}\n')
+        self.write('src/test/kotlin/OrderSpec.kt', 'class OrderSpec {}\n')
+
+        pack = json.loads(
+            self.pack(
+                '--format',
+                'json',
+                '--include-standards',
+                'src/main/java/OrderService.java',
+                'src/main/kotlin/OrderController.kt',
+                'src/test/java/OrderServiceTest.java',
+                'src/test/kotlin/OrderSpec.kt',
+            )
+        )
+        stds = {item['standard'] for item in pack['recommended_standards']}
+        self.assertTrue(
+            {'jvm.md', 'code-design.md', 'code-style.md', 'test-quality.md'} <= stds
+        )
+        by_path = {entry['path']: entry for entry in pack['files']}
+        java_entry = by_path['src/main/java/OrderService.java']
+        self.assertIn('java.util.List', java_entry['imports'])
+        self.assertEqual(
+            [item['name'] for item in java_entry['outline']],
+            ['OrderService', 'createOrder', 'totals', 'toString'],
+        )
+        kt_entry = by_path['src/main/kotlin/OrderController.kt']
+        self.assertIn(
+            'org.springframework.web.bind.annotation.RestController',
+            kt_entry['imports'],
+        )
+        self.assertEqual(
+            [item['name'] for item in kt_entry['outline']],
+            ['OrderController', 'listOrders', 'total', 'second'],
+        )
+
+    def test_jvm_test_name_outside_test_directory_is_a_test(self):
+        self.write('src/main/java/OrderServiceIT.java', 'class OrderServiceIT {}\n')
+
+        pack = json.loads(
+            self.pack(
+                '--format',
+                'json',
+                '--include-standards',
+                'src/main/java/OrderServiceIT.java',
+            )
+        )
+        stds = {item['standard'] for item in pack['recommended_standards']}
+        self.assertIn('test-quality.md', stds)
+
+    def test_jvm_tokens_produce_async_http_and_sql_signals(self):
+        self.write(
+            'src/main/kotlin/OrderApi.kt',
+            'package app\n'
+            '@RestController\n'
+            'class OrderApi(private val repo: OrderRepo) {\n'
+            '    @Query("select o from Order o")\n'
+            '    suspend fun orders(): List<Order> = repo.all()\n'
+            '}\n',
+        )
+
+        pack = json.loads(
+            self.pack(
+                '--format', 'json', '--slice-standards', 'src/main/kotlin/OrderApi.kt'
+            )
+        )
+        self.assertEqual(pack['sliced_standards']['signals'], ['async', 'http', 'sql'])
+
 
 if __name__ == '__main__':
     unittest.main()

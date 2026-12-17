@@ -10,19 +10,35 @@ PACKAGE = Path(__file__).resolve().parents[1]
 SKILL_NAMES = {
     'code-reviewer',
 }
-PORTABLE_FRONTMATTER_KEYS = {'name', 'description', 'argument-hint', 'user-invocable', 'allowed-tools'}
+PORTABLE_FRONTMATTER_KEYS = {
+    'name',
+    'description',
+    'argument-hint',
+    'user-invocable',
+    'allowed-tools',
+}
 
 
 class PackagePortabilityTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.package = Path(temporary.name).resolve() / 'different checkout' / 'code-quality'
-        shutil.copytree(PACKAGE, self.package, symlinks=True, ignore=shutil.ignore_patterns('__pycache__'))
+        self.package = (
+            Path(temporary.name).resolve() / 'different checkout' / 'code-quality'
+        )
+        shutil.copytree(
+            PACKAGE,
+            self.package,
+            symlinks=True,
+            ignore=shutil.ignore_patterns('__pycache__'),
+        )
 
     def test_manifest_uses_skill_autodiscovery(self):
         data = json.loads((self.package / 'plugin.json').read_text())
-        self.assertEqual(data['$schema'], 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json')
+        self.assertEqual(
+            data['$schema'],
+            'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',
+        )
         self.assertEqual(data['name'], 'code-quality')
         self.assertNotIn('skills', data)
         self.assertEqual(
@@ -40,7 +56,9 @@ class PackagePortabilityTest(unittest.TestCase):
                 links.append((document, target, resource))
         self.assertGreater(len(links), 10)
         for document, target, resource in links:
-            with self.subTest(document=str(document.relative_to(self.package)), target=target):
+            with self.subTest(
+                document=str(document.relative_to(self.package)), target=target
+            ):
                 self.assertTrue(resource.is_relative_to(self.package))
                 self.assertTrue(resource.is_file(), str(resource))
 

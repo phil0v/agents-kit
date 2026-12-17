@@ -109,7 +109,7 @@ def assert_pair_parity(left_path, right_path, *, left_ignored=None, right_ignore
 
 class StandardsParityTest(unittest.TestCase):
     def test_paired_standards_match(self):
-        self.assertEqual(len(STANDARD_PAIRS), 10)
+        self.assertEqual(len(STANDARD_PAIRS), 11)
         for name, flow_rel, quality_rel in STANDARD_PAIRS:
             filename = f'{name}.md'
             canon_text = (CANONICAL_STANDARDS / filename).read_text(encoding='utf-8')

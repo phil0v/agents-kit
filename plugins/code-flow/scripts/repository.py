@@ -24,6 +24,7 @@ TEST_NAME_PATTERNS = (
     re.compile(r'^.+_test\.py$'),
     re.compile(r'^.+_test\.go$'),
     re.compile(r'^.+Test\.php$'),
+    re.compile(r'^.+(?:Test|Tests|IT|Spec)\.(?:java|kt)$'),
     re.compile(r'^.+\.(?:test|spec)\.(?:ts|tsx|js|jsx|mjs|cjs)$'),
 )
 GIT_ENV_STRIP = frozenset(

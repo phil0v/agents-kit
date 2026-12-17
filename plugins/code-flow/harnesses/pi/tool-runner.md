@@ -1,7 +1,6 @@
 ---
 name: "tool-runner"
 description: "Runs bounded checks or analyzes saved check logs, and reports the distilled result. Use this role if output would be long and only the verdict matters."
-model: "openai/gpt-5.6-luna"
 thinking: "low"
 tools: read, grep, find, bash, write
 inheritProjectContext: true

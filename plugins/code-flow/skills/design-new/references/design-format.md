@@ -8,7 +8,7 @@ A design is English Markdown saved at `designs/<slug>.md`. It states what the ch
 must achieve and why, not which files or lines the implementation edits.
 
 `design.py` refuses OpenSpec projects with the `openspec_project` diagnostic; see
-`<package>/references/dispatch.md` (`OpenSpec boundary`).
+`<package>/references/artifact-review.md` (`OpenSpec boundary`).
 
 ## Sections
 
@@ -69,6 +69,9 @@ Follow the prose rules in
 - If no public surface that is already in the repository reaches the behavior, name a
   new seam in `## Testing`.
   Confirm each new seam with the user before planning.
+- A design that removes behavior states in `## Testing` that the removal has
+  no test of its own. It names the mechanical proof: the deletion, a zero-hit search,
+  and the suite the change leaves behind.
 
 ## Plan pointer
 

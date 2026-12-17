@@ -3,6 +3,7 @@ from pathlib import Path
 CLIENT_DIRS = {
     'antigravity': Path('agents'),
     'empryo': Path('harnesses/empryo'),
+    'gigacode': Path('harnesses/gigacode'),
     'opencode': Path('harnesses/opencode'),
 }
 ANTIGRAVITY_METADATA = {
@@ -37,6 +38,7 @@ OPENCODE_PERMISSIONS = {
     'plan-reviewer': OPENCODE_EDIT_DENY,
     'spec-reviewer': OPENCODE_EDIT_DENY,
 }
+GIGACODE_WRITE_TOOLS = ('write_file', 'edit')
 
 
 def agent_name(role):
@@ -46,7 +48,7 @@ def agent_name(role):
 def form_filename(role, client):
     if client == 'antigravity':
         return f'{role}.md'
-    if client in ('empryo', 'opencode'):
+    if client in ('empryo', 'gigacode', 'opencode'):
         return f'{agent_name(role)}.md'
     raise ValueError(f'unknown native client: {client}')
 
@@ -123,6 +125,22 @@ def opencode_fields(role):
     permissions = opencode_permissions(role['name'])
     if permissions:
         fields.append(('permissions', list(permissions)))
+    return fields
+
+
+def gigacode_fields(profile):
+    model = 'inherit' if profile['model'] == 'runtime-default' else profile['model']
+    fields = [
+        ('name', profile.get('profile', agent_name(profile['name']))),
+        ('description', profile['description']),
+        ('model', model),
+    ]
+    if 'tools' in profile:
+        tools = list(profile['tools'])
+        fields.append(('tools', tools))
+        disallowed = [tool for tool in GIGACODE_WRITE_TOOLS if tool not in tools]
+        if disallowed:
+            fields.append(('disallowedTools', disallowed))
     return fields
 
 

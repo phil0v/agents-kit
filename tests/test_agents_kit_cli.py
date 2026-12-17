@@ -157,16 +157,96 @@ class AgentsKitCliTests(unittest.TestCase):
                     self.assertTrue(target.is_file())
                     self.assertEqual(target.read_text(encoding='utf-8'), 'keep file')
 
+    def _path_env(self, *stub_clis):
+        bin_dir = Path(tempfile.mkdtemp(dir=self.root, prefix='bin-'))
+        for name in stub_clis:
+            exe = bin_dir / name
+            exe.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8')
+            exe.chmod(0o755)
+        return {**os.environ, 'PATH': str(bin_dir)}
+
     def test_install_reports_missing_cli_binary_as_clean_json_error(self):
-        empty_bin = self.root / 'empty-bin'
-        empty_bin.mkdir()
-        env = {**os.environ, 'PATH': str(empty_bin)}
-        code, data, err = run_cli(['install', '--client', 'claude', '--json'], env=env)
+        code, data, err = run_cli(
+            ['install', '--client', 'claude', '--json'], env=self._path_env()
+        )
         self.assertEqual(code, 1, (data, err))
         self.assertIsNotNone(data, err)
         self.assertFalse(data['ok'])
         self.assertTrue(data['errors'])
         self.assertEqual(data['steps'][-1]['status'], 'fail')
+
+    def test_install_gigacode_plans_agent_installer_and_skill_symlinks(self):
+        code, data, err = run_cli(
+            [
+                'install',
+                '--client',
+                'gigacode',
+                '--dry-run',
+                '--json',
+                '--skills-dir',
+                str(self.skills_dir),
+            ],
+            env=self._path_env(),
+        )
+        self.assertEqual(code, 0, (data, err))
+        self.assertTrue(data['ok'])
+        self.assertEqual(data['clients'], ['gigacode'])
+        steps = data['steps']
+        self.assertTrue(steps)
+        self.assertEqual(steps[0]['client'], 'gigacode')
+        self.assertEqual(steps[0]['type'], 'command')
+        self.assertTrue(
+            steps[0]['argv'][-1].endswith(
+                'plugins/code-flow/scripts/install-gigacode-agents.py'
+            ),
+            steps[0],
+        )
+        symlink_targets = {}
+        for step in steps[1:]:
+            self.assertEqual(step['client'], 'gigacode')
+            self.assertEqual(step['type'], 'symlink')
+            self.assertEqual(Path(step['target']).parent, self.skills_dir)
+            symlink_targets[Path(step['target']).name] = Path(step['source'])
+        for expected in (
+            'code-reviewer',
+            'plan-do',
+            'wrap-up',
+            'research',
+            'diagnose-bug',
+        ):
+            self.assertIn(expected, symlink_targets)
+            self.assertTrue((symlink_targets[expected] / 'SKILL.md').is_file())
+
+    def test_install_gigacode_skips_skill_links_that_pi_would_load_twice(self):
+        env = {**self._path_env('pi'), 'HOME': str(self.root)}
+        pi_skills = self.root / '.agents' / 'skills'
+        cases = {pi_skills: False, self.skills_dir: True}
+        for skills_dir, expect_links in cases.items():
+            with self.subTest(skills_dir=skills_dir.name):
+                code, data, err = run_cli(
+                    [
+                        'install',
+                        '--client',
+                        'gigacode',
+                        '--dry-run',
+                        '--json',
+                        '--skills-dir',
+                        str(skills_dir),
+                    ],
+                    env=env,
+                )
+                self.assertEqual(code, 0, (data, err))
+                self.assertTrue(data['ok'])
+                kinds = [step['type'] for step in data['steps']]
+                self.assertEqual(kinds[0], 'command')
+                self.assertEqual('symlink' in kinds, expect_links, data)
+                if expect_links:
+                    self.assertEqual(data['warnings'], [])
+                else:
+                    self.assertEqual(kinds, ['command'])
+                    self.assertTrue(
+                        any('--skills-dir' in w for w in data['warnings']), data
+                    )
 
     def _new_fixture(self):
         fixture = self.root / 'repo'

@@ -16,6 +16,7 @@ OPTIONAL_EVENT_FIELDS = (
     'mode',
     'harness',
     'effort',
+    'retry_reason',
 )
 OPTIONAL_TRUNCATED_TEXT_FIELDS = ('error', 'command')
 TEXT_FIELD_LIMIT = 200
@@ -23,14 +24,18 @@ OPTIONAL_INT_OUTCOME_FIELDS = (
     'findings_critical',
     'findings_major',
     'findings_minor',
+    'findings_fixed',
+    'findings_declined',
     'retries',
     'scope_files',
     'scope_lines',
     'groups',
     'dispatch_count',
     'tool_calls',
+    'worker_tool_calls',
 )
-OPTIONAL_FLOAT_FIELDS = ('dispatch_seconds', 'dispatch_seconds_max')
+OPTIONAL_FLOAT_FIELDS = ('dispatch_seconds', 'dispatch_seconds_max', 'worker_seconds')
+OPTIONAL_BOOL_FIELDS = ('cached',)
 
 
 def agents_home():
@@ -137,6 +142,12 @@ def record(plugin, event, status, seconds, run=None, **fields):
                 if not math.isfinite(fval) or fval < 0:
                     return False
                 entry[field_name] = fval
+        for field_name in OPTIONAL_BOOL_FIELDS:
+            value = fields.get(field_name)
+            if value is not None:
+                if not isinstance(value, bool):
+                    return False
+                entry[field_name] = value
         log_path = usage_log_path(now)
         log_path.parent.mkdir(parents=True, exist_ok=True)
         with log_path.open('a', encoding='utf-8') as log_file:
@@ -239,9 +250,17 @@ def build_parser():
     recorder.add_argument('--mode')
     recorder.add_argument('--harness')
     recorder.add_argument('--effort')
+    recorder.add_argument('--retry-reason')
+    recorder.add_argument('--findings-fixed', type=int)
+    recorder.add_argument('--findings-declined', type=int)
     recorder.add_argument('--tool-calls', type=int)
+    recorder.add_argument('--worker-tool-calls', type=int)
     recorder.add_argument('--dispatch-seconds', type=float)
     recorder.add_argument('--dispatch-seconds-max', type=float)
+    recorder.add_argument('--worker-seconds', type=float)
+    recorder.add_argument(
+        '--cached', action=argparse.BooleanOptionalAction, default=None
+    )
 
     migrator = commands.add_parser('migrate')
     migrator.add_argument('--from', dest='source')
@@ -271,19 +290,25 @@ def main(argv=None):
         mode=args.mode,
         harness=args.harness,
         effort=args.effort,
+        retry_reason=args.retry_reason,
         error=args.error,
         command=args.command,
         findings_critical=args.findings_critical,
         findings_major=args.findings_major,
         findings_minor=args.findings_minor,
+        findings_fixed=args.findings_fixed,
+        findings_declined=args.findings_declined,
         retries=args.retries,
         scope_files=args.scope_files,
         scope_lines=args.scope_lines,
         groups=args.groups,
         dispatch_count=args.dispatch_count,
         tool_calls=args.tool_calls,
+        worker_tool_calls=args.worker_tool_calls,
         dispatch_seconds=args.dispatch_seconds,
         dispatch_seconds_max=args.dispatch_seconds_max,
+        worker_seconds=args.worker_seconds,
+        cached=args.cached,
     )
     return 0
 

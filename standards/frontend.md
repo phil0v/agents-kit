@@ -62,7 +62,7 @@ Confirmed React, Next.js, Vue, and Nuxt projects: components, hooks, composables
 - **Vue:** `@testing-library/vue` or Vitest + `@vue/test-utils`. Use `getByRole`, not `wrapper.find('.class')`.
 - **Snapshots:** only for intentionally stable UI primitives — not logic components.
 - **Coverage goal:** critical user flows (auth, form submission, data loading states) over 100% line coverage.
-- **Tests:** Assert every added or changed behavior through user-visible output. Include empty, loading, error, and disabled states. Band missing coverage as 🟠 Major on a newly introduced path and as 🟡 Minor on a widened path. Band a test that still passes with the change reverted as 🟡 Minor. Tag findings `[tests]` and name the assertion to add. Delegate test substance, bug-fix regressions, isolation, green-suite rules, and legacy exemptions to [test quality](<package>/standards/test-quality.md>). Delegate test shape to [code style](<package>/standards/code-style.md>).
+- **Tests:** Assert every added or changed behavior through user-visible output. Include empty, loading, error, and disabled states. Band missing coverage as 🟠 Major on a newly introduced path and as 🟡 Minor on a widened path. Band a test that still passes with the change reverted as 🟡 Minor. Tag findings `[tests]` and name the assertion to add or the test to delete. Delegate test substance, bug-fix regressions, isolation, green-suite rules, and legacy exemptions to [test quality](<package>/standards/test-quality.md>). Delegate test shape to [code style](<package>/standards/code-style.md>).
 
 ## Comments
 

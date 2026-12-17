@@ -60,7 +60,9 @@ class SyncStandardsTest(unittest.TestCase):
     def test_committed_copies_reproduce_from_canon_byte_for_byte(self):
         rendered = self.sync.render_all(REPOSITORY)
         self.assertEqual(
-            set(rendered), {target for pair in self.targets.values() for target in pair}
+            set(rendered),
+            {target for pair in self.targets.values() for target in pair}
+            | {f'{FLOW}/rules-index.json', f'{REVIEWER_REFERENCES}/rules-index.json'},
         )
         self.assertEqual(set(self.sync.HOMES), set(self.sync.SPECS))
         self.assertEqual(
@@ -76,7 +78,7 @@ class SyncStandardsTest(unittest.TestCase):
         self.assertEqual(self.sync.REPO_ROOT / FLOW, STANDARDS)
         self.assertEqual(
             {path.name for path in STANDARDS.iterdir() if path.is_file()},
-            set(self.sync.SPECS),
+            set(self.sync.SPECS) | {'rules-index.json'},
         )
         for relative, text in sorted(rendered.items()):
             with self.subTest(copy=relative):
@@ -162,7 +164,7 @@ class SyncStandardsTest(unittest.TestCase):
             written = self.run_sync(repository)
             self.assertEqual(written.returncode, 0, written.stderr)
             self.assertIn(
-                f'flow standards: wrote {len(self.targets)} files', written.stdout
+                f'flow standards: wrote {len(self.targets) + 1} files', written.stdout
             )
             self.assertIn(f'{REVIEWER_DIR}: wrote 1 files', written.stdout)
             self.assertFalse(flow_retired.exists())
@@ -493,6 +495,50 @@ class SyncStandardsTest(unittest.TestCase):
         )
         self.assertTrue(real_pair[skill].startswith('---\n'))
         self.assertFalse(real_pair[flow].startswith('---\n'))
+
+    def test_rules_index_covers_all_rule_families_and_renders_per_target(self):
+        flow_index = json.loads(
+            (REPOSITORY / FLOW / 'rules-index.json').read_text(encoding='utf-8')
+        )
+        quality_index = json.loads(
+            (REPOSITORY / REVIEWER_REFERENCES / 'rules-index.json').read_text(
+                encoding='utf-8'
+            )
+        )
+        self.assertIn('code-reviewer.md', flow_index)
+        self.assertNotIn('code-reviewer.md', quality_index)
+
+        flow_ids = {
+            rid
+            for sections in flow_index.values()
+            for section in sections
+            for rid in section['rule_ids']
+        }
+        quality_ids = {
+            rid
+            for sections in quality_index.values()
+            for section in sections
+            for rid in section['rule_ids']
+        }
+        for prefix in (
+            'DESIGN-CODE-DESIGN-',
+            'STYLE-CODE-STYLE-',
+            'TEST-BUG-FIXES-',
+            'PY-TYPES-',
+            'GO-CONCURRENCY-',
+            'JVM-JAVA-',
+            'JVM-KT-',
+            'JVM-SPRING-',
+        ):
+            with self.subTest(prefix=prefix):
+                self.assertTrue(any(rid.startswith(prefix) for rid in flow_ids))
+                self.assertTrue(any(rid.startswith(prefix) for rid in quality_ids))
+
+        flow_fe = {item['heading']: item['bytes'] for item in flow_index['frontend.md']}
+        quality_fe = {
+            item['heading']: item['bytes'] for item in quality_index['frontend.md']
+        }
+        self.assertNotEqual(flow_fe, quality_fe)
 
 
 if __name__ == '__main__':

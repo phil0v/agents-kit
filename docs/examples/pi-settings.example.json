@@ -1,0 +1,44 @@
+{
+  "subagents": {
+    "defaultThinking": "high",
+    "defaultModel": "<provider>/<strong-model-id>",
+    "agentOverrides": {
+      "worker": {
+        "model": "<provider>/<strong-model-id>",
+        "thinking": "medium"
+      },
+      "reviewer": {
+        "model": "<provider>/<strong-model-id>",
+        "thinking": "high"
+      },
+      "design-reviewer": {
+        "model": "<provider>/<strong-model-id>",
+        "thinking": "high"
+      },
+      "plan-reviewer": {
+        "model": "<provider>/<strong-model-id>",
+        "thinking": "high"
+      },
+      "spec-reviewer": {
+        "model": "<provider>/<strong-model-id>",
+        "thinking": "high"
+      },
+      "style-reviewer": {
+        "model": "<provider>/<cheap-model-id>",
+        "thinking": "medium"
+      },
+      "tool-runner": {
+        "model": "<provider>/<cheap-model-id>",
+        "thinking": "low"
+      }
+    },
+    "agentOverridesByProvider": {
+      "<other-provider>": {
+        "reviewer": {
+          "model": "<other-provider>/<strong-model-id>",
+          "thinking": "high"
+        }
+      }
+    }
+  }
+}

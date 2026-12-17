@@ -54,7 +54,7 @@ package and also creates standalone skill links, which loads duplicate skills
 in Pi. Run `python3 tools/agents-kit.py install --client pi` (or
 `--client skills` if you use only standalone links) instead.
 
-Pass `--client <auto|claude|codex|pi|agy|skills>`, `--home <path>`, or
+Pass `--client <auto|claude|codex|pi|agy|gigacode|skills>`, `--home <path>`, or
 `--skills-dir <path>` to target one client or directory, and `--json` for
 machine-readable output. Use the manual client sections below if you want
 individual commands or custom registration.
@@ -87,7 +87,7 @@ usage logs (`usage-YYYY-MM-DD.jsonl`) go to `~/.cache/agents-kit/metrics/`
 
 #### Harnesses that read `~/.agents/skills/`
 
-Codex USER scope, Pi, and Delta read `~/.agents/skills/`; the package skills
+Codex USER scope, Pi, Delta, and GigaCode CLI read `~/.agents/skills/`; the package skills
 need no plugin installation there. Skip these links for Pi if you installed the
 repository as its Pi package. Pi scans that directory at startup as an Agent
 Skills path and would load two copies. A copy of an individual workflow
@@ -191,10 +191,14 @@ Run
 list in `~/.pi/agent/settings.json` from the pre-package `wire.sh` flow points
 into the same tree. You can remove that legacy list.
 
-Two runtime paths switch model providers without regenerating the plugin or its
-forms. Native roles switch through the pi-subagents user or project settings
-layer, which overrides form frontmatter at runtime. Project settings override
-user settings. The
+Shipped `pi` forms omit `model` (`runtime-default` in
+`plugins/code-flow/harnesses/mapping.json`), so each Pi instance configures its
+provider and model mapping. A role with no override uses
+`subagents.defaultModel`, the instance-wide default. Only when that key is not
+set does the role inherit the active session model. Two runtime paths set or switch model providers without regenerating
+the plugin or its forms. Native roles configure or switch models through the
+`pi-subagents` user or project settings layer, which overrides form frontmatter
+at runtime. Project settings override user settings. The
 `/run <role>[model=<provider>/<model-id>:<level>]` override applies to one
 invocation and has the highest priority. Place these keys under `subagents`:
 
@@ -202,21 +206,30 @@ invocation and has the highest priority. Place these keys under `subagents`:
 {
   "subagents": {
     "defaultThinking": "high",
+    "defaultModel": "<provider>/<model-id>",
     "agentOverrides": {
-      "worker": {"model": "<provider>/<model-id>", "thinking": "high"}
+      "worker": {"model": "<provider>/<model-id>", "thinking": "high"},
+      "tool-runner": {"model": "<provider>/<cheap-model-id>"},
+      "style-reviewer": {"model": "<provider>/<cheap-model-id>"}
     },
     "agentOverridesByProvider": {
-      "<provider>": {
-        "reviewer": {"model": "<provider>/<model-id>"}
+      "<other-provider>": {
+        "reviewer": {"model": "<other-provider>/<model-id>"}
       }
     }
   }
 }
 ```
 
-`agentOverridesByProvider` applies by the active parent-session provider.
+The `tool-runner` and `style-reviewer` entries give the mechanical roles a
+cheaper model. The shipped forms do not pin one.
+`agentOverridesByProvider` applies by the active parent-session provider. In
+this example, `reviewer` uses `<other-provider>/<model-id>` only when the parent
+session runs on `<other-provider>`.
 Provider ids resolve against pi's provider registry, which combines the built-in
 catalog and custom providers.
+See [docs/examples/pi-settings.example.json](examples/pi-settings.example.json)
+for a complete example that configures all seven roles.
 
 Workflow routing switches through the optional `provider` and `providers` keys
 in `plugins/code-flow/harnesses/mapping.json` to select the model of each role
@@ -436,29 +449,45 @@ read-only `git --no-pager diff` command (`"shell is not available in explore
 mode. Use report_finding to suggest changes instead."`). Do not use Empryo for
 `code-flow` review execution until explore mode supports read-only shell access.
 
-### Gigacode
+### GigaCode CLI
 
-Gigacode is the `rivet-dev/sandbox-agent` distribution of the Sandbox Agent
-server. It serves the OpenCode UI and runs each session on an underlying coding
-CLI: Claude Code, Codex, or Pi. The session process is that CLI, so it loads
-the plugins and skills that are installed for that CLI. The upstream
-[README](https://github.com/rivet-dev/sandbox-agent) lists the launch commands.
+GigaCode CLI (`gigacode-cli`) reads global skills from `~/.agents/skills/` (or
+project-local `.agents/skills/`) and subagent definitions from
+`~/.gigacode/agents/` (or project-local `.gigacode/agents/`, which has higher
+priority).
 
-Gigacode needs no separate agents-kit installation. First, install one
-underlying harness from its own section: [Claude Code](#claude-code),
-[Codex](#codex), or [Pi](#pi). The Gigacode session then loads that
-installation.
+From a local clone, install both the GigaCode CLI subagent symlinks and all
+package and standalone skills:
 
-Inside a Gigacode session, `code-flow` resolves roles with the harness id of
-the underlying CLI: `claude`, `codex`, or `pi`. No `gigacode` harness id
-exists. The generic `agentic` profile applies only to a session whose
-underlying CLI has no listed harness id. Dispatch behavior is the behavior of
-the underlying harness.
+```sh
+python3 tools/agents-kit.py install --client gigacode
+```
 
-A sandboxed session can have no user home. In that session, register the
-package skills through the skills config of the server. Send the registration
-through HTTP or the SDK, from a local clone or a git source. See the upstream
-[Sandbox Agent docs](https://rivet.dev/sandbox-agent/).
+This command runs
+`python3 ./plugins/code-flow/scripts/install-gigacode-agents.py` to link the
+seven `code-flow-*` subagents into `~/.gigacode/agents/`, and links package
+and standalone skills into `~/.agents/skills/`.
+
+Pi also reads `~/.agents/skills/`. If `pi` is on `PATH`, the command skips
+these skill links and prints a warning, because the Pi package already carries
+the same skills and Pi would load two copies. To link the skills for GigaCode
+CLI anyway, pass `--skills-dir <dir>` with a directory that Pi does not read.
+
+To register only the seven generated GigaCode CLI subagents in
+`~/.gigacode/agents/`:
+
+```sh
+python3 ./plugins/code-flow/scripts/install-gigacode-agents.py
+```
+
+This command creates file symlinks in `~/.gigacode/agents/` that point to the
+clone's `plugins/code-flow/harnesses/gigacode/code-flow-*.md`. Run
+`install-gigacode-agents.py` again only if you add new roles. Use `/agents
+manage` in GigaCode CLI to verify that all seven `code-flow-*` subagents load.
+In a GigaCode CLI session, `code-flow` resolves roles with `--harness
+gigacode`. The form format and tool names come from the
+[GigaCode CLI subagents docs](https://gitverse.ru/docs/ai/ai-assistant-gigacode/gigacode-cli/subagents).
+Live workflow dispatch remains unverified.
 
 ### OpenCode
 
@@ -546,7 +575,7 @@ not a client's discovery or live dispatch.
 | Codex, plugin only | A complete plugin copy contains skills and dependencies. | Verify this client's plugin discovery separately because the manifest registers no native roles. Generic dispatch stays necessary. Live discovery and execution remain unverified for this mode. |
 | Claude, plugin | Plugin skills and generated Claude forms. | Verify loaded native profiles against effective Claude profiles for canonical bodies, models, effort, and tools. Live dispatch remains unverified. |
 | Claude, global skills only | Client-specific skill registration is necessary; global exposure alone is insufficient. | If matching native roles are absent, a verified fresh-agent API must accept the complete effective Claude profile. An unavailable fallback blocks execution. This mode remains unverified. |
-| Pi, root package | Skills of all packages, `code-flow` roles, `local-guards` hooks extension, and `pi-subagents`. | Verify loaded roles, the mapped provider and model of each role, `thinking` effort, and tools. Schema and launch-path inspection covers installed `pi-subagents` 0.84.0. Live role dispatch remains unverified. |
+| Pi, root package | Skills of all packages, `code-flow` roles, `local-guards` hooks extension, and `pi-subagents`. | Verify loaded roles, the instance-configured or inherited model of each role, `thinking` effort, and tools. Schema and launch-path inspection covers installed `pi-subagents` 0.84.0. Live role dispatch remains unverified. |
 | Pi, roles package only (`pi install ./plugins/code-flow`) | The package manifest contributes roles, not skills. | Supply the `~/.agents/skills/` links or another verified skill-discovery source before invocation. Role installation alone does not establish discovery. Live execution remains unverified. |
 | Delta, global skills plus resolver mapping | Complete package links in `~/.agents/skills/`; `--harness delta` resolves runtime-default profiles without forms. | Dispatch requires Delta's subthread spawn with role-matched profiles. A smoke dispatch verified profile selection, tool grants, and handback. Full workflow execution remains unverified. |
 | Antigravity, plugin (`agy plugin install` or `plugins.json`) | Complete package skills, `local-guards` and `code-flow` hooks, and the seven subagents of the `agy-agents` package (`--harness antigravity`). | A one-off `agy --print` launch with `reviewer` ran read-only using `read_file`, `run_command`, `manage_task`, and `send_message`, with no `write_file` or `edit_file`. `local-guards` `PreToolUse` hooks blocked `git push` and wrote branch backup refs; edit checks validated config files before they moved to `code-flow`. `PostToolUse` `stderr` diagnostics do not reach the agent in Antigravity 1.5.14. Full delegated workflows remain unverified. |
@@ -689,7 +718,8 @@ itself, run `claude plugin marketplace remove phil0v` or
 `codex plugin marketplace remove phil0v`. If you registered plugins or
 your own skills in `~/.gemini/config/plugins.json` or
 `~/.gemini/config/skills.json`, remove their entries there. For Empryo, remove
-the `code-flow-*.md` symlinks from `~/.empryo/agents/`. For OpenCode, remove
+the `code-flow-*.md` symlinks from `~/.empryo/agents/`. For GigaCode CLI,
+remove the `code-flow-*.md` symlinks from `~/.gigacode/agents/`. For OpenCode, remove
 the `code-flow-*.md` symlinks from `~/.config/opencode/agents/`. If a package
 leaves `plugins/`, remove its `[plugins."<name>@phil0v"]` block from
 `~/.codex/config.toml`. Also remove `~/.codex/plugins/cache/phil0v/<name>/`

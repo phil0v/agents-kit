@@ -149,12 +149,29 @@ class ReportViewsTest(ReportTestCase):
         self.assertIn('local-guards / backup-ref: 2, p50 0.200, p95 0.400', output)
         self.assertIn('code-flow / run-check: 1, p50 0.300, p95 0.300', output)
 
-    def test_rounds_per_run_list_round_kinds_in_timestamp_order(self):
-        self.assertIn('run-a: 2 (initial-correctness, final-style)', self.result.stdout)
-        self.assertNotIn('run-b:', self.result.stdout)
+    def test_rounds_per_run_summarizes_average_counts(self):
+        output = self.result.stdout
+        self.assertIn('rounds per run: runs=1, mean=2.00, median=2, max=2', output)
+        self.assertIn('round kinds: final-style=1, initial-correctness=1', output)
+        self.assertNotIn('run-a: 2 (', output)
 
-    def test_dispatch_list_per_run_orders_by_timestamp(self):
-        self.assertIn('run-a: reviewer=glm-4.7, worker=gpt-6.1', self.result.stdout)
+    def test_dispatches_per_run_summarize_average_counts(self):
+        output = self.result.stdout
+        self.assertIn(
+            'dispatches per run: runs=1, total=2, mean=2.00, median=2, max=2',
+            output,
+        )
+        self.assertIn('dispatch roles: reviewer=1, worker=1', output)
+        self.assertNotIn('run-a: reviewer=glm-4.7', output)
+
+    def test_full_flag_lists_rounds_and_dispatches_per_run(self):
+        full_result = self.run_report([str(self.log_path), '--full'])
+        self.assertEqual(full_result.returncode, 0, full_result.stderr)
+        self.assertIn('run-a: 2 (initial-correctness, final-style)', full_result.stdout)
+        self.assertNotIn('run-b:', full_result.stdout)
+        self.assertIn('run-a: reviewer=glm-4.7, worker=gpt-6.1', full_result.stdout)
+        self.assertNotIn('round kinds:', full_result.stdout)
+        self.assertNotIn('dispatch roles:', full_result.stdout)
 
 
 class MalformedLinesTest(ReportTestCase):
@@ -243,7 +260,9 @@ class NonFiniteSecondsTest(ReportTestCase):
         ]
         log_path = self.write_explicit_log(lines)
         result = self.run_report([str(log_path)])
+        full_result = self.run_report([str(log_path), '--full'])
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(full_result.returncode, 0, full_result.stderr)
         self.assertIn('lines read: 3', result.stdout)
         self.assertIn('valid events: 1', result.stdout)
         self.assertIn('skipped lines: 2', result.stdout)
@@ -251,9 +270,11 @@ class NonFiniteSecondsTest(ReportTestCase):
         self.assertIn('code-flow / run-check: 1, p50 0.400, p95 0.400', result.stdout)
         self.assertNotIn('review-manifest', result.stdout)
         self.assertNotIn('context-pack', result.stdout)
-        self.assertNotIn('run-b: ', result.stdout)
-        self.assertNotIn('run-c: ', result.stdout)
-        self.assertNotIn('reviewer=glm-4.7', result.stdout)
+        self.assertNotIn('run-b: ', full_result.stdout)
+        self.assertNotIn('run-c: ', full_result.stdout)
+        self.assertNotIn('reviewer=glm-4.7', full_result.stdout)
+        self.assertIn('rounds per run: none', result.stdout)
+        self.assertIn('dispatches per run: none', result.stdout)
 
 
 class HugeIntegerSecondsTest(ReportTestCase):
@@ -268,17 +289,21 @@ class HugeIntegerSecondsTest(ReportTestCase):
                 'code-flow',
                 'context-pack',
                 10**400,
+                role='worker',
+                model='gpt-6.1',
             ),
         ]
         log_path = self.write_explicit_log(lines)
         result = self.run_report([str(log_path)])
+        full_result = self.run_report([str(log_path), '--full'])
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(full_result.returncode, 0, full_result.stderr)
         self.assertIn('lines read: 2', result.stdout)
         self.assertIn('valid events: 1', result.stdout)
         self.assertIn('skipped lines: 1', result.stdout)
         self.assertIn('code-flow / run-check: 1', result.stdout)
         self.assertNotIn('context-pack', result.stdout)
-        self.assertNotIn('run-huge: ', result.stdout)
+        self.assertNotIn('run-huge: ', full_result.stdout)
 
 
 class EmptyLogTest(ReportTestCase):
@@ -288,6 +313,9 @@ class EmptyLogTest(ReportTestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('lines read: 0', result.stdout)
         self.assertIn('valid events: 0', result.stdout)
+        self.assertIn('rounds per run: none', result.stdout)
+        self.assertIn('dispatches per run: none', result.stdout)
+        self.assertIn('close-out runs: none', result.stdout)
 
 
 class LogLocationTest(ReportTestCase):
@@ -356,8 +384,16 @@ class LogLocationTest(ReportTestCase):
         self.assertIn('lines read: 3', result.stdout)
         self.assertIn('valid events: 2', result.stdout)
         self.assertIn('skipped lines: 1', result.stdout)
-        self.assertIn('run-span: 2 (initial-correctness, final-style)', result.stdout)
-        self.assertIn('run-span: reviewer=m1, style-reviewer=m2', result.stdout)
+        self.assertIn(
+            'rounds per run: runs=1, mean=2.00, median=2, max=2', result.stdout
+        )
+        self.assertIn('dispatch roles: reviewer=1, style-reviewer=1', result.stdout)
+        full_result = self.run_report([str(directory), '--full'])
+        self.assertEqual(full_result.returncode, 0, full_result.stderr)
+        self.assertIn(
+            'run-span: 2 (initial-correctness, final-style)', full_result.stdout
+        )
+        self.assertIn('run-span: reviewer=m1, style-reviewer=m2', full_result.stdout)
 
     def test_explicit_path_argument_wins_over_the_default(self):
         explicit = self.write_explicit_log(fixture_lines()[:1])
@@ -641,6 +677,41 @@ class RecommendAndJsonTest(ReportTestCase):
                 ]
             },
         )
+        self.assertEqual(
+            data['rounds_summary'],
+            {
+                'runs': 1,
+                'mean': 2.0,
+                'median': 2,
+                'max': 2,
+                'kinds': {'final-style': 1, 'initial-correctness': 1},
+            },
+        )
+        self.assertEqual(
+            data['dispatch_summary'],
+            {
+                'runs': 1,
+                'total': 2,
+                'mean': 2.0,
+                'median': 2,
+                'max': 2,
+                'roles': {'reviewer': 1, 'worker': 1},
+            },
+        )
+        self.assertEqual(
+            data['closeout_summary'],
+            {
+                'runs': 0,
+                'mean_span': 0.0,
+                'median_span': 0.0,
+                'max_span': 0.0,
+                'mean_rounds': 0.0,
+                'total_dispatches': 0,
+                'total_failed': 0,
+                'failed_by_surface': {},
+                'failed_with_error': 0,
+            },
+        )
         self.assertEqual(data['recommendations'], [])
 
     def test_recommend_flags_avg_retries_at_threshold_without_failures(self):
@@ -825,23 +896,33 @@ class CloseoutRunsTest(ReportTestCase):
 
         text_res = self.run_report([str(log_path)])
         self.assertEqual(text_res.returncode, 0, text_res.stderr)
-        self.assertIn('close-out runs', text_res.stdout)
+        self.assertIn(
+            'close-out runs: runs=2, mean_span=3.00m, median_span=0.00m, '
+            'max_span=6.00m, mean_rounds=1.00, total_dispatches=3, total_failed=1',
+            text_res.stdout,
+        )
+        self.assertNotIn('run-early: 2026-12-16', text_res.stdout)
+        self.assertNotIn('close-out runs by mode', text_res.stdout)
+        self.assertNotIn('run-non-flow:', text_res.stdout)
+
+        full_res = self.run_report([str(log_path), '--full'])
+        self.assertEqual(full_res.returncode, 0, full_res.stderr)
         self.assertIn(
             'run-early: 2026-12-16T10:00:00+00:00..2026-12-16T10:06:00+00:00 '
             '(6.00m), mode=-, rounds=2, scope=7/155, groups=3, dispatches=3, '
-            'inspectors=0, workers=0, checks=0, check_seconds=0.00, '
+            'inspectors=0, workers=0, worker_s=0.00, worker_tools=0, checks=0, check_seconds=0.00, '
             'dispatch_s=42.50/max=18.00, review_wait=0.00m, failed=1, outcome=clean',
-            text_res.stdout,
+            full_res.stdout,
         )
         self.assertIn(
             'run-late: 2026-12-16T11:00:00+00:00..2026-12-16T11:00:00+00:00 '
             '(0.00m), mode=-, rounds=0, scope=-/-, groups=0, dispatches=0, '
-            'inspectors=0, workers=0, checks=0, check_seconds=0.00, '
+            'inspectors=0, workers=0, worker_s=0.00, worker_tools=0, checks=0, check_seconds=0.00, '
             'dispatch_s=0.00/max=0.00, review_wait=0.00m, failed=0, outcome=-',
-            text_res.stdout,
+            full_res.stdout,
         )
-        self.assertNotIn('close-out runs by mode', text_res.stdout)
-        self.assertNotIn('run-non-flow:', text_res.stdout)
+        self.assertNotIn('close-out runs: runs=', full_res.stdout)
+        self.assertNotIn('run-non-flow:', full_res.stdout)
 
         json_res = self.run_report([str(log_path), '--json'])
         self.assertEqual(json_res.returncode, 0, json_res.stderr)
@@ -869,11 +950,14 @@ class CloseoutRunsTest(ReportTestCase):
                     'inspector_seconds': 0.0,
                     'workers': 0,
                     'worker_seconds': 0.0,
+                    'worker_tool_calls': 0,
                     'checks': 0,
                     'check_seconds': 0.0,
                     'engine_seconds': 1.3,
                     'review_wait_minutes': 0.0,
                     'failed_events': 1,
+                    'failed_by_surface': {'flow:prepare-round': 1},
+                    'failed_with_error': 1,
                     'final_outcome': 'clean',
                 },
                 {
@@ -894,14 +978,138 @@ class CloseoutRunsTest(ReportTestCase):
                     'inspector_seconds': 0.0,
                     'workers': 0,
                     'worker_seconds': 0.0,
+                    'worker_tool_calls': 0,
                     'checks': 0,
                     'check_seconds': 0.0,
                     'engine_seconds': 0.2,
                     'review_wait_minutes': 0.0,
                     'failed_events': 0,
+                    'failed_by_surface': {},
+                    'failed_with_error': 0,
                     'final_outcome': '-',
                 },
             ],
+        )
+        self.assertEqual(
+            data['closeout_summary'],
+            {
+                'runs': 2,
+                'mean_span': 3.0,
+                'median_span': 0.0,
+                'max_span': 6.0,
+                'mean_rounds': 1.0,
+                'total_dispatches': 3,
+                'total_failed': 1,
+                'failed_by_surface': {'flow:prepare-round': 1},
+                'failed_with_error': 1,
+            },
+        )
+        self.assertEqual(
+            data['rounds_summary'],
+            {'runs': 0, 'mean': 0.0, 'median': 0, 'max': 0, 'kinds': {}},
+        )
+        self.assertEqual(
+            data['dispatch_summary'],
+            {'runs': 0, 'total': 0, 'mean': 0.0, 'median': 0, 'max': 0, 'roles': {}},
+        )
+
+    def test_closeout_failed_events_break_down_by_surface(self):
+        lines = [
+            usage_event(
+                '2026-12-16T10:00:00+00:00',
+                'run-fail',
+                'code-flow',
+                'flow:init',
+                0.1,
+            ),
+            usage_event(
+                '2026-12-16T10:01:00+00:00',
+                'run-fail',
+                'code-flow',
+                'run-check',
+                1.5,
+                status='fail',
+                command='ruff check plugins/usage-metrics',
+            ),
+            usage_event(
+                '2026-12-16T10:02:00+00:00',
+                'run-fail',
+                'code-flow',
+                'flow:prepare-round',
+                0.2,
+                status='fail',
+            ),
+            usage_event(
+                '2026-12-16T10:03:00+00:00',
+                'run-fail',
+                'code-flow',
+                'flow:record-fixes',
+                0.3,
+                status='fail',
+                error='dirty tree',
+            ),
+            usage_event(
+                '2026-12-16T10:04:00+00:00',
+                'run-fail',
+                'local-guards',
+                'backup-ref',
+                0.05,
+                status='fail',
+            ),
+            usage_event(
+                '2026-12-16T10:05:00+00:00',
+                'run-fail',
+                'code-flow',
+                'run-check',
+                0.4,
+            ),
+            usage_event(
+                '2026-12-16T10:06:00+00:00',
+                'run-fail',
+                'code-flow',
+                'flow:ingest-round',
+                0.2,
+                outcome='clean',
+            ),
+            usage_event(
+                '2026-12-16T09:30:00+00:00',
+                'run-outside',
+                'code-flow',
+                'run-check',
+                0.9,
+                status='fail',
+                error='outside any close-out run',
+            ),
+        ]
+        log_path = self.write_explicit_log(lines)
+        expected = {
+            'backup-ref': 1,
+            'flow:prepare-round': 1,
+            'flow:record-fixes': 1,
+            'run-check': 1,
+        }
+
+        json_res = self.run_report([str(log_path), '--json'])
+        self.assertEqual(json_res.returncode, 0, json_res.stderr)
+        data = json.loads(json_res.stdout)
+        self.assertEqual([item['run'] for item in data['closeout_runs']], ['run-fail'])
+        run = data['closeout_runs'][0]
+        self.assertEqual(run['failed_events'], 2)
+        self.assertEqual(run['failed_by_surface'], expected)
+        self.assertEqual(run['failed_with_error'], 1)
+        summary = data['closeout_summary']
+        self.assertEqual(summary['total_failed'], 2)
+        self.assertEqual(summary['failed_by_surface'], expected)
+        self.assertEqual(summary['failed_with_error'], 1)
+
+        text_res = self.run_report([str(log_path)])
+        self.assertEqual(text_res.returncode, 0, text_res.stderr)
+        self.assertIn('total_failed=2', text_res.stdout)
+        self.assertIn(
+            'failed events by surface (all plugins): backup-ref=1, '
+            'flow:prepare-round=1, flow:record-fixes=1, run-check=1 '
+            '(total=4, with_error=1)',
+            text_res.stdout,
         )
 
     def test_review_wait_minutes_sums_pairs_and_ignores_unmatched_prepares(self):
@@ -974,7 +1182,7 @@ class CloseoutRunsTest(ReportTestCase):
         ]
         log_path = self.write_explicit_log(lines)
 
-        text_res = self.run_report([str(log_path)])
+        text_res = self.run_report([str(log_path), '--full'])
         self.assertEqual(text_res.returncode, 0, text_res.stderr)
         self.assertIn(
             'dispatch_s=30.00/max=0.00, review_wait=2.50m, failed=1',
@@ -1043,7 +1251,7 @@ class CloseoutRunsTest(ReportTestCase):
         ]
         log_path = self.write_explicit_log(lines)
 
-        text_res = self.run_report([str(log_path)])
+        text_res = self.run_report([str(log_path), '--full'])
         self.assertEqual(text_res.returncode, 0, text_res.stderr)
         self.assertIn(
             'dispatch_s=60.00/max=0.00, review_wait=0.75m, failed=0',
@@ -1439,7 +1647,7 @@ class CloseoutRunsTest(ReportTestCase):
         ]
         log_path = self.write_explicit_log(lines)
 
-        text_res = self.run_report([str(log_path)])
+        text_res = self.run_report([str(log_path), '--full'])
         self.assertEqual(text_res.returncode, 0, text_res.stderr)
         self.assertIn(
             'dispatch durations: count, p50 seconds, p95 seconds', text_res.stdout
@@ -1455,14 +1663,14 @@ class CloseoutRunsTest(ReportTestCase):
         self.assertIn(
             'run-new: 2026-12-16T10:00:00+00:00..2026-12-16T10:02:00+00:00 '
             '(2.00m), mode=standard, rounds=1, scope=4/80, groups=2, dispatches=2, '
-            'inspectors=2, workers=1, checks=2, check_seconds=6.00, '
+            'inspectors=2, workers=1, worker_s=18.50, worker_tools=7, checks=2, check_seconds=6.00, '
             'dispatch_s=36.00/max=24.00, review_wait=0.23m, failed=0, outcome=done',
             text_res.stdout,
         )
         self.assertIn(
             'run-old: 2026-12-16T11:00:00+00:00..2026-12-16T11:03:00+00:00 '
             '(3.00m), mode=-, rounds=1, scope=2/40, groups=1, dispatches=1, '
-            'inspectors=0, workers=0, checks=0, check_seconds=0.00, '
+            'inspectors=0, workers=0, worker_s=0.00, worker_tools=0, checks=0, check_seconds=0.00, '
             'dispatch_s=10.00/max=10.00, review_wait=0.00m, failed=0, outcome=clean',
             text_res.stdout,
         )
@@ -1518,6 +1726,7 @@ class CloseoutRunsTest(ReportTestCase):
         self.assertEqual(by_run['run-new']['inspector_seconds'], 36.0)
         self.assertEqual(by_run['run-new']['workers'], 1)
         self.assertEqual(by_run['run-new']['worker_seconds'], 18.5)
+        self.assertEqual(by_run['run-new']['worker_tool_calls'], 7)
         self.assertEqual(by_run['run-new']['checks'], 2)
         self.assertEqual(by_run['run-new']['check_seconds'], 6.0)
         self.assertEqual(by_run['run-new']['engine_seconds'], 0.7)
@@ -1529,6 +1738,7 @@ class CloseoutRunsTest(ReportTestCase):
         self.assertEqual(by_run['run-old']['inspector_seconds'], 0.0)
         self.assertEqual(by_run['run-old']['workers'], 0)
         self.assertEqual(by_run['run-old']['worker_seconds'], 0.0)
+        self.assertEqual(by_run['run-old']['worker_tool_calls'], 0)
         self.assertEqual(by_run['run-old']['checks'], 0)
         self.assertEqual(by_run['run-old']['check_seconds'], 0.0)
         self.assertEqual(by_run['run-old']['engine_seconds'], 0.9)
@@ -1749,6 +1959,169 @@ class CloseoutRunsTest(ReportTestCase):
                     'p95': 35.0,
                 },
             ],
+        )
+
+    def test_precision_and_cache_savings_summarizes_cached_checks_findings_and_retries(
+        self,
+    ):
+        lines = [
+            usage_event(
+                '2026-12-16T10:00:00+00:00',
+                'run-p',
+                'code-flow',
+                'run-check',
+                0.05,
+                cached=True,
+            ),
+            usage_event(
+                '2026-12-16T10:00:01+00:00',
+                'run-p',
+                'code-flow',
+                'run-check',
+                1.20,
+                cached=False,
+            ),
+            usage_event(
+                '2026-12-16T10:00:02+00:00',
+                'run-p',
+                'code-flow',
+                'flow:ingest-round',
+                0.20,
+                outcome='retry_coverage',
+                retries=1,
+                retry_reason='coverage',
+            ),
+            usage_event(
+                '2026-12-16T10:00:03+00:00',
+                'run-p',
+                'code-flow',
+                'flow:record-fixes',
+                0.30,
+                outcome='checks_and_ready',
+                findings_fixed=3,
+                findings_declined=1,
+                worker_seconds=4.5,
+                worker_tool_calls=9,
+            ),
+        ]
+        log_path = self.write_explicit_log(lines)
+        res_json = self.run_report([str(log_path), '--json'])
+        self.assertEqual(res_json.returncode, 0, res_json.stderr)
+        data = json.loads(res_json.stdout)
+        summary = data['precision_and_cache']
+        self.assertEqual(summary['run_check_total'], 2)
+        self.assertEqual(summary['run_check_cached'], 1)
+        self.assertEqual(summary['cache_hit_rate'], 0.5)
+        self.assertEqual(summary['findings_fixed'], 3)
+        self.assertEqual(summary['findings_declined'], 1)
+        self.assertEqual(summary['finding_fix_rate'], 0.75)
+        self.assertEqual(summary['retry_reasons'], {'coverage': 1})
+        self.assertEqual(summary['worker_seconds'], 4.5)
+        self.assertEqual(summary['worker_tool_calls'], 9)
+        by_run = {item['run']: item for item in data['closeout_runs']}
+        self.assertEqual(by_run['run-p']['worker_seconds'], 4.5)
+        self.assertEqual(by_run['run-p']['worker_tool_calls'], 9)
+
+        res_text = self.run_report([str(log_path), '--full'])
+        self.assertEqual(res_text.returncode, 0, res_text.stderr)
+        self.assertIn('worker_s=4.50, worker_tools=9', res_text.stdout)
+        self.assertIn('review precision and cache savings', res_text.stdout)
+        self.assertIn('cache_hits=1/2 (50.0%)', res_text.stdout)
+        self.assertIn('findings_fixed=3, findings_declined=1 (75.0%)', res_text.stdout)
+        self.assertIn('worker_seconds=4.50, worker_tool_calls=9', res_text.stdout)
+        self.assertIn('retry_reasons: coverage=1', res_text.stdout)
+
+    def test_worker_telemetry_aggregates_dispatch_and_record_fixes(self):
+        lines = [
+            usage_event(
+                '2026-12-16T10:00:00+00:00',
+                'run-mix',
+                'code-flow',
+                'flow:init',
+                0.1,
+                mode='standard',
+            ),
+            usage_event(
+                '2026-12-16T10:01:00+00:00',
+                'run-mix',
+                'code-flow',
+                'flow:dispatch',
+                10.0,
+                role='worker',
+                tool_calls=4,
+            ),
+            usage_event(
+                '2026-12-16T10:02:00+00:00',
+                'run-mix',
+                'code-flow',
+                'flow:record-fixes',
+                0.2,
+                outcome='checks_and_ready',
+                findings_fixed=2,
+                findings_declined=0,
+                worker_seconds=4.5,
+                worker_tool_calls=9,
+            ),
+            usage_event(
+                '2026-12-16T10:03:00+00:00',
+                'run-mix',
+                'code-flow',
+                'flow:record-fixes',
+                0.1,
+                status='fail',
+                worker_seconds=99.0,
+                worker_tool_calls=99,
+            ),
+        ]
+        log_path = self.write_explicit_log(lines)
+        res_json = self.run_report([str(log_path), '--json'])
+        self.assertEqual(res_json.returncode, 0, res_json.stderr)
+        data = json.loads(res_json.stdout)
+        by_run = {item['run']: item for item in data['closeout_runs']}
+        self.assertEqual(by_run['run-mix']['worker_seconds'], 14.5)
+        self.assertEqual(by_run['run-mix']['worker_tool_calls'], 13)
+        self.assertEqual(data['precision_and_cache']['worker_seconds'], 14.5)
+        self.assertEqual(data['precision_and_cache']['worker_tool_calls'], 13)
+
+        res_text = self.run_report([str(log_path), '--full'])
+        self.assertEqual(res_text.returncode, 0, res_text.stderr)
+        self.assertIn('worker_s=14.50, worker_tools=13', res_text.stdout)
+        self.assertIn('worker_seconds=14.50, worker_tool_calls=13', res_text.stdout)
+
+    def test_closeout_runs_ignore_cli_only_runs(self):
+        lines = [
+            usage_event(
+                '2026-12-16T09:59:00+00:00',
+                'cli-only-run',
+                'code-flow',
+                'flow:cli',
+                0.001,
+            ),
+            usage_event(
+                '2026-12-16T10:00:00+00:00',
+                'real-run',
+                'code-flow',
+                'flow:init',
+                0.1,
+                mode='standard',
+            ),
+            usage_event(
+                '2026-12-16T10:10:00+00:00',
+                'real-run',
+                'code-flow',
+                'flow:ingest-round',
+                0.2,
+                outcome='clean',
+            ),
+        ]
+        log_path = self.write_explicit_log(lines)
+        res_json = self.run_report([str(log_path), '--json'])
+        self.assertEqual(res_json.returncode, 0, res_json.stderr)
+        data = json.loads(res_json.stdout)
+        self.assertEqual([r['run'] for r in data['closeout_runs']], ['real-run'])
+        self.assertEqual(data['closeout_runs_by_mode']['standard']['runs'], 1)
+        self.assertEqual(
+            data['closeout_runs_by_mode']['standard']['median_span_minutes'], 10.0
         )
 
 

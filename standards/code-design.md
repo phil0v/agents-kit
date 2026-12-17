@@ -152,6 +152,12 @@
 
 `DESIGN-PYTHON-2` Read [Python conventions](<package>/standards/python.md>) whenever the change touches `.py` files, `pyproject.toml`, `requirements*.txt`, or `setup.cfg`.
 
+## JVM (Java and Kotlin)
+
+`DESIGN-JVM-1` Major: untrusted native deserialization or permissive Jackson default typing, SQL or JPQL string concatenation, swallowed `InterruptedException` or `CancellationException`, blocking input or output on a reactive event loop or `Dispatchers.Main` or `Dispatchers.Default`, `GlobalScope` or unbounded threads, `!!` on external or nullable input, `@Transactional` across remote calls or self-invocation, or exposed JPA entities in APIs. Minor: an idiom below the project's declared JDK or Kotlin version. A breach that the Security, Concurrency, or Data section names takes that section's tag and the higher of the two bands.
+
+`DESIGN-JVM-2` Read [JVM conventions](<package>/standards/jvm.md>) whenever the change touches `.java`, `.kt`, or `.kts` files, `pom.xml`, or `build.gradle*`.
+
 ## Smells
 
 `DESIGN-SMELLS-1` Critical: none. Major: a smell that `DESIGN-SMELLS-2` to `DESIGN-SMELLS-7` names and the diff introduces. Minor: such a smell that precedes the diff and the diff widens. A smell is a judgement call: a documented project standard overrides it, and a rule that a tool enforces is skipped. Current rules own six smells: Mysterious Name is `STYLE-NAMING-1`, Duplicated Code `DESIGN-ARCHITECTURE-13`, Feature Envy `DESIGN-ISOLATION-4`, Shotgun Surgery `DESIGN-ISOLATION-3`, Middle Man `DESIGN-SIMPLICITY-11`, Speculative Generality `DESIGN-ARCHITECTURE-6`. A mapped smell takes the tag and band of the rule that owns it.

@@ -36,6 +36,7 @@ class RunCheckTests(unittest.TestCase):
         )
         env_patch.start()
         self.addCleanup(env_patch.stop)
+        os.environ.pop('AGENTS_CHECK_CACHE_DIR', None)
 
     def cli(self, *arguments, env_overrides=None):
         env = dict(
@@ -94,6 +95,50 @@ class RunCheckTests(unittest.TestCase):
             },
         )
         self.assertEqual(list(self.repo.iterdir()), [])
+
+    def test_started_ns_records_the_wall_clock_time_before_the_child_runs(self):
+        module = runpy.run_path(str(SCRIPT))
+        manager = Mock()
+        clock = Mock(return_value=1_234)
+        launch = Mock(return_value=Mock(pid=12345, returncode=0))
+        manager.attach_mock(clock, 'time_ns')
+        manager.attach_mock(launch, 'Popen')
+        output = io.StringIO()
+        with (
+            patch.object(
+                sys, 'argv', [str(SCRIPT), '--cwd', str(self.repo), '--', 'fixture']
+            ),
+            patch('time.time_ns', clock),
+            patch('subprocess.Popen', launch),
+            patch('os.killpg'),
+            contextlib.redirect_stdout(output),
+        ):
+            code = module['main']()
+        result = json.loads(output.getvalue())
+        self.addCleanup(Path(result['log_path']).unlink, missing_ok=True)
+        calls = [name for name, _, _ in manager.mock_calls]
+
+        self.assertEqual(code, 0)
+        self.assertEqual(result['started_ns'], 1_234)
+        self.assertLess(calls.index('time_ns'), calls.index('Popen'))
+
+    def test_unwritable_output_reports_output_error_json_and_exit_2(self):
+        blocker = self.directory / 'blocker'
+        blocker.write_text('not a directory\n', encoding='utf-8')
+        code, data = self.cli(
+            '--cwd',
+            self.repo,
+            '--output',
+            blocker / 'result.json',
+            '--',
+            sys.executable,
+            '-c',
+            'pass',
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(data['exit_status'], 0)
+        self.assertIn('output_error', data)
+        self.assertFalse((blocker / 'result.json').exists())
 
     def test_failed_check_runs_once_and_preserves_actual_exit_status(self):
         counter = self.directory / 'execution count'
@@ -380,7 +425,8 @@ os.close(read_fd)
         )
         self.assertEqual(code, 0)
         self.assertEqual(
-            set(result), {'command', 'cwd', 'exit_status', 'timed_out', 'log_path'}
+            set(result),
+            {'command', 'cwd', 'exit_status', 'timed_out', 'log_path', 'started_ns'},
         )
         raw = ''.join(
             path.read_text(encoding='utf-8')
@@ -395,6 +441,330 @@ os.close(read_fd)
         self.assertTrue(
             events[0]['command'].startswith(f'{sys.executable} -c print("ok") ')
         )
+
+    def _init_git_repo(self):
+        subprocess.run(['git', 'init', '-q'], cwd=self.repo, check=True)
+        subprocess.run(
+            ['git', 'config', 'user.email', 'test@example.com'],
+            cwd=self.repo,
+            check=True,
+        )
+        subprocess.run(
+            ['git', 'config', 'user.name', 'Test User'],
+            cwd=self.repo,
+            check=True,
+        )
+        tracked = self.repo / 'app.py'
+        tracked.write_text('x = 1\n', encoding='utf-8')
+        subprocess.run(['git', 'add', 'app.py'], cwd=self.repo, check=True)
+        subprocess.run(
+            ['git', 'commit', '-q', '-m', 'init'],
+            cwd=self.repo,
+            check=True,
+        )
+        return tracked
+
+    def test_cache_hit_reuses_passing_check_and_invalidates_on_edit(self):
+        tracked = self._init_git_repo()
+        cache_dir = self.directory / 'check-cache'
+        counter = self.directory / 'run-count.txt'
+        script = (
+            'from pathlib import Path; import sys; '
+            'p = Path(sys.argv[1]); '
+            'p.write_text((p.read_text() if p.exists() else "") + "run\\n"); '
+            'print("checked")'
+        )
+        code1, res1 = self.cli(
+            '--cwd',
+            self.repo,
+            '--cache-dir',
+            cache_dir,
+            '--',
+            sys.executable,
+            '-c',
+            script,
+            str(counter),
+        )
+        self.assertEqual(code1, 0)
+        self.assertNotIn('cached', res1)
+        self.assertEqual(counter.read_text(), 'run\n')
+
+        code2, res2 = self.cli(
+            '--cwd',
+            self.repo,
+            '--cache-dir',
+            cache_dir,
+            '--',
+            sys.executable,
+            '-c',
+            script,
+            str(counter),
+        )
+        self.assertEqual(code2, 0)
+        self.assertTrue(res2.get('cached'))
+        self.assertEqual(res2['log_path'], res1['log_path'])
+        self.assertEqual(res2['started_ns'], res1['started_ns'])
+        self.assertEqual(counter.read_text(), 'run\n')
+
+        code3, res3 = self.cli(
+            '--cwd',
+            self.repo,
+            '--cache-dir',
+            cache_dir,
+            '--no-cache',
+            '--',
+            sys.executable,
+            '-c',
+            script,
+            str(counter),
+        )
+        self.assertEqual(code3, 0)
+        self.assertNotIn('cached', res3)
+        self.assertEqual(counter.read_text(), 'run\nrun\n')
+
+        tracked.write_text('x = 2\n', encoding='utf-8')
+        code4, res4 = self.cli(
+            '--cwd',
+            self.repo,
+            '--cache-dir',
+            cache_dir,
+            '--',
+            sys.executable,
+            '-c',
+            script,
+            str(counter),
+        )
+        self.assertEqual(code4, 0)
+        self.assertNotIn('cached', res4)
+        self.assertEqual(counter.read_text(), 'run\nrun\nrun\n')
+
+        (self.repo / 'extra.txt').write_text('hi\n', encoding='utf-8')
+        code5, res5 = self.cli(
+            '--cwd',
+            self.repo,
+            '--cache-dir',
+            cache_dir,
+            '--',
+            sys.executable,
+            '-c',
+            script,
+            str(counter),
+        )
+        self.assertEqual(code5, 0)
+        self.assertNotIn('cached', res5)
+        self.assertEqual(counter.read_text(), 'run\nrun\nrun\nrun\n')
+
+    def test_cache_from_subdirectory_invalidates_on_edit_of_dirty_file(self):
+        self._init_git_repo()
+        package = self.repo / 'pkg'
+        package.mkdir()
+        module = package / 'mod.py'
+        module.write_text('y = 1\n', encoding='utf-8')
+        subprocess.run(['git', 'add', 'pkg'], cwd=self.repo, check=True)
+        subprocess.run(['git', 'commit', '-q', '-m', 'pkg'], cwd=self.repo, check=True)
+        module.write_text('y = 2\n', encoding='utf-8')
+        cache_dir = self.directory / 'check-cache'
+        counter = self.directory / 'run-count.txt'
+        script = (
+            'from pathlib import Path; import sys; '
+            'p = Path(sys.argv[1]); '
+            'p.write_text((p.read_text() if p.exists() else "") + "run\\n")'
+        )
+
+        def run():
+            return self.cli(
+                '--cwd',
+                package,
+                '--cache-dir',
+                cache_dir,
+                '--',
+                sys.executable,
+                '-c',
+                script,
+                str(counter),
+            )
+
+        self.assertNotIn('cached', run()[1])
+        self.assertTrue(run()[1].get('cached'))
+        module.write_text('y = 3\n', encoding='utf-8')
+        code, result = run()
+        self.assertEqual(code, 0)
+        self.assertNotIn('cached', result)
+        self.assertEqual(counter.read_text(), 'run\nrun\n')
+
+    def _counting_check(self, cache_dir, counter):
+        script = (
+            'from pathlib import Path; import sys; '
+            'p = Path(sys.argv[1]); '
+            'p.write_text((p.read_text() if p.exists() else "") + "run\\n")'
+        )
+        return self.cli(
+            '--cwd',
+            self.repo,
+            '--cache-dir',
+            cache_dir,
+            '--',
+            sys.executable,
+            '-c',
+            script,
+            str(counter),
+        )
+
+    def test_cache_invalidates_on_staged_content_change_with_same_worktree(self):
+        tracked = self._init_git_repo()
+        tracked.write_text('x = 2\n', encoding='utf-8')
+        subprocess.run(['git', 'add', 'app.py'], cwd=self.repo, check=True)
+        tracked.write_text('x = 3\n', encoding='utf-8')
+        cache_dir = self.directory / 'check-cache'
+        counter = self.directory / 'run-count.txt'
+        self.assertNotIn('cached', self._counting_check(cache_dir, counter)[1])
+        self.assertTrue(self._counting_check(cache_dir, counter)[1].get('cached'))
+
+        tracked.write_text('x = 4\n', encoding='utf-8')
+        subprocess.run(['git', 'add', 'app.py'], cwd=self.repo, check=True)
+        tracked.write_text('x = 3\n', encoding='utf-8')
+        code, result = self._counting_check(cache_dir, counter)
+
+        self.assertEqual(code, 0)
+        self.assertNotIn('cached', result)
+        self.assertEqual(counter.read_text(), 'run\nrun\n')
+
+    def test_cache_invalidates_on_executable_bit_change_of_dirty_file(self):
+        tracked = self._init_git_repo()
+        subprocess.run(
+            ['git', 'config', 'core.fileMode', 'false'], cwd=self.repo, check=True
+        )
+        tracked.write_text('x = 2\n', encoding='utf-8')
+        cache_dir = self.directory / 'check-cache'
+        counter = self.directory / 'run-count.txt'
+        self.assertNotIn('cached', self._counting_check(cache_dir, counter)[1])
+        self.assertTrue(self._counting_check(cache_dir, counter)[1].get('cached'))
+
+        tracked.chmod(0o755)
+        code, result = self._counting_check(cache_dir, counter)
+
+        self.assertEqual(code, 0)
+        self.assertNotIn('cached', result)
+        self.assertEqual(counter.read_text(), 'run\nrun\n')
+
+    def test_failed_checks_are_never_cached(self):
+        self._init_git_repo()
+        cache_dir = self.directory / 'check-cache'
+        counter = self.directory / 'fail-count.txt'
+        script = (
+            'from pathlib import Path; import sys; '
+            'p = Path(sys.argv[1]); '
+            'p.write_text((p.read_text() if p.exists() else "") + "fail\\n"); '
+            'sys.exit(1)'
+        )
+        code1, res1 = self.cli(
+            '--cwd',
+            self.repo,
+            '--cache-dir',
+            cache_dir,
+            '--',
+            sys.executable,
+            '-c',
+            script,
+            str(counter),
+        )
+        code2, res2 = self.cli(
+            '--cwd',
+            self.repo,
+            '--cache-dir',
+            cache_dir,
+            '--',
+            sys.executable,
+            '-c',
+            script,
+            str(counter),
+        )
+        self.assertEqual((code1, code2), (1, 1))
+        self.assertNotIn('cached', res1)
+        self.assertNotIn('cached', res2)
+        self.assertEqual(counter.read_text(), 'fail\nfail\n')
+
+    def test_unreadable_dirty_file_bypasses_cache(self):
+        self._init_git_repo()
+        secret = self.repo / 'unreadable.txt'
+        secret.write_text('locked\n', encoding='utf-8')
+        cache_dir = self.directory / 'check-cache'
+        counter = self.directory / 'unreadable-count.txt'
+        script = (
+            'from pathlib import Path; import sys; '
+            'p = Path(sys.argv[1]); '
+            'p.write_text((p.read_text() if p.exists() else "") + "run\\n")'
+        )
+        if os.geteuid() != 0:
+            secret.chmod(0o000)
+            self.addCleanup(lambda: secret.chmod(0o644) if secret.exists() else None)
+            code1, res1 = self.cli(
+                '--cwd',
+                self.repo,
+                '--cache-dir',
+                cache_dir,
+                '--',
+                sys.executable,
+                '-c',
+                script,
+                str(counter),
+            )
+            code2, res2 = self.cli(
+                '--cwd',
+                self.repo,
+                '--cache-dir',
+                cache_dir,
+                '--',
+                sys.executable,
+                '-c',
+                script,
+                str(counter),
+            )
+        else:
+            from _support import load_script_module
+
+            module = load_script_module(SCRIPT, 'run_check_unreadable')
+            with patch.object(
+                module, '_file_sha256', side_effect=PermissionError(13, 'denied')
+            ):
+                stdout1 = io.StringIO()
+                with contextlib.redirect_stdout(stdout1):
+                    code1 = module.main(
+                        [
+                            '--cwd',
+                            str(self.repo),
+                            '--cache-dir',
+                            str(cache_dir),
+                            '--',
+                            sys.executable,
+                            '-c',
+                            script,
+                            str(counter),
+                        ]
+                    )
+                res1 = json.loads(stdout1.getvalue())
+                stdout2 = io.StringIO()
+                with contextlib.redirect_stdout(stdout2):
+                    code2 = module.main(
+                        [
+                            '--cwd',
+                            str(self.repo),
+                            '--cache-dir',
+                            str(cache_dir),
+                            '--',
+                            sys.executable,
+                            '-c',
+                            script,
+                            str(counter),
+                        ]
+                    )
+                res2 = json.loads(stdout2.getvalue())
+
+        self.assertEqual((code1, code2), (0, 0))
+        self.assertNotIn('error', res1)
+        self.assertNotIn('cached', res1)
+        self.assertNotIn('cached', res2)
+        self.assertEqual(counter.read_text(), 'run\nrun\n')
 
 
 if __name__ == '__main__':

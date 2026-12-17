@@ -1,5 +1,6 @@
 import importlib.util
 import io
+import json
 import re
 import shutil
 import sys
@@ -92,6 +93,29 @@ def split_frontmatter(path):
             continue
         key, value = line.split(":", 1)
         data[key.strip()] = value.strip()
+    return data, text[end + 5 :]
+
+
+def split_list_frontmatter(path):
+    """Parse frontmatter of JSON scalars and YAML block lists (`key:` + `  - item`)."""
+    text = path.read_text(encoding='utf-8')
+    if not text.startswith('---\n'):
+        raise ValueError(f'missing frontmatter: {path}')
+    end = text.find('\n---\n', 4)
+    if end < 0:
+        raise ValueError(f'unterminated frontmatter: {path}')
+    data = {}
+    list_key = None
+    for line in text[4:end].splitlines():
+        if line.startswith('  - ') and list_key is not None:
+            data[list_key].append(line[4:])
+        elif line.endswith(':'):
+            list_key = line[:-1]
+            data[list_key] = []
+        elif ': ' in line:
+            list_key = None
+            key, raw = line.split(': ', 1)
+            data[key] = json.loads(raw)
     return data, text[end + 5 :]
 
 

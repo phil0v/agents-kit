@@ -51,6 +51,7 @@ class MetricsEmissionTests(unittest.TestCase):
         )
         self.environment.pop('AGENTS_RUN_ID', None)
         self.environment.pop('AGENTS_METRICS', None)
+        self.environment.pop('AGENTS_CHECK_CACHE_DIR', None)
 
     def run_script(self, name, *arguments, scripts=None, **overrides):
         return subprocess.run(
@@ -553,13 +554,19 @@ class MetricsEmissionTests(unittest.TestCase):
         resolved_check = json.loads(check_resolved.stdout)
         self.clean_run_check_log(check_unresolved)
         self.clean_run_check_log(check_resolved)
+        per_run_keys = {'log_path', 'started_ns'}
+        self.assertEqual(unresolved_check.keys(), resolved_check.keys())
         self.assertEqual(
             {
                 key: value
                 for key, value in unresolved_check.items()
-                if key != 'log_path'
+                if key not in per_run_keys
             },
-            {key: value for key, value in resolved_check.items() if key != 'log_path'},
+            {
+                key: value
+                for key, value in resolved_check.items()
+                if key not in per_run_keys
+            },
         )
         self.assertEqual(check_unresolved.stderr, check_resolved.stderr)
         without_run = {

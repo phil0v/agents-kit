@@ -1607,6 +1607,143 @@ class DesignPointerTests(PlanTestBase):
         self.assertIn("S2", diagnostics[0]["message"])
         self.assertIn("S3", diagnostics[0]["message"])
 
+    def test_ready_command_unblocks_dag_downstream_while_sibling_runs(self):
+        dag_plan = """# Diamond DAG
+
+## Context
+
+Work in `src/app.py`.
+
+## Summary
+
+| File | Change |
+| --- | --- |
+| `src/app.py` | Base change. |
+
+## Steps
+
+1. [ ] Fast branch — edit alpha.
+   depends on: none
+   acceptance: A1
+   creates: src/alpha.py
+   - Edit alpha.
+   done when: alpha done
+   test: none — manual review
+2. [ ] Slow branch — edit beta.
+   depends on: none
+   acceptance: A1
+   creates: src/beta.py
+   - Edit beta.
+   done when: beta done
+   test: none — manual review
+3. [ ] Downstream of fast — edit gamma.
+   depends on: 1
+   acceptance: A1
+   creates: src/gamma.py
+   - Edit gamma.
+   done when: gamma done
+   test: none — manual review
+4. [ ] Shared with slow — also touches beta.
+   depends on: 1
+   acceptance: A1
+   creates: src/beta.py
+   - Edit beta again.
+   done when: beta2 done
+   test: none — manual review
+
+## Acceptance
+
+- A1. all branches complete
+
+## Verification
+
+- python3 -m unittest discover -s tests -v
+"""
+        plan_path = self.write_plan(dag_plan, name="dag.md")
+        res_start = self.run_cli("ready", str(plan_path))
+        self.assertEqual(res_start.returncode, 0, res_start.stdout + res_start.stderr)
+        data_start = json.loads(res_start.stdout)
+        self.assertEqual(data_start["ready_steps"], [1, 2])
+
+        res_mid = self.run_cli("ready", str(plan_path), "--done", "1", "--running", "2")
+        self.assertEqual(res_mid.returncode, 0, res_mid.stdout + res_mid.stderr)
+        data_mid = json.loads(res_mid.stdout)
+        self.assertEqual(data_mid["ready_steps"], [3])
+
+        res_end = self.run_cli("ready", str(plan_path), "--done", "[1, 2, 3]")
+        self.assertEqual(res_end.returncode, 0, res_end.stdout + res_end.stderr)
+        data_end = json.loads(res_end.stdout)
+        self.assertEqual(data_end["ready_steps"], [4])
+
+    def test_ready_command_honors_durable_sets_over_ticks_and_unowned_runs(self):
+        plan = """# Durable ready sets
+
+## Context
+
+Work in `src/app.py`.
+
+## Summary
+
+| File | Change |
+| --- | --- |
+| `src/app.py` | Base change. |
+
+## Steps
+
+1. [x] Ticked step — ticked but not durably done.
+   depends on: none
+   acceptance: A1
+   creates: src/alpha.py
+   - Edit alpha.
+   done when: alpha done
+   test: none — manual review
+2. [ ] Unowned step — has no owned paths.
+   depends on: none
+   acceptance: A1
+   - Coordinate configuration.
+   done when: config reviewed
+   test: none — manual review
+3. [ ] Downstream of ticked — edit gamma.
+   depends on: 1
+   acceptance: A1
+   creates: src/gamma.py
+   - Edit gamma.
+   done when: gamma done
+   test: none — manual review
+4. [ ] Blocked step — edit beta.
+   depends on: none
+   acceptance: A1
+   creates: src/beta.py
+   - Edit beta.
+   done when: beta done
+   test: none — manual review
+5. [ ] Pending step — also edits beta.
+   depends on: none
+   acceptance: A1
+   creates: src/beta.py
+   - Edit beta again.
+   done when: beta2 done
+   test: none — manual review
+
+## Acceptance
+
+- A1. all steps complete
+
+## Verification
+
+- python3 -m unittest discover -s tests -v
+"""
+        plan_path = self.write_plan(plan, name="durable-ready.md")
+
+        def ready(*flags):
+            res = self.run_cli("ready", str(plan_path), *flags)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            return json.loads(res.stdout)["ready_steps"]
+
+        self.assertEqual(ready("--done", "1", "--running", "2"), [])
+        self.assertEqual(ready("--done", "2"), [1, 4])
+        self.assertEqual(ready("--done", "2", "--exclude", "4"), [1, 5])
+
 
 if __name__ == "__main__":
     unittest.main()

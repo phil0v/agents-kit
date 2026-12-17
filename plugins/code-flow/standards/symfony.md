@@ -54,7 +54,7 @@ An equivalent simplification is 🟡 Minor; use the severity scale for findings 
 - DTOs immutable (`readonly` properties / constructor promotion).
 - Classes > 500 lines or > 10 methods → flag SRP violation.
 - **Test coverage:** write unit tests for domain logic and services (mocked deps). Write integration tests for repositories and full request cycles. Both are necessary.
-- **Tests:** Assert every added or changed behavior through its public surface (HTTP request, console command, Messenger handler, service, or repository method). Include empty-input, limit, and exception edges. Band missing coverage as 🟠 Major on a newly introduced path and as 🟡 Minor on a widened path. Band a test that still passes with the change reverted as 🟡 Minor. Tag findings `[tests]` and name the assertion to add. Delegate test substance, bug-fix regressions, isolation, green-suite rules, and legacy exemptions to [test quality](test-quality.md). Delegate test shape to [code style](code-style.md).
+- **Tests:** Assert every added or changed behavior through its public surface (HTTP request, console command, Messenger handler, service, or repository method). Include empty-input, limit, and exception edges. Band missing coverage as 🟠 Major on a newly introduced path and as 🟡 Minor on a widened path. Band a test that still passes with the change reverted as 🟡 Minor. Tag findings `[tests]` and name the assertion to add or the test to delete. Delegate test substance, bug-fix regressions, isolation, green-suite rules, and legacy exemptions to [test quality](test-quality.md). Delegate test shape to [code style](code-style.md).
 
 ## API Platform (if used)
 - Use DTOs as `ApiResource` — never raw Doctrine entities.

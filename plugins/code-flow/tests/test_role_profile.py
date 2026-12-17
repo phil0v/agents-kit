@@ -103,6 +103,80 @@ class GateReportEffortTest(unittest.TestCase):
     def test_flag_absent_resolves_default_effort(self):
         self.assertEqual(self.effort('style-reviewer'), 'medium')
 
+    def test_verified_report_low_effort_rises_to_nearest_supported_level(self):
+        self.write_report()
+        profile = resolve_profile(
+            'codex',
+            'style-reviewer',
+            '--gate-report',
+            self.report_path,
+            '--repo',
+            self.repo,
+            '--supported-efforts',
+            'high,max',
+        )
+        self.assertEqual(profile['effort'], 'high')
+        self.assertEqual(profile['routed_effort'], 'low')
+
+    def test_unrouted_effort_outside_supported_levels_is_unchanged(self):
+        self.write_report()
+        profile = resolve_profile(
+            'codex',
+            'worker',
+            '--gate-report',
+            self.report_path,
+            '--repo',
+            self.repo,
+            '--supported-efforts',
+            'high,max',
+        )
+        self.assertEqual(profile['effort'], 'medium')
+        self.assertNotIn('routed_effort', profile)
+
+    def test_verified_report_low_effort_in_supported_levels_is_unchanged(self):
+        self.write_report()
+        profile = resolve_profile(
+            'codex',
+            'style-reviewer',
+            '--gate-report',
+            self.report_path,
+            '--repo',
+            self.repo,
+            '--supported-efforts',
+            'low,high',
+        )
+        self.assertEqual(profile['effort'], 'low')
+        self.assertNotIn('routed_effort', profile)
+
+    def test_unknown_supported_effort_is_a_usage_error(self):
+        result = resolve(
+            '--harness',
+            'codex',
+            '--role',
+            'style-reviewer',
+            '--supported-efforts',
+            'turbo',
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('error', json.loads(result.stdout))
+
+    def test_verified_report_low_effort_above_every_supported_level_resolves_highest_level_below(
+        self,
+    ):
+        self.write_report()
+        profile = resolve_profile(
+            'codex',
+            'style-reviewer',
+            '--gate-report',
+            self.report_path,
+            '--repo',
+            self.repo,
+            '--supported-efforts',
+            'off,minimal',
+        )
+        self.assertEqual(profile['effort'], 'minimal')
+        self.assertEqual(profile['routed_effort'], 'low')
+
     def test_verified_report_does_not_override_runtime_effort(self):
         self.write_report()
         result = resolve(
@@ -349,25 +423,19 @@ class GateReportEffortTest(unittest.TestCase):
 
 
 class RoundKindEffortTest(unittest.TestCase):
-    def test_post_exit_round_resolves_medium_effort(self):
-        self.assertEqual(
-            resolve_effort(
-                'codex', 'reviewer', '--round-kind', 'post-exit-correctness'
-            ),
-            'medium',
-        )
-
-    def test_other_round_kinds_keep_default_effort(self):
-        for round_kind in (
-            'initial-correctness',
-            'targeted-correctness',
-            'final-style',
-        ):
-            with self.subTest(round_kind=round_kind):
-                self.assertEqual(
-                    resolve_effort('codex', 'reviewer', '--round-kind', round_kind),
-                    'high',
-                )
+    def test_every_round_kind_keeps_reviewer_default_effort(self):
+        for harness in ('codex', 'delta'):
+            for round_kind in (
+                'initial-correctness',
+                'targeted-correctness',
+                'post-exit-correctness',
+                'final-style',
+            ):
+                with self.subTest(harness=harness, round_kind=round_kind):
+                    self.assertEqual(
+                        resolve_effort(harness, 'reviewer', '--round-kind', round_kind),
+                        'high',
+                    )
 
     def test_round_kind_does_not_change_other_roles(self):
         self.assertEqual(
@@ -951,7 +1019,7 @@ class BatchRoleResolutionTest(unittest.TestCase):
         profiles = json.loads(result.stdout)['profiles']
         self.assertEqual(profiles['worker']['effort'], 'medium')
         self.assertEqual(profiles['style-reviewer']['effort'], 'low')
-        self.assertEqual(profiles['reviewer']['effort'], 'medium')
+        self.assertEqual(profiles['reviewer']['effort'], 'high')
 
     def test_batch_with_provider_override_resolves_all_roles(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1060,6 +1128,73 @@ class BatchRoleResolutionTest(unittest.TestCase):
                 },
             ],
         )
+
+
+class DeltaProfileTest(unittest.TestCase):
+    def test_delta_resolves_expected_native_profiles_and_others_omit_profile(self):
+        expected = {
+            'worker': 'worker',
+            'reviewer': 'reviewer',
+            'design-reviewer': 'reviewer',
+            'plan-reviewer': 'reviewer',
+            'spec-reviewer': 'reviewer',
+            'style-reviewer': 'scout',
+            'tool-runner': 'scout',
+        }
+        for role, expected_profile in expected.items():
+            with self.subTest(harness='delta', role=role):
+                profile = resolve_profile('delta', role)
+                self.assertEqual(profile['profile'], expected_profile)
+        for harness in ('agentic', 'pi'):
+            for role in expected:
+                with self.subTest(harness=harness, role=role):
+                    self.assertNotIn('profile', resolve_profile(harness, role))
+
+    def test_delta_reviewer_resolves_explicit_effort_policy_and_default_effort(self):
+        profile = resolve_profile('delta', 'reviewer')
+        self.assertEqual(profile['profile'], 'reviewer')
+        self.assertEqual(profile['effort_policy'], 'explicit')
+        self.assertEqual(profile['effort'], 'high')
+
+    def test_gigacode_resolves_profile_and_native_tools_for_every_role(self):
+        mapping = json.loads((ROOT / 'harnesses' / 'mapping.json').read_text())
+        gigacode_tools = mapping['gigacode']['tool_names']
+        for name in ROLES.glob('*.toml'):
+            role_name = name.stem
+            role = load_role(name)
+            with self.subTest(role=role_name):
+                profile = resolve_profile('gigacode', role_name)
+                self.assertEqual(profile['profile'], f'code-flow-{role_name}')
+                expected_tools = list(
+                    dict.fromkeys(gigacode_tools[tool] for tool in role['tools'])
+                )
+                self.assertEqual(profile['tools'], expected_tools)
+
+    def test_invalid_profile_value_exits_with_json_error(self):
+        invalid_values = ('', '   ', 123, None)
+        for value in invalid_values:
+            with self.subTest(value=value):
+                with tempfile.TemporaryDirectory() as directory:
+                    package = copy_package(directory)
+                    mapping_path = package / 'harnesses' / 'mapping.json'
+                    mapping = json.loads(mapping_path.read_text())
+                    mapping['delta']['roles']['worker']['profile'] = value
+                    mapping_path.write_text(json.dumps(mapping))
+                    result = subprocess.run(
+                        [
+                            sys.executable,
+                            str(package / 'scripts' / 'role-profile.py'),
+                            '--harness',
+                            'delta',
+                            '--role',
+                            'worker',
+                        ],
+                        capture_output=True,
+                        text=True,
+                        env=dict(os.environ, AGENTS_METRICS='off'),
+                    )
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn('error', json.loads(result.stdout))
 
 
 if __name__ == '__main__':

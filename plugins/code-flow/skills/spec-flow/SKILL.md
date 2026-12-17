@@ -1,14 +1,14 @@
 ---
 name: spec-flow
 description: Implement one existing OpenSpec change, verify it, run wrap-up, and commit it, optionally archiving afterward. Use for requests to run a change through its full implementation workflow.
-argument-hint: "[<change-or-tasks-path>] [--no-commit] [--archive]"
+argument-hint: "[<change-or-tasks-path>] [--no-commit] [--archive] [--verify-regression]"
 ---
 
 # Run one OpenSpec change
 
 ## Package resources
 
-Resolve this package root from the absolute filesystem path used to load this `SKILL.md`. The file is under `skills/<skill>/SKILL.md`, so the package root is two directories above its containing skill directory. Resolve symlinks first. Keep that root separate from the target repository and its working directory. If the loader provides only a resource URI, use its package-location metadata. If that location is unavailable, block before you use this skill or its references.
+Resolve symlinks on the loaded `SKILL.md` path first (for example, `realpath <path>`). Some harnesses link each skill directory into `~/.agents/skills/`, so compute `<package>` from the real path (two directories above the real skill directory under `skills/<skill>/SKILL.md`), never from the symlink. Keep that root separate from the target repository and its working directory. If the loader provides only a resource URI, use its package-location metadata. If that location is unavailable, block before you use this skill or its references.
 
 Read `<package>/references/dispatch.md` at that root. Use its `## Package resources` section to locate resources.
 
@@ -16,7 +16,7 @@ Follow the load-once and compaction rules in that section. Resolve each role for
 
 ## Select the change
 
-Accept one change name or its `openspec/changes/<name>/tasks.md` path. Accept only `--no-commit` and `--archive` as flags. If no change is given, use the project's declared source of draft status to list eligible active changes. If the project does not declare one, use no-argument preflight. Select the only eligible change or ask which to run. A batch always names its change.
+Accept one change name or its `openspec/changes/<name>/tasks.md` path. Accept only `--no-commit`, `--archive`, and `--verify-regression` as flags. When `--verify-regression` is active, pass it to `spec-step.py finish` (step 1.7) and `spec-step.py wrapup-prep` (step 2) (`Regression verification` in `<package>/references/checks.md`). If no change is given, use the project's declared source of draft status to list eligible active changes. If the project does not declare one, use no-argument preflight. Select the only eligible change or ask which to run. A batch always names its change.
 
 ## Preflight
 
@@ -50,7 +50,7 @@ The script finds the change in `openspec/changes/`. It must have `tasks.md`. It 
 
 ### Check necessary live dependencies
 
-Before edits, assess each named necessary live check as specified in `Necessary live checks` in `<package>/references/checks.md`.
+Before edits, assess each named necessary live check as specified in `Necessary live checks` in `<package>/references/live-and-lockfile-checks.md`.
 
 ### Verify the task branch before apply
 
@@ -62,31 +62,32 @@ If the change declares a necessary branch, rerun the named preflight with the sa
 
 ### 1. Apply the change
 
-For each necessary live check, review the readiness assessment after branch preparation. Reassess only if relevant facts changed. Assign one setup owner before dispatch if needed. Follow `Necessary live checks` in `<package>/references/checks.md`.
+For each necessary live check, review the readiness assessment after branch preparation. Reassess only if relevant facts changed. Assign one setup owner before dispatch if needed. Follow `Necessary live checks` in `<package>/references/live-and-lockfile-checks.md`.
 
 Follow `openspec-apply-change` for the selected change. If all tasks are complete, skip implementation and continue to verification.
 
-1. Use one `worker` for each independent workstream, not for each task.
-2. Just before dispatch, read the producing code once: the entities, serializer groups, and DTO field shapes that consumers use. Pin each contract's field names, types, nullability, and id kinds from the code in each consumer's prompt.
-3. Dispatch in one wave the workstreams whose mutual dependencies are fully pinned, not in dependency order. If the current code cannot pin a dependency, run the producer first. With isolated workers, a consumer never fully pins new code that it must compile against (such as an import or type). The consumer does not have that code until merge.
-4. Pass each task group and the acceptance baseline. Follow the exact-check-argv rule in `Role resources` in `<package>/references/dispatch.md`. In each worker's validation argv, include task-named step checks and the formatter and linter checks that close-out and review enforce on the worker's changed files. Use `Necessary live checks` in `<package>/references/checks.md` for both step checks and final live acceptance.
-5. After rate limiting, retain successful results. Retry only failed or incomplete workstreams. For a wrong pin, stop the affected workstream, report the contract correction, and derive the corrected pin from the code before resuming.
-6. Apply artifact edits within the change directory as the schema directs. Tick only completed tasks. Pause for questions or blockers. Resume the same change after the answer.
+1. Run `<package>/skills/spec-flow/scripts/spec-step.py start --change <name> --run-dir <run-dir> --harness <harness> [--project-input '<json>']` to initialize durable `spec_state.py`, collect cached repo facts (`repo-facts.py`), build context packs, and render `<run-dir>/workstream-prompt.md` (`pre_verified_by_engine: true`).
+2. Use one `worker` for each independent workstream, not for each task. `start` renders one prompt and one handback path (`<run-dir>/task-handback.json`) for all pending tasks. For one workstream, dispatch that prompt unchanged. For more than one workstream, give each worker its task group and a separate handback path (for example `<run-dir>/task-handback-<workstream>.json`).
+3. Just before dispatch, read the producing code once: the entities, serializer groups, and DTO field shapes that consumers use. Pin each contract's field names, types, nullability, and id kinds from the code in each consumer's prompt.
+4. Dispatch in one wave the workstreams whose mutual dependencies are fully pinned, not in dependency order. If the current code cannot pin a dependency, run the producer first. With isolated workers, a consumer never fully pins new code that it must compile against (such as an import or type). The consumer does not have that code until merge.
+5. Pass each task group and the acceptance baseline. Follow the exact-check-argv rule in `Role resources` in `<package>/references/dispatch.md`. In each worker's validation argv, include task-named step checks and the formatter and linter checks that close-out and review enforce on the worker's changed files. Use `Necessary live checks` in `<package>/references/live-and-lockfile-checks.md` for both step checks and final live acceptance.
+6. After rate limiting, retain successful results. Retry only failed or incomplete workstreams. For a wrong pin, stop the affected workstream, report the contract correction, and derive the corrected pin from the code before resuming.
+7. Run `<package>/skills/spec-flow/scripts/spec-step.py finish --change <name> --run-dir <run-dir> --task <id> --handback <json-or-@file> [--verify-regression]` after each completed task to run `style-gate.py --autofix`, run `<package>/scripts/verify-regression.py` when `--verify-regression` is active (blocking `decorative_tests` before it records completion), record durable task and check state, tick `- [ ] <id>` to `- [x] <id>` mechanically, and return `streaming_review_ready`. When `streaming_review_ready` is not empty, follow `Streaming review` in `<package>/references/closeout.md`. Each task id that `start` reports is valid for `--task`, also a synthetic `t<n>` id for an unnumbered task. Each handback check needs `argv`, an integer `exit_status`, and `log_path`. A rerun of `start` keeps the recorded task and check state. Pause for questions or blockers. Resume the same change after the answer.
 
 ### 2. Run wrap-up with initial verification
 
-Follow `<package>/skills/wrap-up/SKILL.md` with `--no-commit`. Scope it to this change's implementation and artifact edits. Include edits from before this run only if they belong to the change and ownership is clear. Use unrelated work only as context.
+Run `<package>/skills/spec-flow/scripts/spec-step.py wrapup-prep --change <name> --run-dir <run-dir> --harness <harness> --run-start [--async-checks] [--auto-checks] [--verify-regression]` to merge step style-gate reports and launch `<package>/scripts/flow.py start --no-commit` with this change's implementation and artifact paths, agreed acceptance baseline, and recorded passing step checks. `--verify-regression` passes the same flag to `flow.py start`. Follow `<package>/skills/wrap-up/SKILL.md` with `--no-commit` from that prepared run. Include edits from before this run only if they belong to the change and ownership is clear. Use unrelated work only as context.
 
 - Give wrap-up the caller verification duty and agreed acceptance baseline. Use its fused initial round for verification as specified in `Inspection groups and gates` in `<package>/references/closeout.md`. If wrap-up edits code after Round 1, attach that duty to its post-fix verification round. Do not verify separately before wrap-up.
-- Give wrap-up the exact final live acceptance commands and their readiness records for the final gate. Carry step-check results separately as evidence. Follow `Necessary live checks` in `<package>/references/checks.md`.
+- Give wrap-up the exact final live acceptance commands (`--check` or `run-check.py` after fixes) and their readiness records for the final gate. Carry step-check results separately as evidence (`--check-results`). Follow `Necessary live checks` in `<package>/references/live-and-lockfile-checks.md`.
 - List the loaded references in the dispatch prompt: `references already loaded in this conversation, unchanged since load: <paths>`. Follow the inheritance rule in `Package resources` in `<package>/references/dispatch.md`.
 - Follow `Run` step 1 in `<package>/references/closeout.md` for review dispatch waves and rate-limit fallback.
 
-Before continuing, confirm complete file coverage. Confirm a complete acceptance checklist with all affected criteria met against the agreed OpenSpec baseline. Include post-fix verification if wrap-up edited code after Round 1. Confirm passing available checks. A final style gap that wrap-up reports as a limitation does not make coverage incomplete. If you cannot confirm one of them, stop. Stop for any unresolved or declined Critical or Major finding or unresolved or declined code-design finding.
+Before continuing, confirm complete file coverage. Confirm a complete acceptance checklist with all affected criteria met against the agreed OpenSpec baseline. Include post-fix verification if wrap-up edited code after Round 1. A reported `verification_skipped` limitation with the reason `mechanical-only, AST-equal` counts as the post-fix verification for that fix delta. Confirm passing available checks. A final style gap that wrap-up reports as a limitation does not make coverage incomplete. If you cannot confirm one of them, stop. Stop for any unresolved or declined Critical or Major finding or unresolved or declined code-design finding.
 
 ### 3. Rerun verification only if needed
 
-Skip the standalone `openspec-verify-change` rerun only when both conditions hold. First, `wrap-up` left the active change directory under `openspec/` untouched after Round 1. Second, it completed post-fix verification with all affected criteria met against the agreed OpenSpec baseline. Rerun standalone `openspec-verify-change` against that baseline only if `wrap-up` edited any file in the change directory after Round 1. Rerun it also if `wrap-up` left an OpenSpec artifact check unverified. Check the implementation against the change's artifacts. Do not repeat a completed review or verification pass if its scope and inputs have not changed.
+Skip the standalone `openspec-verify-change` rerun only when both conditions hold. First, `wrap-up` left the active change directory under `openspec/` untouched after Round 1. Second, it completed post-fix verification with all affected criteria met against the agreed OpenSpec baseline. A reported `verification_skipped` limitation with the reason `mechanical-only, AST-equal` counts as that post-fix verification. Rerun standalone `openspec-verify-change` against that baseline only if `wrap-up` edited any file in the change directory after Round 1. Rerun it also if `wrap-up` left an OpenSpec artifact check unverified. Check the implementation against the change's artifacts. Do not repeat a completed review or verification pass if its scope and inputs have not changed.
 
 1. If the rerun reports a critical issue (a blocking result), do one correction round. Resolve supported code or artifact issues within scope. Use the project schema. If a requirement needs a user decision, pause.
 2. If that round changes files, run the linters and tests on those files before the verification rerun. Filter the correction round's changed file list to paths on disk that pass `os.path.lexists` (omit deleted or renamed-away paths). If paths remain, write them as a JSON array file outside the worktree and run the style gate as specified in `Pre-round style gate` in `<package>/references/closeout.md`. Skip `style-gate.py` when zero paths remain. Put reports, logs, and `TMPDIR` in wrap-up's run artifacts directory if it still exists. If not, use a new `mktemp -d` directory outside the worktree. Select, run, and reuse checks as specified in `Selection`, `Execution`, and `Reuse within a run` in `<package>/references/checks.md`. Fix failures through `worker` in the same correction round. Stop if you cannot fix a failure in scope. Do not start a new review round.

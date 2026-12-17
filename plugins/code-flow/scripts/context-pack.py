@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import sys
+import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -26,10 +29,37 @@ MIN_TRUNCATED_SECTION_BYTES = 40
 SIGNAL_MATCH_WEIGHT = 10
 CORE_HEADING_WEIGHT = 2
 TRUNCATED = '... truncated'
+STOP_CALLER_SYMBOLS = frozenset(
+    {'main', 'run', 'init', 'get', 'set', 'test', 'setup', 'teardown', 'close', 'open'}
+)
 
 SIGNAL_PATTERNS = {
-    'async': ('async ', 'await ', 'goroutine', 'go func', 'threading', 'Promise'),
-    'sql': ('SELECT ', 'INSERT ', 'UPDATE ', 'sqlalchemy', 'Doctrine', 'database/sql'),
+    'async': (
+        'async ',
+        'await ',
+        'goroutine',
+        'go func',
+        'threading',
+        'Promise',
+        'suspend ',
+        'Dispatchers.',
+        'GlobalScope',
+        'CompletableFuture',
+        'StructuredTaskScope',
+    ),
+    'sql': (
+        'SELECT ',
+        'INSERT ',
+        'UPDATE ',
+        'sqlalchemy',
+        'Doctrine',
+        'database/sql',
+        '@Query',
+        '@Entity',
+        'JdbcTemplate',
+        'createNativeQuery',
+        'PreparedStatement',
+    ),
     'http': (
         'fetch(',
         'http.',
@@ -39,6 +69,10 @@ SIGNAL_PATTERNS = {
         'FastAPI',
         'Flask',
         'express',
+        '@RestController',
+        '@RequestMapping',
+        'RestTemplate',
+        'WebClient',
     ),
     'security': (
         'subprocess',
@@ -49,15 +83,58 @@ SIGNAL_PATTERNS = {
         'dangerouslySetInnerHTML',
         'pickle',
         'yaml.load',
+        'ObjectInputStream',
+        'XMLDecoder',
+        'ProcessBuilder',
+        'enableDefaultTyping',
+        'activateDefaultTyping',
     ),
-    'errors': ('except', 'try:', 'catch', 'if err != nil', 'panic('),
+    'errors': (
+        'except',
+        'try:',
+        'catch',
+        'if err != nil',
+        'panic(',
+        'InterruptedException',
+        'CancellationException',
+    ),
     'state': ('useState', 'useEffect', 'ref(', 'reactive('),
 }
 
 SIGNAL_SECTION_KEYWORDS = {
-    'async': ('async', 'await', 'concurren', 'goroutine', 'race', 'promise', 'context'),
-    'sql': ('sql', 'query', 'n+1', 'transaction', 'doctrine', 'database', 'migration'),
-    'http': ('http', 'api', 'route', 'controller', 'request', 'response', 'endpoint'),
+    'async': (
+        'async',
+        'await',
+        'concurren',
+        'goroutine',
+        'race',
+        'promise',
+        'context',
+        'coroutine',
+        'dispatcher',
+    ),
+    'sql': (
+        'sql',
+        'query',
+        'n+1',
+        'transaction',
+        'doctrine',
+        'database',
+        'migration',
+        'jpa',
+        'entity',
+        'spring',
+    ),
+    'http': (
+        'http',
+        'api',
+        'route',
+        'controller',
+        'request',
+        'response',
+        'endpoint',
+        'spring',
+    ),
     'security': (
         'security',
         'inject',
@@ -67,8 +144,21 @@ SIGNAL_SECTION_KEYWORDS = {
         'command',
         'secret',
         'input',
+        'deserializ',
+        'xxe',
     ),
-    'errors': ('error', 'except', 'panic', 'failure', 'retry', 'cleanup', 'resource'),
+    'errors': (
+        'error',
+        'except',
+        'panic',
+        'failure',
+        'retry',
+        'cleanup',
+        'resource',
+        'exception',
+        'interrupted',
+        'cancellation',
+    ),
     'state': ('state', 'hook', 'effect', 'render', 'memo', 'reactive', 'component'),
 }
 
@@ -91,6 +181,10 @@ DECLARATION_PATTERNS = {
         r'^func\s+(?:\([^)]*\)\s*)?(?P<name>[A-Za-z_]\w*)\s*\(',
         r'^(?:type|var|const)\s+(?P<name>[A-Za-z_]\w*)\b',
     ),
+    '.java': (
+        r'^\s*(?:(?:public|protected|private|abstract|final|sealed|non-sealed|static)\s+)*(?:class|interface|record|enum)\s+(?P<name>[A-Za-z_]\w*)\b',
+        r'^\s+(?:@\w+(?:\([^)]*\))?\s+)*(?:public|protected|private)\s+(?:(?:static|final|synchronized|default|abstract)\s+)*(?:<[^>]+>\s+)?(?:[\w.?\[\]]+(?:<[^()=;]*>)?(?:\[\])*\s+)?(?P<name>[A-Za-z_]\w*)\s*\(',
+    ),
     '.md': (r'^#{1,6}\s+(?P<name>\S(?:.*?\S)?)(?:\s+#+)?\s*$',),
     '.py': (
         r'^(?:async\s+)?def\s+(?P<name>[A-Za-z_]\w*)\s*\(',
@@ -111,6 +205,12 @@ DECLARATION_PATTERNS = {
         r'^(?P<name>[A-Za-z_]\w*)\s*=',
     ),
 }
+KOTLIN_DECLARATIONS = (
+    r'^\s*(?:(?:public|internal|private|protected|abstract|open|final|sealed|data|value|inner|enum|annotation)\s+)*(?:class|interface|object)\s+(?P<name>[A-Za-z_]\w*)\b',
+    r'^\s*(?:(?:public|internal|private|protected|override|open|final|abstract|suspend|inline|tailrec|operator|infix|external)\s+)*fun\s+(?:<[^>]+>\s+)?(?:[\w.]+(?:<[^()=]*>)?\??\.)?(?P<name>[A-Za-z_]\w*)\s*\(',
+)
+DECLARATION_PATTERNS['.kt'] = KOTLIN_DECLARATIONS
+DECLARATION_PATTERNS['.kts'] = KOTLIN_DECLARATIONS
 TYPESCRIPT_DECLARATIONS = (
     r'^(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+(?P<name>[A-Za-z_]\w*)',
     r'^(?:export\s+)?(?:abstract\s+)?class\s+(?P<name>[A-Za-z_]\w*)\b',
@@ -127,6 +227,8 @@ IMPORT_PATTERNS = {
         r'^import\s+(?:\w+\s+)?"(?P<module>[^"]+)"',
         r'^\s*(?:[._\w]+\s+)?"(?P<module>[^"]+)"',
     ),
+    '.java': (r'^import\s+(?:static\s+)?(?P<module>[\w.*]+)\s*;',),
+    '.kt': (r'^import\s+(?P<module>[\w.*]+)',),
     '.md': (),
     '.py': (r'^import\s+(?P<module>[\w.]+)', r'^from\s+(?P<module>[\w.]+)\s+import\b'),
     '.php': (
@@ -144,6 +246,7 @@ TYPESCRIPT_IMPORTS = (
 for extension in TYPESCRIPT_EXTENSIONS:
     IMPORT_PATTERNS[extension] = TYPESCRIPT_IMPORTS
 IMPORT_PATTERNS['.bash'] = IMPORT_PATTERNS['.sh']
+IMPORT_PATTERNS['.kts'] = IMPORT_PATTERNS['.kt']
 
 
 class Parser(argparse.ArgumentParser):
@@ -175,8 +278,112 @@ def imports(lines, patterns):
     return modules
 
 
+def _match_test_candidates(relpath, contexts):
+    if not repository.is_test_path(relpath):
+        return
+    basename = os.path.basename(relpath)
+    base_stem = Path(basename).stem
+    for context in contexts.values():
+        stem = context['stem']
+        if stem == base_stem or stem in basename:
+            context['candidates'].append(relpath)
+
+
+def _git_grep_callers_and_tests(root, contexts, all_names):
+    """Use git grep and git ls-files for O(hits) caller and test discovery."""
+    if not os.path.exists(os.path.join(root, '.git')):
+        return False
+    try:
+        ls_proc = subprocess.run(
+            [
+                'git',
+                '-C',
+                str(root),
+                'ls-files',
+                '--cached',
+                '--others',
+                '--exclude-standard',
+                '-z',
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if ls_proc.returncode != 0:
+        return False
+    repo_files = [os.fsdecode(part) for part in ls_proc.stdout.split(b'\0') if part]
+    repo_file_set = {
+        relpath
+        for relpath in repo_files
+        if not any(
+            part in repository.EXCLUDED_DIRECTORY_NAMES
+            for part in relpath.split('/')[:-1]
+        )
+    }
+    for relpath in sorted(repo_file_set):
+        _match_test_candidates(relpath, contexts)
+
+    search_names = [
+        name
+        for name in all_names
+        if len(name) >= 2 and name.lower() not in STOP_CALLER_SYMBOLS
+    ]
+    if not search_names:
+        return True
+
+    batch_size = 40
+    for start in range(0, len(search_names), batch_size):
+        batch = search_names[start : start + batch_size]
+        cmd = [
+            'git',
+            '-C',
+            str(root),
+            'grep',
+            '-n',
+            '-I',
+            '-F',
+            '-w',
+            '--untracked',
+            '--exclude-standard',
+        ]
+        for name in batch:
+            cmd.extend(['-e', name])
+        try:
+            proc = subprocess.run(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=10,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        if proc.returncode not in (0, 1):
+            return False
+        if proc.returncode == 1 or not proc.stdout:
+            continue
+        batch_regex = re.compile(
+            r'\b(?:' + '|'.join(re.escape(n) for n in batch) + r')\b'
+        )
+        for raw_line in os.fsdecode(proc.stdout).splitlines():
+            parts = raw_line.split(':', 2)
+            if len(parts) < 3:
+                continue
+            relpath, line_no, text = parts
+            if relpath not in repo_file_set:
+                continue
+            for name in {m.group() for m in batch_regex.finditer(text)}:
+                for relative, context in contexts.items():
+                    if relpath != relative and name in context['hits']:
+                        context['hits'][name].append(f'{relpath}:{line_no}')
+    return True
+
+
 def related_contexts(root, analyses):
     contexts = {}
+    all_names = []
+    seen_names = set()
     for entry, _ in analyses:
         if not entry['supported']:
             continue
@@ -184,6 +391,10 @@ def related_contexts(root, analyses):
         unique_names = list(
             dict.fromkeys(symbol['name'] for symbol in entry['outline'])
         )
+        for name in unique_names:
+            if name not in seen_names:
+                seen_names.add(name)
+                all_names.append(name)
         pattern = (
             re.compile(
                 r'\b(?:' + '|'.join(re.escape(name) for name in unique_names) + r')\b'
@@ -199,20 +410,16 @@ def related_contexts(root, analyses):
         }
     if not contexts:
         return contexts
-    for relpath, lines in repository.iter_text_lines(root):
-        basename = os.path.basename(relpath)
-        base_stem = Path(basename).stem
-        is_test = repository.is_test_path(relpath)
-        for relative, context in contexts.items():
-            stem = context['stem']
-            if is_test and (stem == base_stem or stem in basename):
-                context['candidates'].append(relpath)
-            pattern = context['pattern']
-            if pattern is None or relpath == relative:
-                continue
-            for number, line in enumerate(lines, start=1):
-                for name in {match.group() for match in pattern.finditer(line)}:
-                    context['hits'][name].append(f'{relpath}:{number}')
+    if not _git_grep_callers_and_tests(root, contexts, all_names):
+        for relpath, lines in repository.iter_text_lines(root):
+            _match_test_candidates(relpath, contexts)
+            for relative, context in contexts.items():
+                pattern = context['pattern']
+                if pattern is None or relpath == relative:
+                    continue
+                for number, line in enumerate(lines, start=1):
+                    for name in {match.group() for match in pattern.finditer(line)}:
+                        context['hits'][name].append(f'{relpath}:{number}')
     return {
         relative: (context['hits'], context['candidates'])
         for relative, context in contexts.items()
@@ -315,6 +522,14 @@ def recommend_standards(relative_paths, standards_dir):
         elif ext == '.go':
             reasons.setdefault('golang.md', 'Go source files in scope')
         elif (
+            ext in ('.java', '.kt', '.kts')
+            or name == 'pom.xml'
+            or name.startswith('build.gradle')
+        ):
+            reasons.setdefault(
+                'jvm.md', 'Java or Kotlin source or build files in scope'
+            )
+        elif (
             ext in TYPESCRIPT_EXTENSIONS
             or ext in ('.vue', '.svelte')
             or name == 'package.json'
@@ -340,6 +555,9 @@ def recommend_standards(relative_paths, standards_dir):
         if ext in (
             '.py',
             '.go',
+            '.java',
+            '.kt',
+            '.kts',
             '.php',
             '.sh',
             '.bash',
@@ -422,16 +640,35 @@ def _section_priority(heading, body, signals):
     return score
 
 
+def _load_rules_index(base_dir):
+    index_path = base_dir / 'rules-index.json'
+    if not index_path.is_file():
+        return {}
+    try:
+        data = json.loads(index_path.read_text(encoding='utf-8'))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def slice_standards(standards_dir, selected_standards, signals, max_bytes):
     candidates = []
     base_dir = Path(standards_dir)
+    rules_index = _load_rules_index(base_dir)
     for standard_index, standard_name in enumerate(selected_standards):
         standard_path = base_dir / standard_name
         if not standard_path.is_file():
             continue
+        indexed_by_heading = {
+            item['heading']: item.get('rule_ids') or []
+            for item in rules_index.get(standard_name, [])
+            if isinstance(item, dict) and 'heading' in item
+        }
         text = standard_path.read_text(encoding='utf-8', errors='replace')
         for section_index, (heading, body) in enumerate(parse_sections(text)):
             score = _section_priority(heading, body, signals)
+            if indexed_by_heading.get(heading):
+                score += 1
             candidates.append(
                 (score, standard_index, section_index, standard_name, heading, body)
             )
@@ -618,6 +855,111 @@ def _canonical_repo_path(root, raw_path):
     return Path(os.path.relpath(normalized, root)).as_posix()
 
 
+def _file_or_link_digest(path):
+    target = Path(path)
+    if os.path.islink(target):
+        return hashlib.sha256(os.fsencode(os.readlink(target))).hexdigest()
+    return hashlib.sha256(target.read_bytes()).hexdigest()
+
+
+def _pack_cache_path(cache_dir, root, relative_paths, args):
+    if not (Path(root) / '.git').exists():
+        return None
+    try:
+        head_proc = subprocess.run(
+            ['git', '-C', str(root), 'rev-parse', '--verify', 'HEAD'],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=5,
+        )
+        head_sha = (
+            head_proc.stdout.decode('utf-8', errors='replace').strip()
+            if head_proc.returncode == 0
+            else 'UNBORN'
+        )
+        status_proc = subprocess.run(
+            ['git', '-C', str(root), 'status', '--porcelain=v1', '-z', '-uall'],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if status_proc.returncode != 0:
+        return None
+    index_path = args.standards_dir / 'rules-index.json'
+    rules_index_sha = (
+        _file_or_link_digest(index_path) if index_path.is_file() else 'NONE'
+    )
+    standards_dir_resolved = None
+    standards_digests = []
+    if args.include_standards or args.slice_standards:
+        std_dir = Path(os.path.realpath(args.standards_dir))
+        standards_dir_resolved = str(std_dir)
+        if std_dir.is_dir():
+            for md_path in sorted(std_dir.glob('*.md'), key=lambda item: item.name):
+                if md_path.is_file():
+                    try:
+                        standards_digests.append(
+                            [
+                                md_path.name,
+                                hashlib.sha256(md_path.read_bytes()).hexdigest(),
+                            ]
+                        )
+                    except OSError:
+                        return None
+    dirty_tokens = status_proc.stdout.split(b'\0')
+    dirty_hashes = {}
+    for entry in dirty_tokens:
+        if len(entry) >= 4:
+            rel = os.fsdecode(entry[3:])
+            candidate = Path(root) / rel
+            if os.path.lexists(candidate):
+                try:
+                    dirty_hashes[rel] = _file_or_link_digest(candidate)
+                except OSError:
+                    dirty_hashes[rel] = 'UNREADABLE'
+    scope_hashes = {}
+    for rel in sorted(set(relative_paths)):
+        candidate = Path(root) / rel
+        if os.path.lexists(candidate):
+            try:
+                scope_hashes[rel] = _file_or_link_digest(candidate)
+            except OSError:
+                return None
+    payload = {
+        'root': str(root),
+        'head': head_sha,
+        'status_sha': hashlib.sha256(status_proc.stdout).hexdigest(),
+        'dirty_hashes': dirty_hashes,
+        'scope_hashes': scope_hashes,
+        'rules_index_sha': rules_index_sha,
+        'standards_dir': standards_dir_resolved,
+        'standards_digests': standards_digests,
+        'format': args.format,
+        'include_standards': bool(args.include_standards),
+        'slice_standards': bool(args.slice_standards),
+        'max_standard_bytes': args.max_standard_bytes,
+    }
+    key = hashlib.sha256(
+        json.dumps(payload, ensure_ascii=True, sort_keys=True).encode('utf-8')
+    ).hexdigest()
+    return cache_dir / f'{key}.out'
+
+
+def _write_pack_cache(cache_path, content):
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix='.tmp-', suffix='.out', dir=str(cache_path.parent)
+        )
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            handle.write(content)
+        os.replace(tmp_name, cache_path)
+    except OSError:
+        pass
+
+
 def main():
     started = time.monotonic()
     status = 'fail'
@@ -651,6 +993,8 @@ def main():
         type=Path,
         default=Path(__file__).resolve().parents[1] / 'standards',
     )
+    parser.add_argument('--cache-dir', type=Path)
+    parser.add_argument('--no-cache', action='store_true')
     parser.add_argument('files', nargs='*')
     try:
         try:
@@ -675,6 +1019,24 @@ def main():
             if not raw_paths:
                 raise ValueError('no files given')
             relative_paths = [_canonical_repo_path(root, path) for path in raw_paths]
+
+            cache_path = None
+            if not args.no_cache:
+                raw_cache = args.cache_dir or os.environ.get(
+                    'AGENTS_CONTEXT_PACK_CACHE_DIR'
+                )
+                if raw_cache:
+                    cache_path = _pack_cache_path(
+                        Path(raw_cache), root, relative_paths, args
+                    )
+            if cache_path is not None and cache_path.is_file():
+                try:
+                    sys.stdout.write(cache_path.read_text(encoding='utf-8'))
+                    status = 'ok'
+                    return 0
+                except OSError:
+                    pass
+
             result = {
                 'repository': root,
                 'files': analyze_files(root, relative_paths),
@@ -695,6 +1057,8 @@ def main():
                 if args.format == 'json'
                 else render_text(result)
             )
+            if cache_path is not None:
+                _write_pack_cache(cache_path, output)
         except SystemExit as exit_request:
             status = 'ok' if not exit_request.code else 'fail'
             raise

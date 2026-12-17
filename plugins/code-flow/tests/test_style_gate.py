@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -1668,6 +1669,215 @@ class StyleGateTests(unittest.TestCase):
                 fp_code, fp_report = self.cli('--fingerprint', '--repo', self.repo)
                 self.assertEqual(fp_code, 2)
                 self.assertIn('error', fp_report)
+
+    def test_cache_dir_reuses_clean_file_and_invalidates_on_change(self):
+        counter = self.directory / 'ruff-calls.log'
+        self.stub(
+            'ruff',
+            f'printf "%s\\n" "$*" >> "{counter}"\nexit 0',
+        )
+        self.write('a.py', 'x = 1\n')
+        self.write('b.py', 'y = 2\n')
+        cache_dir = self.directory / 'gate-cache'
+
+        code1, report1 = self.cli(
+            '--repo', self.repo, '--cache-dir', cache_dir, 'a.py', 'b.py'
+        )
+        self.assertEqual(code1, 0)
+        self.assertEqual(len(report1['files']), 2)
+        first_calls = len(counter.read_text().splitlines())
+        self.assertEqual(first_calls, 2)
+
+        code2, report2 = self.cli(
+            '--repo', self.repo, '--cache-dir', cache_dir, 'a.py', 'b.py'
+        )
+        self.assertEqual(code2, 0)
+        self.assertEqual(len(counter.read_text().splitlines()), first_calls)
+        self.assertFalse(any(f['mutated'] for f in report2['files']))
+
+        self.write('a.py', 'x = 10\n')
+        code3, _ = self.cli(
+            '--repo', self.repo, '--cache-dir', cache_dir, 'a.py', 'b.py'
+        )
+        self.assertEqual(code3, 0)
+        lines = counter.read_text().splitlines()
+        self.assertEqual(len(lines), first_calls + 1)
+        self.assertIn('a.py', lines[-1])
+
+    def test_merge_reuses_verified_step_reports_and_reruns_stale_or_missing(self):
+        counter = self.directory / 'merge-ruff-calls.log'
+        self.stub(
+            'ruff',
+            f'printf "%s\\n" "$*" >> "{counter}"\nexit 0',
+        )
+        self.write('a.py', 'a = 1\n')
+        self.write('b.py', 'b = 1\n')
+        self.write('c.py', 'c = 1\n')
+
+        c1, r1 = self.cli('--repo', self.repo, 'a.py')
+        self.assertEqual(c1, 0)
+        c2, r2 = self.cli('--repo', self.repo, 'b.py')
+        self.assertEqual(c2, 0)
+        step1 = self.directory / 'step1.json'
+        step2 = self.directory / 'step2.json'
+        step1.write_text(json.dumps(r1))
+        step2.write_text(json.dumps(r2))
+
+        self.write('b.py', 'b = 2\n')
+        (self.repo / 'c.py').unlink()
+        files_json = self.directory / 'plan-files.json'
+        files_json.write_text(json.dumps(['a.py', 'b.py', 'c.py']))
+        output_json = self.directory / 'wrapup-style-gate.json'
+        counter.write_text('')
+
+        code, merged = self.cli(
+            'merge',
+            '--repo',
+            self.repo,
+            '--files-from',
+            files_json,
+            '--cache-dir',
+            self.directory / 'merge-cache',
+            '--output',
+            output_json,
+            step1,
+            step2,
+        )
+        self.assertEqual(code, 0)
+        self.assertTrue(output_json.is_file())
+        self.assertEqual([item['path'] for item in merged['files']], ['a.py', 'b.py'])
+        calls = counter.read_text().splitlines()
+        self.assertEqual(len(calls), 1)
+        self.assertIn('b.py', calls[0])
+
+    def test_merge_skips_output_when_no_existing_files(self):
+        files_json = self.directory / 'empty-files.json'
+        files_json.write_text(json.dumps(['missing.py']))
+        output_json = self.directory / 'should-not-exist.json'
+        code, merged = self.cli(
+            'merge',
+            '--repo',
+            self.repo,
+            '--files-from',
+            files_json,
+            '--output',
+            output_json,
+        )
+        self.assertEqual(code, 0)
+        self.assertTrue(merged['skipped'])
+        self.assertEqual(merged['files'], [])
+        self.assertFalse(output_json.exists())
+
+    def test_batch_lint_runs_single_process_for_clean_files(self):
+        eslint_log = self.directory / 'eslint-batch.log'
+        ruff_log = self.directory / 'ruff-batch.log'
+        self.stub('prettier', 'exit 0')
+        self.stub('eslint', f'printf "%s\\n" "$*" >> "{eslint_log}"\nexit 0')
+        self.stub('ruff', f'printf "%s\\n" "$*" >> "{ruff_log}"\nexit 0')
+        files = []
+        for idx in range(8):
+            js = f'js{idx}.js'
+            py = f'py{idx}.py'
+            self.write(js, 'const x = 1;\n')
+            self.write(py, 'x = 1\n')
+            files.extend([js, py])
+        code, report = self.cli('--repo', self.repo, *files)
+        self.assertEqual(code, 0, report)
+        self.assertEqual(len(eslint_log.read_text().splitlines()), 1)
+        self.assertEqual(len(ruff_log.read_text().splitlines()), 1)
+
+    def test_batch_lint_falls_back_to_per_file_on_failure(self):
+        ruff_log = self.directory / 'ruff-fallback.log'
+        self.stub(
+            'ruff',
+            f'printf "%s\\n" "$*" >> "{ruff_log}"\n'
+            'for arg in "$@"; do case "$arg" in *bad.py) echo "$arg:1: E501"; exit 1;; esac; done\n'
+            'exit 0',
+        )
+        names = [f'ok{idx}.py' for idx in range(7)] + ['bad.py']
+        for name in names:
+            self.write(name, 'x = 1\n')
+        code, report = self.cli('--repo', self.repo, *names)
+        self.assertEqual(code, 1)
+        by_path = {f['path']: f for f in report['files']}
+        for ok_name in names[:-1]:
+            self.assertIsNone(by_path[ok_name]['tools'][0]['diagnostics'])
+        self.assertIn('E501', by_path['bad.py']['tools'][0]['diagnostics'])
+        # 1 failed batch + 8 isolated fallback calls
+        self.assertEqual(len(ruff_log.read_text().splitlines()), 9)
+
+    def test_batch_write_formatter_runs_single_process_at_threshold(self):
+        prettier_log = self.directory / 'prettier-batch.log'
+        self.stub('eslint', 'exit 0')
+        self.stub(
+            'prettier',
+            f'printf "%s\\n" "$*" >> "{prettier_log}"\n'
+            'shift; for arg in "$@"; do printf "formatted\\n" > "$arg"; done',
+        )
+        files = []
+        for idx in range(8):
+            name = f'm{idx}.js'
+            self.write(name, 'raw\n')
+            files.append(name)
+        code, report = self.cli('--repo', self.repo, *files)
+        self.assertEqual(code, 0, report)
+        self.assertEqual(len(prettier_log.read_text().splitlines()), 1)
+        self.assertTrue(all(f['mutated'] for f in report['files']))
+
+    def test_autofix_runs_ruff_fix_and_check_only_skips_autofix(self):
+        self.write('ruff.toml', 'line-length = 88\n')
+        target = self.write('fixme.py', 'import unused\nx = 1\n')
+        log = self.directory / 'ruff-autofix.log'
+        self.stub(
+            'ruff',
+            f'printf "%s\\n" "$*" >> "{log}"\n'
+            'if [ "$1" = "check" ] && [ "$2" = "--fix" ]; then\n'
+            '  for arg in "$@"; do case "$arg" in *.py) printf "x = 1\\n" > "$arg";; esac; done\n'
+            '  exit 0\n'
+            'fi\n'
+            'exit 0',
+        )
+        code_ro, report_ro = self.cli(
+            '--autofix', '--check-only', '--repo', self.repo, 'fixme.py'
+        )
+        self.assertEqual(code_ro, 0, report_ro)
+        self.assertEqual(target.read_text(encoding='utf-8'), 'import unused\nx = 1\n')
+        self.assertFalse(report_ro['files'][0]['mutated'])
+
+        code_fix, report_fix = self.cli('--autofix', '--repo', self.repo, 'fixme.py')
+        self.assertEqual(code_fix, 0, report_fix)
+        self.assertEqual(target.read_text(encoding='utf-8'), 'x = 1\n')
+        self.assertTrue(report_fix['mutated'])
+        self.assertTrue(report_fix['files'][0]['mutated'])
+        self.assertIn('check --fix', log.read_text(encoding='utf-8'))
+        self.assertEqual(report_fix['autofix']['exit_status'], 0)
+        self.assertFalse(report_fix['autofix']['timed_out'])
+        self.assertEqual(report_fix['autofix']['argv'][0], str(self.bin / 'ruff'))
+        self.assertEqual(report_fix['autofix']['mutated'], ['fixme.py'])
+        self.assertNotIn('autofix', report_ro)
+
+    def test_autofix_timeout_is_reported_and_partial_edits_are_detected(self):
+        self.write('ruff.toml', 'line-length = 88\n')
+        target = self.write('slow.py', 'import unused\nx = 1\n')
+        self.stub(
+            'ruff',
+            'if [ "$1" = "check" ] && [ "$2" = "--fix" ]; then\n'
+            '  for arg in "$@"; do case "$arg" in *.py) printf "x = 1\\n" > "$arg";; esac; done\n'
+            '  exec /bin/sleep 30\n'
+            'fi\n'
+            'exit 0',
+        )
+        self.use_stub_path()
+        started = time.monotonic()
+        report = self.module.run_gate(
+            self.repo, [target], deadline_seconds=4, autofix=True
+        )
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertTrue(report['autofix']['timed_out'])
+        self.assertIsNone(report['autofix']['exit_status'])
+        self.assertLessEqual(report['autofix']['budget_seconds'], 1.0)
+        self.assertEqual(report['autofix']['mutated'], ['slow.py'])
+        self.assertTrue(report['mutated'])
 
 
 if __name__ == '__main__':

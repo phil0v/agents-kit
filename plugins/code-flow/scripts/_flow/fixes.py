@@ -1,30 +1,67 @@
+import argparse
+import math
 import os
 from pathlib import Path
+import time
 
 from .manifest_core import load_json_arg
 from .state import (
     DEFAULT_CLOSEOUT_MODE,
     _apply_added_paths,
+    _cleanup_worktree_if_active,
     _closed_rounds,
-    _fix_base_links_path,
     _load_dispositions,
+    _merge_check_results,
     _next_flow,
     _next_run_check,
+    _normalize_added_arg,
     _normalize_repo_path,
     _read_json,
     _record_last_action,
     _state_paths,
     _write_json,
+    auto_check_signals,
+    check_started_after,
+    execute_check_specs,
+    load_fix_base_links,
+    select_auto_checks,
     sha256_file,
 )
 
 VALID_CLASSIFICATIONS = frozenset({'mechanical', 'semantic'})
+_SNIPPET_CONTEXT_LINES = 15
+_SNIPPET_MAX_CHARS = 2048
 
 
 def _normalized_text(value):
     if not isinstance(value, str):
         return ''
     return value.strip()
+
+
+def _extract_code_snippet(repo_root, rel_path, line):
+    if not repo_root or not rel_path or isinstance(line, bool):
+        return None
+    try:
+        line_num = int(line)
+    except (TypeError, ValueError):
+        return None
+    if line_num < 1:
+        return None
+    repo_real = Path(repo_root).resolve()
+    target = (repo_real / rel_path).resolve()
+    if not target.is_relative_to(repo_real) or not target.is_file():
+        return None
+    try:
+        lines = target.read_text(encoding='utf-8', errors='replace').splitlines()
+    except OSError:
+        return None
+    if not lines or line_num > len(lines):
+        return None
+    start = max(1, line_num - _SNIPPET_CONTEXT_LINES)
+    end = min(len(lines), line_num + _SNIPPET_CONTEXT_LINES)
+    rendered = '\n'.join(f'{num}: {lines[num - 1]}' for num in range(start, end + 1))
+    return rendered[:_SNIPPET_MAX_CHARS]
 
 
 def _link_finding_groups(findings):
@@ -54,13 +91,23 @@ def _link_finding_groups(findings):
     return [find(index) for index in range(len(findings))]
 
 
-def _partition_worker_batches(findings):
+def _partition_worker_batches(findings, repo_root=None):
     if not findings:
         return []
-    roots = _link_finding_groups(findings)
+    enriched = []
+    for item in findings:
+        if repo_root is not None and item.get('verified', True):
+            snippet = _extract_code_snippet(
+                repo_root, _normalized_text(item.get('file')), item.get('line')
+            )
+            if snippet is not None:
+                item = {**item, 'snippet': snippet}
+        enriched.append(item)
+
+    roots = _link_finding_groups(enriched)
     grouped_findings = {}
     grouped_files = {}
-    for root, finding in zip(roots, findings):
+    for root, finding in zip(roots, enriched):
         grouped_findings.setdefault(root, []).append(finding)
         files = grouped_files.setdefault(root, set())
         file_path = _normalized_text(finding.get('file'))
@@ -166,10 +213,8 @@ def _apply_disposition_updates(updates, dispositions):
 
 
 def _derive_fix_changed_files(state):
-    round_num = state.get('round', 0)
-    round_record = (
-        state.get('rounds', {}).get(str(round_num)) if round_num > 0 else None
-    )
+    closed = _closed_rounds(state)
+    round_record = closed[-1] if closed else None
     fix_base_dir = round_record.get('fix_base_dir') if round_record else None
     if not fix_base_dir:
         return set()
@@ -194,8 +239,7 @@ def _derive_fix_changed_files(state):
         ):
             changed.add(rel_path)
 
-    links_path = _fix_base_links_path(base_dir)
-    links = _read_json(links_path, 'fix base links') if links_path.is_file() else {}
+    links = load_fix_base_links(base_dir)
     for rel_path, target in links.items():
         current = repo_root / rel_path
         if not os.path.islink(current) or os.readlink(current) != target:
@@ -212,6 +256,66 @@ def _derive_fix_changed_files(state):
     return changed
 
 
+def fix_delta_hashes(repo, paths):
+    """Hash each fix-delta path so a later verification skip can prove the tree held."""
+    root = Path(repo)
+    return {
+        rel_path: sha256_file(root / rel_path)
+        if os.path.lexists(root / rel_path)
+        else None
+        for rel_path in paths
+    }
+
+
+def fix_delta_held(state):
+    """Return True when no fix-delta path changed after record-fixes and no other path changed since the fix base."""
+    recorded = (state.get('last_fix') or {}).get('file_sha256') or {}
+    return fix_delta_hashes(
+        state['repo'], sorted(recorded)
+    ) == recorded and _derive_fix_changed_files(state) <= set(recorded)
+
+
+def _newest_fix_delta_write_ns(repo, rel_paths):
+    """Return the newest mtime among the fix-delta paths; a deleted path counts by its nearest present parent directory."""
+    repo_root = Path(repo)
+    newest_ns = 0
+    for rel_path in rel_paths:
+        path = repo_root / rel_path
+        while not os.path.lexists(path) and path != repo_root:
+            path = path.parent
+        newest_ns = max(newest_ns, os.lstat(path).st_mtime_ns)
+    return newest_ns
+
+
+def fresh_check_results(state, check_results):
+    """Return each caller-supplied check result that proves a run started after record-fixes and the last fix-delta write."""
+    last_fix = state.get('last_fix') or {}
+    recorded_ns = last_fix.get('recorded_ns')
+    if not isinstance(recorded_ns, int):
+        return []
+    try:
+        newest_write_ns = _newest_fix_delta_write_ns(
+            state['repo'], last_fix.get('file_sha256') or {}
+        )
+    except OSError:
+        return []
+    since_ns = max(recorded_ns, newest_write_ns)
+    return [item for item in check_results if check_started_after(item, since_ns)]
+
+
+def _record_last_fix(state, added_paths, changed_files, check_results):
+    previous = state.get('last_fix') or {}
+    same_round = previous.get('round') == state['round']
+    prior = set(previous.get('added_paths') or ()) if same_round else set()
+    state['last_fix'] = {
+        'round': state['round'],
+        'added_paths': sorted(prior | added_paths),
+        'file_sha256': fix_delta_hashes(state['repo'], changed_files),
+        'check_results': check_results,
+        'recorded_ns': time.time_ns(),
+    }
+
+
 def _should_end_after_fixes(state):
     closed_rounds = _closed_rounds(state)
     if not closed_rounds:
@@ -225,21 +329,46 @@ def _should_end_after_fixes(state):
     )
 
 
+def _parse_worker_telemetry(args):
+    worker_seconds = getattr(args, 'worker_seconds', None)
+    if worker_seconds is not None:
+        if (
+            isinstance(worker_seconds, bool)
+            or not math.isfinite(worker_seconds)
+            or worker_seconds < 0
+        ):
+            raise ValueError('--worker-seconds must be a finite non-negative number')
+        worker_seconds = float(worker_seconds)
+
+    worker_tool_calls = getattr(args, 'worker_tool_calls', None)
+    if worker_tool_calls is not None:
+        if isinstance(worker_tool_calls, bool) or worker_tool_calls < 0:
+            raise ValueError('--worker-tool-calls must be a non-negative integer')
+    return worker_seconds, worker_tool_calls
+
+
 def cmd_record_fixes(args):
+    worker_seconds, worker_tool_calls = _parse_worker_telemetry(args)
+
     run_dir, state_path, dispositions_path = _state_paths(args.run_dir)
     state = _read_json(state_path, 'flow-state.json')
     dispositions = _load_dispositions(dispositions_path)
 
     updates = None
     if args.dispositions is not None:
+        raw_dispositions = load_json_arg(args.dispositions, '--dispositions')
+        if isinstance(raw_dispositions, dict) and isinstance(
+            raw_dispositions.get('dispositions'), list
+        ):
+            raw_dispositions = raw_dispositions['dispositions']
         updates = _validate_disposition_updates(
-            load_json_arg(args.dispositions, '--dispositions'),
+            raw_dispositions,
             dispositions['findings'],
         )
 
     added_paths = set()
     if args.added is not None:
-        raw_added = load_json_arg(args.added, '--added')
+        raw_added = _normalize_added_arg(load_json_arg(args.added, '--added'))
         _apply_added_paths(state, raw_added)
         added_paths = {_normalize_repo_path(p) for p in raw_added}
 
@@ -254,24 +383,81 @@ def cmd_record_fixes(args):
     changed_files = sorted(derived_changed | explicit_changed | added_paths)
 
     updated_ids = set()
+    findings_fixed = 0
+    findings_declined = 0
     if updates is not None:
         updated_ids = _apply_disposition_updates(updates, dispositions)
+        findings_fixed = sum(
+            1
+            for item in updates
+            if str(item.get('disposition') or '').strip().lower() == 'fixed'
+        )
+        findings_declined = sum(
+            1
+            for item in updates
+            if str(item.get('disposition') or '').strip().lower() == 'declined'
+        )
         _write_json(dispositions_path, dispositions)
 
+    post_fix_checks = []
+    if getattr(args, 'check_results', None) is not None:
+        raw_check_results = load_json_arg(args.check_results, '--check-results')
+        post_fix_checks = _merge_check_results(state, raw_check_results)
+
+    _record_last_fix(state, added_paths, changed_files, post_fix_checks)
     state['last_fix_changed_files'] = changed_files
     state['fix_changed_files'] = sorted(
         set(state.get('fix_changed_files', [])) | set(changed_files)
     )
+    if worker_seconds is not None or worker_tool_calls is not None:
+        entry = {'round': state['round']}
+        if worker_seconds is not None:
+            entry['worker_seconds'] = worker_seconds
+        if worker_tool_calls is not None:
+            entry['worker_tool_calls'] = worker_tool_calls
+        state.setdefault('worker_telemetry', []).append(entry)
 
-    if _should_end_after_fixes(state):
+    ends_after_fixes = _should_end_after_fixes(state)
+    regression_payload = None
+    if ends_after_fixes and state.get('verify_regression'):
+        # No later prepare-round re-evaluates regression on this terminal path.
+        from .rounds import decorative_stop_output, is_decorative, run_state_regression
+
+        vr_entry, regression_payload = run_state_regression(
+            state,
+            run_dir,
+            f'round-{state["round"]}-fixes-verify-regression.json',
+            sorted(
+                set(state.get('round_scope') or ()) | set(state['fix_changed_files'])
+            ),
+            state.get('current_baseline') or state.get('baseline'),
+            {'AGENTS_RUN_ID': state['run_id']},
+        )
+        if is_decorative(regression_payload):
+            _cleanup_worktree_if_active(state)
+            _record_last_action(state, 'stop_decorative_tests')
+            _write_json(state_path, state)
+            return decorative_stop_output(
+                regression_payload,
+                vr_entry['log_path'],
+                round=state['round'],
+                changed_files=changed_files,
+                check_results=[vr_entry],
+            )
+    elif changed_files:
+        # prepare-round re-runs regression verification on the changed tree.
+        state.pop('regression_verification', None)
+
+    if ends_after_fixes:
         action = 'checks_and_ready'
-        next_step = _next_run_check(state['repo'], state['run_id'])
+        next_step = _next_run_check(state['repo'], state['run_id'], run_dir=run_dir)
     else:
         action = 'checks_and_prepare_final'
         next_step = _next_run_check(
             state['repo'],
             state['run_id'],
             then=_next_flow('prepare-round', run_dir),
+            run_dir=run_dir,
         )
     _record_last_action(state, action, next_step)
     _write_json(state_path, state)
@@ -286,7 +472,7 @@ def cmd_record_fixes(args):
         f.get('classification') == 'mechanical' for f in candidates
     )
 
-    return {
+    result = {
         'action': action,
         'changed_files': changed_files,
         'all_mechanical': all_mechanical,
@@ -294,3 +480,67 @@ def cmd_record_fixes(args):
         'dispositions_sha256': sha256_file(dispositions_path),
         'next': next_step,
     }
+    if regression_payload is not None:
+        result['regression_verification'] = regression_payload
+    if worker_seconds is not None:
+        result['worker_seconds'] = worker_seconds
+    if worker_tool_calls is not None:
+        result['worker_tool_calls'] = worker_tool_calls
+    if updates is not None:
+        result['findings_fixed'] = findings_fixed
+        result['findings_declined'] = findings_declined
+    if getattr(args, 'prepare_next', False) and action == 'checks_and_prepare_final':
+        from .rounds import cmd_prepare_round
+
+        prepared = cmd_prepare_round(
+            argparse.Namespace(
+                run_dir=str(run_dir),
+                round_kind=None,
+                added=None,
+                changed_since_last=getattr(args, 'changed_since_last', None),
+                full_scope=getattr(args, 'full_scope', False),
+                check_results=None,
+                check=getattr(args, 'check', []),
+                auto_checks=getattr(args, 'auto_checks', False),
+                async_checks=getattr(args, 'async_checks', False),
+                lenses=getattr(args, 'lenses', False),
+                auto_lenses=getattr(args, 'auto_lenses', False),
+            )
+        )
+        combined = {**prepared, 'fixes': result}
+        for key in (
+            'worker_seconds',
+            'worker_tool_calls',
+            'findings_fixed',
+            'findings_declined',
+        ):
+            if key in result:
+                combined[key] = result[key]
+        return combined
+
+    check_specs = list(getattr(args, 'check', None) or [])
+    run_env = {'AGENTS_RUN_ID': state['run_id']}
+    if getattr(args, 'auto_checks', False):
+        target_paths = changed_files or state.get('round_scope') or []
+        auto_selection = select_auto_checks(
+            state['repo'], target_paths, run_env=run_env
+        )
+        check_specs.extend(auto_selection['checks'])
+        result['auto_checks'] = auto_check_signals(auto_selection)
+    if check_specs:
+        inline_checks, launched = execute_check_specs(
+            state['repo'],
+            state['run_id'],
+            run_dir,
+            state,
+            check_specs,
+            bool(getattr(args, 'async_checks', False)),
+            run_env=run_env,
+        )
+        state['last_fix']['check_results'].extend(inline_checks)
+        _write_json(state_path, state)
+        if launched:
+            result['async_checks'] = launched
+        else:
+            result['check_results'] = inline_checks
+    return result

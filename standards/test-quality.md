@@ -20,6 +20,7 @@
 - `TEST-SUBSTANCE-9` A conflict path has a case that forces the conflict. Conflict paths: a stale version, a lock timeout, a deadlock or serialization retry, a full pool queue. That case asserts its outcome: the conflict error, the bounded retry count, the rejection
 - `TEST-SUBSTANCE-10` Boundary and serialization tests assert the exact contract (status code, error code, wire shape), not only truthiness or non-empty output
 - `TEST-SUBSTANCE-11` Retry, async, and idempotency tests assert both the terminal outcome and the side-effect count (for example, one write on duplicate delivery)
+- `TEST-SUBSTANCE-12` When two tests in one suite fail on the same code change, one pins nothing new. Merge it into the other test's table or delete one
 
 ## Bug fixes
 
@@ -27,6 +28,14 @@
 
 - `TEST-BUG-FIXES-2` A fix arrives with the test that reproduces the bug: without the fix it fails, with it it passes. The reviewer checks statically that the test reaches the fixed path with the reported input or an equivalent one. The reviewer also checks that the test asserts the corrected outcome
 - `TEST-BUG-FIXES-3` A regression test that cannot have failed before the fix pins nothing; it is the same finding as a missing test
+
+## Removed behavior
+
+`TEST-REMOVED-1` Major when the change removes or replaces a behavior and leaves its test behind: inverted into an absence test, narrowed until it passes, or kept with a subject that no longer exists.
+
+- `TEST-REMOVED-2` A test of removed behavior goes with the behavior. The fixtures and helpers that only it reads go with it. Delete them; do not invert the test into an absence test
+- `TEST-REMOVED-3` An absence test earns its place only when a live guard in the code enforces the absence — a branch, a filter, a permission check, a flag — and no test in the suite already pins that guard. Before writing one, search the suite for that guard's test and extend its table
+- `TEST-REMOVED-4` The review proves a removal mechanically. The diff shows the deletion, a search for the removed symbol, route, label or selector returns no hit in source and tests, and the suite the change leaves behind passes. A removal needs no test of its own
 
 ## Isolation
 

@@ -11,6 +11,7 @@ if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
 from metrics import (  # noqa: E402
+    OPTIONAL_BOOL_FIELDS,
     OPTIONAL_EVENT_FIELDS,
     OPTIONAL_FLOAT_FIELDS,
     OPTIONAL_INT_OUTCOME_FIELDS,
@@ -73,6 +74,9 @@ def event_error(entry):
             float_err = _finite_non_negative_error(entry[field], field)
             if float_err:
                 return float_err
+    for field in OPTIONAL_BOOL_FIELDS:
+        if field in entry and not isinstance(entry[field], bool):
+            return field + ' is not a boolean'
     try:
         timestamp = parse_timestamp(entry['ts'])
     except ValueError:
@@ -159,6 +163,26 @@ def _dispatch_duration(entry):
     return None
 
 
+def _worker_telemetry(entry):
+    if entry.get('plugin') != 'code-flow' or entry.get('status') != 'ok':
+        return 0.0, 0
+    event = entry.get('event')
+    if event == 'flow:record-fixes':
+        seconds = float(entry.get('worker_seconds') or 0.0)
+        tool_calls = int(entry.get('worker_tool_calls') or 0)
+        return seconds, tool_calls
+    if event == 'flow:dispatch' and entry.get('role') == 'worker':
+        duration = _dispatch_duration(entry)
+        seconds = duration if duration is not None else 0.0
+        raw_calls = (
+            entry['worker_tool_calls']
+            if 'worker_tool_calls' in entry
+            else entry.get('tool_calls', 0)
+        )
+        return seconds, int(raw_calls or 0)
+    return 0.0, 0
+
+
 def build_dispatch_durations(events):
     grouped = {}
     for entry in events:
@@ -216,16 +240,70 @@ def build_closeout_runs_by_mode(closeout_runs):
     return summary
 
 
+def summarize_per_run(entries_by_run, breakdown_key):
+    counts = [len(entries) for entries in entries_by_run.values()]
+    breakdown = {}
+    for entries in entries_by_run.values():
+        for entry in entries:
+            value = entry.get(breakdown_key, '-')
+            breakdown[value] = breakdown.get(value, 0) + 1
+    if not counts:
+        return {
+            'runs': 0,
+            'total': 0,
+            'mean': 0.0,
+            'median': 0,
+            'max': 0,
+            'breakdown': breakdown,
+        }
+    return {
+        'runs': len(counts),
+        'total': sum(counts),
+        'mean': round(sum(counts) / len(counts), 2),
+        'median': nearest_rank(sorted(counts), 50),
+        'max': max(counts),
+        'breakdown': breakdown,
+    }
+
+
+def build_rounds_summary(rounds_by_run):
+    summary = summarize_per_run(rounds_by_run, 'round_kind')
+    return {
+        'runs': summary['runs'],
+        'mean': summary['mean'],
+        'median': summary['median'],
+        'max': summary['max'],
+        'kinds': summary['breakdown'],
+    }
+
+
+def build_dispatch_summary(dispatches_by_run):
+    summary = summarize_per_run(dispatches_by_run, 'role')
+    return {
+        'runs': summary['runs'],
+        'total': summary['total'],
+        'mean': summary['mean'],
+        'median': summary['median'],
+        'max': summary['max'],
+        'roles': summary['breakdown'],
+    }
+
+
 def build_closeout_runs(events):
     by_run = {}
     checks_by_run = {}
+    failed_by_run = {}
     for entry in events:
+        if entry['status'] == 'fail':
+            failed_by_run.setdefault(entry['run'], []).append(entry)
         if entry['plugin'] == 'code-flow' and entry['event'].startswith('flow:'):
             by_run.setdefault(entry['run'], []).append(entry)
         elif entry['plugin'] == 'code-flow' and entry['event'] == 'run-check':
             checks_by_run.setdefault(entry['run'], []).append(entry)
     summaries = []
     for run, flow_events in by_run.items():
+        if all(e['event'] == 'flow:cli' for e in flow_events):
+            continue
         ordered = sorted(flow_events, key=event_timestamp)
         first_dt = event_timestamp(ordered[0])
         last_dt = event_timestamp(ordered[-1])
@@ -249,6 +327,7 @@ def build_closeout_runs(events):
         inspector_seconds = 0.0
         workers = 0
         worker_seconds = 0.0
+        worker_tool_calls = 0
         engine_seconds = 0.0
         failed_events = 0
         final_outcome = '-'
@@ -282,9 +361,9 @@ def build_closeout_runs(events):
                 and e.get('role') == 'worker'
             ):
                 workers += 1
-                duration = _dispatch_duration(e)
-                if duration is not None:
-                    worker_seconds += duration
+            w_seconds, w_calls = _worker_telemetry(e)
+            worker_seconds += w_seconds
+            worker_tool_calls += w_calls
             if e['event'] != 'flow:dispatch':
                 engine_seconds += float(e['seconds'])
             if e['status'] == 'fail':
@@ -295,6 +374,12 @@ def build_closeout_runs(events):
         checks = len(run_checks)
         check_seconds = sum(float(e['seconds']) for e in run_checks)
         review_wait_minutes = _review_wait_minutes(ordered)
+        failed_by_surface = {}
+        failed_with_error = 0
+        for e in failed_by_run.get(run, ()):
+            failed_by_surface[e['event']] = failed_by_surface.get(e['event'], 0) + 1
+            if e.get('error'):
+                failed_with_error += 1
         summaries.append(
             (
                 first_dt,
@@ -317,17 +402,97 @@ def build_closeout_runs(events):
                     'inspector_seconds': round(inspector_seconds, 3),
                     'workers': workers,
                     'worker_seconds': round(worker_seconds, 3),
+                    'worker_tool_calls': worker_tool_calls,
                     'checks': checks,
                     'check_seconds': round(check_seconds, 3),
                     'engine_seconds': round(engine_seconds, 3),
                     'review_wait_minutes': review_wait_minutes,
                     'failed_events': failed_events,
+                    'failed_by_surface': failed_by_surface,
+                    'failed_with_error': failed_with_error,
                     'final_outcome': final_outcome,
                 },
             )
         )
     summaries.sort(key=lambda item: (item[0], item[1]))
     return [item[2] for item in summaries]
+
+
+def build_closeout_summary(closeout_runs):
+    spans = [item['span_minutes'] for item in closeout_runs]
+    rounds = [item['rounds'] for item in closeout_runs]
+    if not spans:
+        return {
+            'runs': 0,
+            'mean_span': 0.0,
+            'median_span': 0.0,
+            'max_span': 0.0,
+            'mean_rounds': 0.0,
+            'total_dispatches': 0,
+            'total_failed': 0,
+            'failed_by_surface': {},
+            'failed_with_error': 0,
+        }
+    failed_by_surface = {}
+    failed_with_error = 0
+    for item in closeout_runs:
+        for event, count in item['failed_by_surface'].items():
+            failed_by_surface[event] = failed_by_surface.get(event, 0) + count
+        failed_with_error += item['failed_with_error']
+    return {
+        'runs': len(spans),
+        'mean_span': round(sum(spans) / len(spans), 2),
+        'median_span': nearest_rank(sorted(spans), 50),
+        'max_span': max(spans),
+        'mean_rounds': round(sum(rounds) / len(rounds), 2),
+        'total_dispatches': sum(item['dispatches'] for item in closeout_runs),
+        'total_failed': sum(item['failed_events'] for item in closeout_runs),
+        'failed_by_surface': failed_by_surface,
+        'failed_with_error': failed_with_error,
+    }
+
+
+def build_precision_and_cache_summary(events):
+    run_check_total = 0
+    run_check_cached = 0
+    findings_fixed = 0
+    findings_declined = 0
+    worker_seconds = 0.0
+    worker_tool_calls = 0
+    retry_reasons = {}
+    for entry in events:
+        event = entry.get('event')
+        if entry.get('plugin') == 'code-flow' and event == 'run-check':
+            run_check_total += 1
+            if entry.get('cached') is True:
+                run_check_cached += 1
+        elif event == 'flow:record-fixes':
+            findings_fixed += int(entry.get('findings_fixed') or 0)
+            findings_declined += int(entry.get('findings_declined') or 0)
+        elif event == 'flow:ingest-round' and entry.get('retry_reason'):
+            reason = entry['retry_reason']
+            retry_reasons[reason] = retry_reasons.get(reason, 0) + 1
+        w_seconds, w_calls = _worker_telemetry(entry)
+        worker_seconds += w_seconds
+        worker_tool_calls += w_calls
+    cache_hit_rate = (
+        round(run_check_cached / run_check_total, 4) if run_check_total else 0.0
+    )
+    dispositioned = findings_fixed + findings_declined
+    finding_fix_rate = (
+        round(findings_fixed / dispositioned, 4) if dispositioned else None
+    )
+    return {
+        'run_check_total': run_check_total,
+        'run_check_cached': run_check_cached,
+        'cache_hit_rate': cache_hit_rate,
+        'findings_fixed': findings_fixed,
+        'findings_declined': findings_declined,
+        'finding_fix_rate': finding_fix_rate,
+        'worker_seconds': round(worker_seconds, 3),
+        'worker_tool_calls': worker_tool_calls,
+        'retry_reasons': retry_reasons,
+    }
 
 
 def build_usage_report(events, skipped_lines, total_lines, file_count=None):
@@ -350,6 +515,7 @@ def build_usage_report(events, skipped_lines, total_lines, file_count=None):
     closeout_runs = build_closeout_runs(events)
     dispatch_durations = build_dispatch_durations(events)
     closeout_runs_by_mode = build_closeout_runs_by_mode(closeout_runs)
+    precision_and_cache = build_precision_and_cache_summary(events)
     return {
         'file_count': file_count,
         'total_lines': total_lines,
@@ -359,9 +525,13 @@ def build_usage_report(events, skipped_lines, total_lines, file_count=None):
         'surface_durations': surface_durations,
         'rounds_by_run': rounds_by_run,
         'dispatches_by_run': dispatches_by_run,
+        'rounds_summary': build_rounds_summary(rounds_by_run),
+        'dispatch_summary': build_dispatch_summary(dispatches_by_run),
         'dispatch_durations': dispatch_durations,
         'closeout_runs': closeout_runs,
         'closeout_runs_by_mode': closeout_runs_by_mode,
+        'closeout_summary': build_closeout_summary(closeout_runs),
+        'precision_and_cache': precision_and_cache,
     }
 
 
@@ -493,9 +663,13 @@ def build_json_report(log_path, usage_report, events, recommendations):
         'surfaces': surfaces,
         'outcomes': outcomes,
         'rounds_by_run': rounds_by_run,
+        'rounds_summary': usage_report['rounds_summary'],
         'dispatches_by_run': dispatches_by_run,
+        'dispatch_summary': usage_report['dispatch_summary'],
         'dispatch_durations': usage_report['dispatch_durations'],
         'closeout_runs': usage_report['closeout_runs'],
+        'closeout_summary': usage_report['closeout_summary'],
+        'precision_and_cache': usage_report['precision_and_cache'],
         'recommendations': recommendations,
     }
     if usage_report['closeout_runs_by_mode']:
@@ -503,7 +677,97 @@ def build_json_report(log_path, usage_report, events, recommendations):
     return payload
 
 
-def render_usage_report(log_path, usage_report, recommendations=None):
+def render_rounds_section(usage_report, full):
+    if full:
+        lines = ['rounds per run']
+        for run, rounds in usage_report['rounds_by_run'].items():
+            kinds = ', '.join(entry['round_kind'] for entry in rounds)
+            lines.append(f'  {run}: {len(rounds)} ({kinds})')
+        return lines
+    rounds_summary = usage_report['rounds_summary']
+    if not rounds_summary['runs']:
+        return ['rounds per run: none']
+    kinds = ', '.join(f'{k}={v}' for k, v in sorted(rounds_summary['kinds'].items()))
+    return [
+        f"rounds per run: runs={rounds_summary['runs']}, "
+        f"mean={rounds_summary['mean']:.2f}, median={rounds_summary['median']}, "
+        f"max={rounds_summary['max']}",
+        f'  round kinds: {kinds}',
+    ]
+
+
+def render_dispatches_section(usage_report, full):
+    if full:
+        lines = ['dispatches per run']
+        for run, dispatches in usage_report['dispatches_by_run'].items():
+            pairs = ', '.join(
+                f"{entry.get('role', '-')}={entry.get('model', '-')}"
+                for entry in dispatches
+            )
+            lines.append(f'  {run}: {pairs}')
+        return lines
+    dispatch_summary = usage_report['dispatch_summary']
+    if not dispatch_summary['runs']:
+        return ['dispatches per run: none']
+    roles = ', '.join(f'{k}={v}' for k, v in sorted(dispatch_summary['roles'].items()))
+    return [
+        f"dispatches per run: runs={dispatch_summary['runs']}, "
+        f"total={dispatch_summary['total']}, mean={dispatch_summary['mean']:.2f}, "
+        f"median={dispatch_summary['median']}, max={dispatch_summary['max']}",
+        f'  dispatch roles: {roles}',
+    ]
+
+
+def render_closeout_section(usage_report, full):
+    if full:
+        lines = ['close-out runs']
+        for item in usage_report['closeout_runs']:
+            mode = '-' if item['mode'] is None else item['mode']
+            scope_files = (
+                '-' if item['scope_files'] is None else str(item['scope_files'])
+            )
+            scope_lines = (
+                '-' if item['scope_lines'] is None else str(item['scope_lines'])
+            )
+            lines.append(
+                f"  {item['run']}: {item['first_ts']}..{item['last_ts']} "
+                f"({item['span_minutes']:.2f}m), mode={mode}, rounds={item['rounds']}, "
+                f'scope={scope_files}/{scope_lines}, '
+                f"groups={item['groups']}, dispatches={item['dispatches']}, "
+                f"inspectors={item['inspectors']}, workers={item['workers']}, "
+                f"worker_s={item['worker_seconds']:.2f}, worker_tools={item['worker_tool_calls']}, "
+                f"checks={item['checks']}, check_seconds={item['check_seconds']:.2f}, "
+                f"dispatch_s={item['dispatch_seconds_sum']:.2f}/max={item['dispatch_seconds_max']:.2f}, "
+                f"review_wait={item['review_wait_minutes']:.2f}m, "
+                f"failed={item['failed_events']}, outcome={item['final_outcome']}"
+            )
+        return lines
+    closeout_summary = usage_report['closeout_summary']
+    if not closeout_summary['runs']:
+        return ['close-out runs: none']
+    lines = [
+        f"close-out runs: runs={closeout_summary['runs']}, "
+        f"mean_span={closeout_summary['mean_span']:.2f}m, "
+        f"median_span={closeout_summary['median_span']:.2f}m, "
+        f"max_span={closeout_summary['max_span']:.2f}m, "
+        f"mean_rounds={closeout_summary['mean_rounds']:.2f}, "
+        f"total_dispatches={closeout_summary['total_dispatches']}, "
+        f"total_failed={closeout_summary['total_failed']}"
+    ]
+    failed_by_surface = closeout_summary['failed_by_surface']
+    if failed_by_surface:
+        surfaces = ', '.join(
+            f'{surface}={count}' for surface, count in sorted(failed_by_surface.items())
+        )
+        lines.append(
+            f'  failed events by surface (all plugins): {surfaces} '
+            f'(total={sum(failed_by_surface.values())}, '
+            f"with_error={closeout_summary['failed_with_error']})"
+        )
+    return lines
+
+
+def render_usage_report(log_path, usage_report, recommendations=None, full=False):
     file_count = usage_report.get('file_count')
     if file_count is not None:
         unit = 'file' if file_count == 1 else 'files'
@@ -530,18 +794,9 @@ def render_usage_report(log_path, usage_report, recommendations=None):
             f'  {plugin} / {event}: {len(ordered)}, p50 {p50:.3f}, p95 {p95:.3f}'
         )
     lines.append('')
-    lines.append('rounds per run')
-    for run, rounds in usage_report['rounds_by_run'].items():
-        kinds = ', '.join(entry['round_kind'] for entry in rounds)
-        lines.append(f'  {run}: {len(rounds)} ({kinds})')
+    lines.extend(render_rounds_section(usage_report, full))
     lines.append('')
-    lines.append('dispatches per run')
-    for run, dispatches in usage_report['dispatches_by_run'].items():
-        pairs = ', '.join(
-            f"{entry.get('role', '-')}={entry.get('model', '-')}"
-            for entry in dispatches
-        )
-        lines.append(f'  {run}: {pairs}')
+    lines.extend(render_dispatches_section(usage_report, full))
     lines.append('')
     lines.append('dispatch durations: count, p50 seconds, p95 seconds')
     for item in usage_report['dispatch_durations']:
@@ -550,22 +805,7 @@ def render_usage_report(log_path, usage_report, recommendations=None):
             f"{item['count']}, p50 {item['p50']:.3f}, p95 {item['p95']:.3f}"
         )
     lines.append('')
-    lines.append('close-out runs')
-    for item in usage_report['closeout_runs']:
-        mode = '-' if item['mode'] is None else item['mode']
-        scope_files = '-' if item['scope_files'] is None else str(item['scope_files'])
-        scope_lines = '-' if item['scope_lines'] is None else str(item['scope_lines'])
-        lines.append(
-            f"  {item['run']}: {item['first_ts']}..{item['last_ts']} "
-            f"({item['span_minutes']:.2f}m), mode={mode}, rounds={item['rounds']}, "
-            f'scope={scope_files}/{scope_lines}, '
-            f"groups={item['groups']}, dispatches={item['dispatches']}, "
-            f"inspectors={item['inspectors']}, workers={item['workers']}, "
-            f"checks={item['checks']}, check_seconds={item['check_seconds']:.2f}, "
-            f"dispatch_s={item['dispatch_seconds_sum']:.2f}/max={item['dispatch_seconds_max']:.2f}, "
-            f"review_wait={item['review_wait_minutes']:.2f}m, "
-            f"failed={item['failed_events']}, outcome={item['final_outcome']}"
-        )
+    lines.extend(render_closeout_section(usage_report, full))
     if usage_report['closeout_runs_by_mode']:
         lines.append('')
         lines.append('close-out runs by mode')
@@ -576,6 +816,29 @@ def render_usage_report(log_path, usage_report, recommendations=None):
                 f"median_inspectors={stats['median_inspectors']}, "
                 f"median_workers={stats['median_workers']}"
             )
+    precision = usage_report.get('precision_and_cache')
+    if precision is not None:
+        lines.append('')
+        lines.append('review precision and cache savings')
+        hit_pct = precision['cache_hit_rate'] * 100
+        lines.append(
+            f"  cache_hits={precision['run_check_cached']}/{precision['run_check_total']} ({hit_pct:.1f}%)"
+        )
+        fix_rate = precision['finding_fix_rate']
+        fix_pct_text = f' ({fix_rate * 100:.1f}%)' if fix_rate is not None else ''
+        lines.append(
+            f"  findings_fixed={precision['findings_fixed']}, "
+            f"findings_declined={precision['findings_declined']}{fix_pct_text}"
+        )
+        lines.append(
+            f"  worker_seconds={precision['worker_seconds']:.2f}, "
+            f"worker_tool_calls={precision['worker_tool_calls']}"
+        )
+        if precision['retry_reasons']:
+            reasons = ', '.join(
+                f'{k}={v}' for k, v in sorted(precision['retry_reasons'].items())
+            )
+            lines.append(f'  retry_reasons: {reasons}')
     if recommendations is not None:
         lines.append('')
         lines.append('recommendations')
@@ -608,6 +871,14 @@ def build_parser():
         '--json',
         action='store_true',
         help='emit machine-readable JSON output',
+    )
+    parser.add_argument(
+        '--full',
+        action='store_true',
+        help=(
+            'list every run for rounds, dispatches, and close-out runs '
+            'instead of aggregate summaries'
+        ),
     )
     return parser
 
@@ -643,7 +914,9 @@ def main(argv=None):
             )
         )
     else:
-        print(render_usage_report(log_path, usage_report, recommendations))
+        print(
+            render_usage_report(log_path, usage_report, recommendations, full=args.full)
+        )
     return 0
 
 

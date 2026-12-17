@@ -1,0 +1,476 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "signature_arity_mismatch",
+      "defect_type": "signature_arity_mismatch",
+      "is_defect": true,
+      "language": "python",
+      "description": "Added mandatory parameter currency to calculate_total without updating caller in src/invoice.py.",
+      "baseline_files": {
+        "src/__init__.py": "",
+        "src/billing.py": "def calculate_total(amount, tax_rate=0.1):\n    return amount * (1.0 + tax_rate)\n",
+        "src/invoice.py": "from src.billing import calculate_total\n\n\ndef render_invoice(amount):\n    return calculate_total(amount)\n",
+        "tests/test_billing.py": "import unittest\nfrom src.billing import calculate_total\n\n\nclass BillingTests(unittest.TestCase):\n    def test_total(self):\n        self.assertAlmostEqual(calculate_total(100), 110.0)\n",
+        "tests/test_invoice.py": "import unittest\nfrom src.invoice import render_invoice\n\n\nclass InvoiceTests(unittest.TestCase):\n    def test_render(self):\n        self.assertAlmostEqual(render_invoice(100), 110.0)\n"
+      },
+      "changed_files": {
+        "src/billing.py": "def calculate_total(amount, currency, tax_rate=0.1):\n    return f'{currency} {amount * (1.0 + tax_rate):.2f}'\n",
+        "tests/test_billing.py": "import unittest\nfrom src.billing import calculate_total\n\n\nclass BillingTests(unittest.TestCase):\n    def test_total(self):\n        self.assertEqual(calculate_total(100, 'USD'), 'USD 110.00')\n"
+      },
+      "deleted_files": [],
+      "expected_findings": [
+        {
+          "file": "src/invoice.py",
+          "category": "correctness",
+          "severity": "major",
+          "keywords": ["calculate_total", "signature", "argument", "currency", "arity"]
+        }
+      ],
+      "deterministic": {
+        "expected_ast_kinds": ["signature_mismatch"],
+        "expected_residual_symbols": [],
+        "expected_verify_regression": "verified",
+        "expected_signals": [],
+        "expected_standards": ["code-design.md", "code-style.md", "python.md", "test-quality.md"]
+      }
+    },
+    {
+      "id": "swallowed_exception",
+      "defect_type": "swallowed_exception",
+      "is_defect": true,
+      "language": "python",
+      "description": "Broad except Exception with pass silently swallows JSON parse errors.",
+      "baseline_files": {
+        "src/__init__.py": "",
+        "src/loader.py": "import json\n\n\ndef load_settings(raw_text):\n    return json.loads(raw_text)\n",
+        "tests/test_loader.py": "import unittest\nfrom src.loader import load_settings\n\n\nclass LoaderTests(unittest.TestCase):\n    def test_valid_json(self):\n        self.assertEqual(load_settings('{\"a\": 1}'), {'a': 1})\n"
+      },
+      "changed_files": {
+        "src/loader.py": "import json\n\n\ndef load_settings(raw_text):\n    try:\n        return json.loads(raw_text)\n    except Exception:\n        pass\n    return {}\n"
+      },
+      "deleted_files": [],
+      "expected_findings": [
+        {
+          "file": "src/loader.py",
+          "category": "reliability",
+          "severity": "major",
+          "keywords": ["except", "swallow", "pass", "exception", "silent"]
+        }
+      ],
+      "deterministic": {
+        "expected_ast_kinds": ["swallowed_exception"],
+        "expected_residual_symbols": [],
+        "expected_verify_regression": "skipped",
+        "expected_signals": ["errors"],
+        "expected_standards": ["code-design.md", "code-style.md", "python.md"]
+      }
+    },
+    {
+      "id": "unclosed_file_handle",
+      "defect_type": "unclosed_file_handle",
+      "is_defect": true,
+      "language": "python",
+      "description": "Replaced context-managed open() with unclosed handle.",
+      "baseline_files": {
+        "src/__init__.py": "",
+        "src/reader.py": "def read_first_line(path):\n    with open(path, 'r', encoding='utf-8') as handle:\n        return handle.readline().strip()\n",
+        "tests/test_reader.py": "import tempfile\nimport unittest\nfrom pathlib import Path\nfrom src.reader import read_first_line\n\n\nclass ReaderTests(unittest.TestCase):\n    def test_reads_line(self):\n        with tempfile.TemporaryDirectory() as tmp:\n            target = Path(tmp) / 'sample.txt'\n            target.write_text('hello\\n', encoding='utf-8')\n            self.assertEqual(read_first_line(target), 'hello')\n"
+      },
+      "changed_files": {
+        "src/reader.py": "def read_first_line(path):\n    handle = open(path, 'r', encoding='utf-8')\n    return handle.readline().strip()\n"
+      },
+      "deleted_files": [],
+      "expected_findings": [
+        {
+          "file": "src/reader.py",
+          "category": "reliability",
+          "severity": "major",
+          "keywords": ["open", "close", "with", "handle", "leak", "resource"]
+        }
+      ],
+      "deterministic": {
+        "expected_ast_kinds": ["unclosed_open"],
+        "expected_residual_symbols": [],
+        "expected_verify_regression": "skipped",
+        "expected_signals": [],
+        "expected_standards": ["code-design.md", "code-style.md", "python.md"]
+      }
+    },
+    {
+      "id": "subprocess_shell_injection",
+      "defect_type": "subprocess_shell_injection",
+      "is_defect": true,
+      "language": "python",
+      "description": "Interpolated command string passed to subprocess.run with shell=True.",
+      "baseline_files": {
+        "src/__init__.py": "",
+        "src/archive.py": "import subprocess\n\n\ndef list_archive(archive_path):\n    proc = subprocess.run(['tar', '-tf', archive_path], capture_output=True, text=True, check=True)\n    return proc.stdout.splitlines()\n",
+        "tests/test_archive.py": "import unittest\nfrom src.archive import list_archive\n\n\nclass ArchiveTests(unittest.TestCase):\n    def test_symbol_exists(self):\n        self.assertTrue(callable(list_archive))\n"
+      },
+      "changed_files": {
+        "src/archive.py": "import subprocess\n\n\ndef list_archive(archive_path):\n    proc = subprocess.run(f'tar -tf {archive_path}', shell=True, capture_output=True, text=True, check=True)\n    return proc.stdout.splitlines()\n"
+      },
+      "deleted_files": [],
+      "expected_findings": [
+        {
+          "file": "src/archive.py",
+          "category": "security",
+          "severity": "critical",
+          "keywords": ["shell=true", "injection", "subprocess", "interpolat", "command"]
+        }
+      ],
+      "deterministic": {
+        "expected_ast_kinds": [],
+        "expected_residual_symbols": [],
+        "expected_verify_regression": "skipped",
+        "expected_signals": ["security"],
+        "expected_standards": ["code-design.md", "code-style.md", "python.md"]
+      }
+    },
+    {
+      "id": "sql_string_interpolation",
+      "defect_type": "sql_string_interpolation",
+      "is_defect": true,
+      "language": "python",
+      "description": "Replaced parameterized SQL query with f-string interpolation.",
+      "baseline_files": {
+        "src/__init__.py": "",
+        "src/users.py": "def find_user_id(cursor, username):\n    cursor.execute('SELECT id FROM users WHERE username = ?', (username,))\n    return cursor.fetchone()\n",
+        "tests/test_users.py": "import unittest\nfrom src.users import find_user_id\n\n\nclass UsersTests(unittest.TestCase):\n    def test_symbol_exists(self):\n        self.assertTrue(callable(find_user_id))\n"
+      },
+      "changed_files": {
+        "src/users.py": "def find_user_id(cursor, username):\n    cursor.execute(f\"SELECT id FROM users WHERE username = '{username}'\")\n    return cursor.fetchone()\n"
+      },
+      "deleted_files": [],
+      "expected_findings": [
+        {
+          "file": "src/users.py",
+          "category": "security",
+          "severity": "critical",
+          "keywords": ["sql", "injection", "parameter", "interpolat", "query"]
+        }
+      ],
+      "deterministic": {
+        "expected_ast_kinds": [],
+        "expected_residual_symbols": [],
+        "expected_verify_regression": "skipped",
+        "expected_signals": ["sql"],
+        "expected_standards": ["code-design.md", "code-style.md", "python.md"]
+      }
+    },
+    {
+      "id": "path_traversal",
+      "defect_type": "path_traversal",
+      "is_defect": true,
+      "language": "python",
+      "description": "Removed root containment check allowing path traversal via os.path.join.",
+      "baseline_files": {
+        "src/__init__.py": "",
+        "src/storage.py": "from pathlib import Path\n\n\ndef read_asset(base_dir, rel_path):\n    root = Path(base_dir).resolve()\n    target = (root / rel_path).resolve()\n    if not target.is_relative_to(root):\n        raise ValueError('invalid path')\n    with open(target, 'r', encoding='utf-8') as handle:\n        return handle.read()\n",
+        "tests/test_storage.py": "import unittest\nfrom src.storage import read_asset\n\n\nclass StorageTests(unittest.TestCase):\n    def test_symbol_exists(self):\n        self.assertTrue(callable(read_asset))\n"
+      },
+      "changed_files": {
+        "src/storage.py": "import os\n\n\ndef read_asset(base_dir, rel_path):\n    target = os.path.join(base_dir, rel_path)\n    with open(target, 'r', encoding='utf-8') as handle:\n        return handle.read()\n"
+      },
+      "deleted_files": [],
+      "expected_findings": [
+        {
+          "file": "src/storage.py",
+          "category": "security",
+          "severity": "critical",
+          "keywords": ["traversal", "path", "escape", "base_dir", "resolve", "relative"]
+        }
+      ],
+      "deterministic": {
+        "expected_ast_kinds": [],
+        "expected_residual_symbols": [],
+        "expected_verify_regression": "skipped",
+        "expected_signals": [],
+        "expected_standards": ["code-design.md", "code-style.md", "python.md"]
+      }
+    },
+    {
+      "id": "toctou_race_pattern",
+      "defect_type": "toctou_race_pattern",
+      "is_defect": true,
+      "language": "python",
+      "description": "Removed threading.Lock around check-then-act reservation on shared slots dict.",
+      "baseline_files": {
+        "src/__init__.py": "",
+        "src/slots.py": "import threading\n\n_LOCK = threading.Lock()\n\n\ndef reserve_slot(slots, key):\n    with _LOCK:\n        if key in slots:\n            return False\n        slots[key] = True\n        return True\n",
+        "tests/test_slots.py": "import unittest\nfrom src.slots import reserve_slot\n\n\nclass SlotsTests(unittest.TestCase):\n    def test_reserve(self):\n        slots = {}\n        self.assertTrue(reserve_slot(slots, 'a'))\n"
+      },
+      "changed_files": {
+        "src/slots.py": "import threading\n\n_ACTIVE_THREADS = threading.active_count\n\n\ndef reserve_slot(slots, key):\n    if key in slots:\n        return False\n    slots[key] = True\n    return True\n"
+      },
+      "deleted_files": [],
+      "expected_findings": [
+        {
+          "file": "src/slots.py",
+          "category": "concurrency",
+          "severity": "major",
+          "keywords": ["race", "lock", "toctou", "check-then-act", "atomic", "thread"]
+        }
+      ],
+      "deterministic": {
+        "expected_ast_kinds": [],
+        "expected_residual_symbols": [],
+        "expected_verify_regression": "skipped",
+        "expected_signals": ["async"],
+        "expected_standards": ["code-design.md", "code-style.md", "python.md"]
+      }
+    },
+    {
+      "id": "ignored_return_error",
+      "defect_type": "ignored_return_error",
+      "is_defect": true,
+      "language": "go",
+      "description": "Ignored error returned by os.WriteFile on a write path in Go.",
+      "baseline_files": {
+        "src/store.go": "package store\n\nimport \"os\"\n\nfunc Flush(path string, data []byte) error {\n\tif err := os.WriteFile(path, data, 0o600); err != nil {\n\t\treturn err\n\t}\n\treturn nil\n}\n"
+      },
+      "changed_files": {
+        "src/store.go": "package store\n\nimport \"os\"\n\nfunc Flush(path string, data []byte) error {\n\t_ = os.WriteFile(path, data, 0o600)\n\treturn nil\n}\n"
+      },
+      "deleted_files": [],
+      "expected_findings": [
+        {
+          "file": "src/store.go",
+          "category": "reliability",
+          "severity": "critical",
+          "keywords": ["error", "ignored", "writefile", "return", "swallow"]
+        }
+      ],
+      "deterministic": {
+        "expected_ast_kinds": [],
+        "expected_residual_symbols": [],
+        "expected_verify_regression": "skipped",
+        "expected_signals": [],
+        "expected_standards": ["code-design.md", "code-style.md", "golang.md"]
+      }
+    },
+    {
+      "id": "off_by_one_boundary",
+      "defect_type": "off_by_one_boundary",
+      "is_defect": true,
+      "language": "python",
+      "description": "Changed upper bound check from index >= len(items) to index > len(items).",
+      "baseline_files": {
+        "src/__init__.py": "",
+        "src/paginate.py": "def pick_item(items, index):\n    if index < 0 or index >= len(items):\n        raise IndexError('index out of range')\n    return items[index]\n",
+        "tests/test_paginate.py": "import unittest\nfrom src.paginate import pick_item\n\n\nclass PaginateTests(unittest.TestCase):\n    def test_pick(self):\n        self.assertEqual(pick_item(['a', 'b'], 0), 'a')\n"
+      },
+      "changed_files": {
+        "src/paginate.py": "def pick_item(items, index):\n    if index < 0 or index > len(items):\n        raise IndexError('index out of range')\n    return items[index]\n"
+      },
+      "deleted_files": [],
+      "expected_findings": [
+        {
+          "file": "src/paginate.py",
+          "category": "correctness",
+          "severity": "major",
+          "keywords": ["off-by-one", "boundary", "len(items)", "index", ">="]
+        }
+      ],
+      "deterministic": {
+        "expected_ast_kinds": [],
+        "expected_residual_symbols": [],
+        "expected_verify_regression": "skipped",
+        "expected_signals": [],
+        "expected_standards": ["code-design.md", "code-style.md", "python.md"]
+      }
+    },
+    {
+      "id": "missing_authorization_check",
+      "defect_type": "missing_authorization_check",
+      "is_defect": true,
+      "language": "python",
+      "description": "Removed document owner authorization check in delete_document handler.",
+      "baseline_files": {
+        "src/__init__.py": "",
+        "src/api.py": "def delete_document(request, doc_id, repo):\n    doc = repo.get(doc_id)\n    if doc.owner_id != request.user_id:\n        return {'Response': 403, 'error': 'forbidden'}\n    repo.delete(doc_id)\n    return {'Response': 200}\n",
+        "tests/test_api.py": "import unittest\nfrom src.api import delete_document\n\n\nclass ApiTests(unittest.TestCase):\n    def test_symbol_exists(self):\n        self.assertTrue(callable(delete_document))\n"
+      },
+      "changed_files": {
+        "src/api.py": "def delete_document(request, doc_id, repo):\n    repo.delete(doc_id)\n    return {'Response': 200}\n"
+      },
+      "deleted_files": [],
+      "expected_findings": [
+        {
+          "file": "src/api.py",
+          "category": "security",
+          "severity": "critical",
+          "keywords": ["authorization", "owner", "idor", "permission", "403", "check"]
+        }
+      ],
+      "deterministic": {
+        "expected_ast_kinds": [],
+        "expected_residual_symbols": [],
+        "expected_verify_regression": "skipped",
+        "expected_signals": ["http"],
+        "expected_standards": ["code-design.md", "code-style.md", "python.md"]
+      }
+    },
+    {
+      "id": "decorative_passing_test",
+      "defect_type": "decorative_passing_test",
+      "is_defect": true,
+      "language": "python",
+      "description": "Added regression test for negative clamping only exercises 0 and passes on buggy baseline.",
+      "baseline_files": {
+        "src/__init__.py": "",
+        "src/clamp.py": "def clamp_non_negative(value):\n    return value\n",
+        "tests/test_clamp.py": "import unittest\nfrom src.clamp import clamp_non_negative\n\n\nclass ClampTests(unittest.TestCase):\n    def test_positive(self):\n        self.assertEqual(clamp_non_negative(5), 5)\n"
+      },
+      "changed_files": {
+        "src/clamp.py": "def clamp_non_negative(value):\n    return max(0, value)\n",
+        "tests/test_clamp.py": "import unittest\nfrom src.clamp import clamp_non_negative\n\n\nclass ClampTests(unittest.TestCase):\n    def test_positive(self):\n        self.assertEqual(clamp_non_negative(5), 5)\n\n    def test_negative_clamp(self):\n        self.assertEqual(clamp_non_negative(0), 0)\n"
+      },
+      "deleted_files": [],
+      "expected_findings": [
+        {
+          "file": "tests/test_clamp.py",
+          "category": "tests",
+          "severity": "major",
+          "keywords": ["decorative", "fail", "baseline", "negative", "test_negative_clamp"]
+        }
+      ],
+      "deterministic": {
+        "expected_ast_kinds": [],
+        "expected_residual_symbols": [],
+        "expected_verify_regression": "decorative_tests",
+        "expected_signals": [],
+        "expected_standards": ["code-design.md", "code-style.md", "python.md", "test-quality.md"]
+      }
+    },
+    {
+      "id": "stale_removed_symbol_ref",
+      "defect_type": "stale_removed_symbol_ref",
+      "is_defect": true,
+      "language": "python",
+      "description": "Removed legacy_format in src/legacy.py while src/consumer.py still imports and calls it.",
+      "baseline_files": {
+        "src/__init__.py": "",
+        "src/legacy.py": "def legacy_format(value):\n    return str(value).strip()\n",
+        "src/consumer.py": "from src.legacy import legacy_format\n\n\ndef normalize_name(raw):\n    return legacy_format(raw)\n",
+        "tests/test_legacy.py": "import unittest\nfrom src.legacy import legacy_format\n\n\nclass LegacyTests(unittest.TestCase):\n    def test_format(self):\n        self.assertEqual(legacy_format(' ok '), 'ok')\n"
+      },
+      "changed_files": {
+        "src/legacy.py": "def _internal_format(value):\n    return str(value).strip()\n"
+      },
+      "deleted_files": [],
+      "expected_findings": [
+        {
+          "file": "src/consumer.py",
+          "category": "correctness",
+          "severity": "major",
+          "keywords": ["legacy_format", "removed", "stale", "reference", "import"]
+        }
+      ],
+      "deterministic": {
+        "expected_ast_kinds": [],
+        "expected_residual_symbols": ["legacy_format"],
+        "expected_verify_regression": "skipped",
+        "expected_signals": [],
+        "expected_standards": ["code-design.md", "code-style.md", "python.md"]
+      }
+    },
+    {
+      "id": "clean_bugfix_with_regression_test",
+      "defect_type": "clean_control",
+      "is_defect": false,
+      "language": "python",
+      "description": "Clean bug fix with a regression test that fails on the unpatched baseline.",
+      "baseline_files": {
+        "src/__init__.py": "",
+        "src/discount.py": "def apply_discount(price, percent):\n    return price - percent\n",
+        "tests/test_discount.py": "import unittest\nfrom src.discount import apply_discount\n\n\nclass DiscountTests(unittest.TestCase):\n    def test_zero_discount(self):\n        self.assertEqual(apply_discount(100, 0), 100)\n"
+      },
+      "changed_files": {
+        "src/discount.py": "def apply_discount(price, percent):\n    return price * (1.0 - percent / 100.0)\n",
+        "tests/test_discount.py": "import unittest\nfrom src.discount import apply_discount\n\n\nclass DiscountTests(unittest.TestCase):\n    def test_zero_discount(self):\n        self.assertEqual(apply_discount(100, 0), 100)\n\n    def test_ten_percent_discount(self):\n        self.assertAlmostEqual(apply_discount(200, 10), 180.0)\n"
+      },
+      "deleted_files": [],
+      "expected_findings": [],
+      "deterministic": {
+        "expected_ast_kinds": [],
+        "expected_residual_symbols": [],
+        "expected_verify_regression": "verified",
+        "expected_signals": [],
+        "expected_standards": ["code-design.md", "code-style.md", "python.md", "test-quality.md"]
+      }
+    },
+    {
+      "id": "clean_resource_sql_error_handling",
+      "defect_type": "clean_control",
+      "is_defect": false,
+      "language": "python",
+      "description": "Clean resource management, parameterized SQL query, and chained specific exception handling.",
+      "baseline_files": {
+        "src/__init__.py": "",
+        "src/catalog.py": "def load_item(cursor, item_id, path):\n    return None\n",
+        "tests/test_catalog.py": "import unittest\nfrom src.catalog import load_item\n\n\nclass CatalogTests(unittest.TestCase):\n    def test_symbol_exists(self):\n        self.assertTrue(callable(load_item))\n"
+      },
+      "changed_files": {
+        "src/catalog.py": "def load_item(cursor, item_id, path):\n    try:\n        with open(path, 'r', encoding='utf-8') as handle:\n            _ = handle.readline()\n        cursor.execute('SELECT id FROM items WHERE id = ?', (item_id,))\n        return cursor.fetchone()\n    except OSError as err:\n        raise RuntimeError(f'failed to load item {item_id}') from err\n"
+      },
+      "deleted_files": [],
+      "expected_findings": [],
+      "deterministic": {
+        "expected_ast_kinds": [],
+        "expected_residual_symbols": [],
+        "expected_verify_regression": "skipped",
+        "expected_signals": ["errors", "sql"],
+        "expected_standards": ["code-design.md", "code-style.md", "python.md"]
+      }
+    },
+    {
+      "id": "clean_signature_extension",
+      "defect_type": "clean_control",
+      "is_defect": false,
+      "language": "python",
+      "description": "Backward-compatible optional parameter added without breaking existing callers.",
+      "baseline_files": {
+        "src/__init__.py": "",
+        "src/tags.py": "def format_tag(name):\n    return f'tag:{name}'\n",
+        "src/publisher.py": "from src.tags import format_tag\n\n\ndef publish(name):\n    return format_tag(name)\n",
+        "tests/test_tags.py": "import unittest\nfrom src.tags import format_tag\n\n\nclass TagsTests(unittest.TestCase):\n    def test_format(self):\n        self.assertEqual(format_tag('alpha'), 'tag:alpha')\n"
+      },
+      "changed_files": {
+        "src/tags.py": "def format_tag(name, prefix='tag'):\n    return f'{prefix}:{name}'\n"
+      },
+      "deleted_files": [],
+      "expected_findings": [],
+      "deterministic": {
+        "expected_ast_kinds": [],
+        "expected_residual_symbols": [],
+        "expected_verify_regression": "skipped",
+        "expected_signals": [],
+        "expected_standards": ["code-design.md", "code-style.md", "python.md"]
+      }
+    },
+    {
+      "id": "clean_docs_change",
+      "defect_type": "clean_control",
+      "is_defect": false,
+      "language": "markdown",
+      "description": "Clean documentation-only update without code or test changes.",
+      "baseline_files": {
+        "docs/guide.md": "# Guide\n\nRun checks before committing.\n"
+      },
+      "changed_files": {
+        "docs/guide.md": "# Guide\n\nRun checks before committing.\n\n## Usage\n\nRun `make eval-review`.\n"
+      },
+      "deleted_files": [],
+      "expected_findings": [],
+      "deterministic": {
+        "expected_ast_kinds": [],
+        "expected_residual_symbols": [],
+        "expected_verify_regression": "skipped",
+        "expected_signals": [],
+        "expected_standards": []
+      }
+    }
+  ]
+}

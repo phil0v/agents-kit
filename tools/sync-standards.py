@@ -48,6 +48,10 @@ HOMES = {
         f"{FLOW_TARGET_DIR}/golang.md",
         f"{QUALITY_REFERENCES_DIR}/golang.md",
     ),
+    "jvm.md": (
+        f"{FLOW_TARGET_DIR}/jvm.md",
+        f"{QUALITY_REFERENCES_DIR}/jvm.md",
+    ),
     "python.md": (
         f"{FLOW_TARGET_DIR}/python.md",
         f"{QUALITY_REFERENCES_DIR}/python.md",
@@ -72,6 +76,7 @@ SPECS = {
     "code-style.md": {},
     "frontend.md": WORKFLOW_ONLY,
     "golang.md": {},
+    "jvm.md": {},
     "python.md": {},
     "review-protocol.md": {},
     "symfony.md": WORKFLOW_ONLY,
@@ -240,6 +245,43 @@ def lay(relative, text, source):
     return rewritten
 
 
+RULE_ID_RE = re.compile(r"\b((?:DESIGN|TEST|STYLE|PY|GO|JVM)(?:-[A-Z]+)+-\d+)\b")
+
+
+def _build_rules_index(rendered, target_dir):
+    index = {}
+    prefix = f"{target_dir}/"
+    for relative, content in sorted(rendered.items()):
+        if not relative.startswith(prefix) or not relative.endswith(".md"):
+            continue
+        std_name = posixpath.basename(relative)
+        sections = []
+        current_heading = "Overview"
+        current_lines = []
+
+        def flush():
+            body = "\n".join(current_lines).strip()
+            if body:
+                sections.append(
+                    {
+                        "heading": current_heading,
+                        "rule_ids": sorted(set(RULE_ID_RE.findall(body))),
+                        "bytes": len(body.encode("utf-8")),
+                    }
+                )
+
+        for line in content.splitlines():
+            if line.startswith("## "):
+                flush()
+                current_heading = line[3:].strip()
+                current_lines = []
+            else:
+                current_lines.append(line)
+        flush()
+        index[std_name] = sections
+    return json.dumps(index, indent=2, ensure_ascii=True, sort_keys=True) + "\n"
+
+
 def render_all(repo_root=REPO_ROOT):
     canon_dir = repo_root / CANONICAL_STANDARDS
     if not canon_dir.is_dir():
@@ -259,12 +301,18 @@ def render_all(repo_root=REPO_ROOT):
     rendered = {}
     for name, spec in sorted(SPECS.items()):
         rendered.update(render(name, spec, repo_root))
+    rendered[f"{FLOW_TARGET_DIR}/rules-index.json"] = _build_rules_index(
+        rendered, FLOW_TARGET_DIR
+    )
+    rendered[f"{QUALITY_REFERENCES_DIR}/rules-index.json"] = _build_rules_index(
+        rendered, QUALITY_REFERENCES_DIR
+    )
     return rendered
 
 
 def is_managed_path(directory):
     if directory in (FLOW_TARGET_DIR, QUALITY_REFERENCES_DIR):
-        return lambda path: path.suffix == ".md"
+        return lambda path: path.suffix == ".md" or path.name == "rules-index.json"
     if directory == QUALITY_SKILL_DIR:
         return lambda path: path.name == "SKILL.md"
     raise SyncError(f"unmanaged target directory: {directory}")

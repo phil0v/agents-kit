@@ -8,13 +8,13 @@ argument-hint: "[<direction>]"
 
 ## Package resources
 
-Resolve this package root from the absolute filesystem path used to load this `SKILL.md`. The file is under `skills/<skill>/SKILL.md`, so the package root is two directories above its containing skill directory. Resolve symlinks first. Keep that root separate from the target repository and its working directory. If the loader provides only a resource URI, use its package-location metadata. If that location is unavailable, block before you use this skill or its references. Read `<package>/references/dispatch.md` at that root and apply its `## Package resources` section for resource locations.
+Resolve symlinks on the loaded `SKILL.md` path first (for example, `realpath <path>`). Some harnesses link each skill directory into `~/.agents/skills/`, so compute `<package>` from the real path (two directories above the real skill directory under `skills/<skill>/SKILL.md`), never from the symlink. Keep that root separate from the target repository and its working directory. If the loader provides only a resource URI, use its package-location metadata. If that location is unavailable, block before you use this skill or its references. Read `<package>/references/dispatch.md` at that root and apply its `## Package resources` section for resource locations.
 
-Read `<package>/standards/code-design.md` for the design vocabulary and `<package>/skills/architecture-survey/references/lenses.md` for the survey lenses and the candidate card. Load them under the load-once and compaction rules of `Package resources` in `<package>/references/dispatch.md`.
+Read `<package>/standards/code-design.md` for the design vocabulary, `<package>/standards/test-quality.md` for the test vocabulary, and `<package>/skills/architecture-survey/references/lenses.md` for the survey lenses and the candidate card. Load them under the load-once and compaction rules of `Package resources` in `<package>/references/dispatch.md`.
 
 ## Trigger and boundary
 
-This skill edits no code. It writes only `docs/architecture-survey.md`, and it creates the `docs/` directory if it is missing. It starts no design and makes no commit. Use only the vocabulary of `<package>/standards/code-design.md` and the lens names of `<package>/skills/architecture-survey/references/lenses.md`. Candidate cards cite paths in the target repository.
+This skill edits no code. It writes only `docs/architecture-survey.md`, and it creates the `docs/` directory if it is missing. It starts no design and makes no commit. Use only the vocabulary of `<package>/standards/code-design.md` and `<package>/standards/test-quality.md`, and the lens names of `<package>/skills/architecture-survey/references/lenses.md`. Candidate cards cite paths in the target repository.
 
 ## Scope
 
@@ -32,7 +32,7 @@ Before the scan, read any `GLOSSARY.md` or ADRs the repository keeps. Do not re-
 
 Complete `<package>/references/dispatch.md` (`Capability preflight`) for one generic agent; if it blocks the dispatch, halt. Dispatch one fresh generic agent under the generic-agent paragraph of `<package>/references/dispatch.md` (`Role resources`). Name no bundled role. On a listed harness, resolve the model and effort with `<package>/scripts/role-profile.py --harness <id> --role reviewer`. On an unlisted harness, use the `agentic` profile and leave unrequested runtime defaults unchanged.
 
-Pass the absolute package root, the repository of record, the scope, `<package>/skills/architecture-survey/references/lenses.md`, and `<package>/standards/code-design.md`. With no direction, pass all areas in rank order, with no cut. State in the prompt that the agent edits no file. The agent returns candidates, each with its lenses, file paths, and evidence.
+Pass the absolute package root, the repository of record, the scope, `<package>/skills/architecture-survey/references/lenses.md`, `<package>/standards/code-design.md`, and `<package>/standards/test-quality.md`. With no direction, pass all areas in rank order, with no cut. State in the prompt that the agent edits no file. The agent returns candidates, each with its lenses, file paths, and evidence.
 
 If the agent fails, halt and write no report. The agent fails if it returns an error, times out, returns an incomplete result, or asks a question instead of a list of candidates. A result is incomplete if a candidate has no lenses or no file paths, or if the agent marks the result as partial. For a `Speculative` candidate, its inference counts as its evidence. A completed scan that returns zero candidates is not a failure.
 

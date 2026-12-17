@@ -11,8 +11,11 @@ class MetricsReportSkillTest(unittest.TestCase):
         self.assertTrue(text.startswith('---\n'))
         end = text.find('\n---\n', 4)
         self.assertGreaterEqual(end, 4)
-        hints = [line for line in text[4:end].splitlines()
-                 if line.startswith('argument-hint:')]
+        hints = [
+            line
+            for line in text[4:end].splitlines()
+            if line.startswith('argument-hint:')
+        ]
         self.assertEqual(len(hints), 1)
 
     def test_layout_exposes_the_report_script_two_levels_above(self):

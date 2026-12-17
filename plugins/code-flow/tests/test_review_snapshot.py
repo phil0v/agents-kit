@@ -964,6 +964,96 @@ class ReviewSnapshotTests(unittest.TestCase):
             ):
                 module.capture(self.repo)
 
+    def test_scoped_literal_pathspecs_with_brackets_and_empty_scope(self):
+        bracket_rel = 'app/users/[id]/page.tsx'
+        bracket_file = self.repo / bracket_rel
+        bracket_file.parent.mkdir(parents=True)
+        bracket_file.write_text('export default function Page() {}\n', encoding='utf-8')
+        self.git('add', '--', bracket_rel)
+        self.git('commit', '-qm', 'Add bracket route')
+
+        untracked_rel = 'app/posts/[slug]/page.tsx'
+        untracked_file = self.repo / untracked_rel
+        untracked_file.parent.mkdir(parents=True)
+        untracked_file.write_text(
+            'export default function Post() {}\n', encoding='utf-8'
+        )
+
+        ita_rel = 'app/ita/[key]/route.ts'
+        ita_file = self.repo / ita_rel
+        ita_file.parent.mkdir(parents=True)
+        ita_file.write_text('export async function GET() {}\n', encoding='utf-8')
+        self.git('add', '-N', '--', ita_rel)
+
+        colon_rel = ':colon.txt'
+        (self.repo / colon_rel).write_text('colon\n', encoding='utf-8')
+
+        scoped = self.capture([bracket_rel, untracked_rel, ita_rel, colon_rel])
+        self.assertEqual(
+            scoped['snapshot']['tracked_paths'],
+            sorted([bracket_rel, ita_rel]),
+        )
+        self.assertEqual(
+            scoped['snapshot']['untracked_paths'], sorted([colon_rel, untracked_rel])
+        )
+        self.assertIn(bracket_rel, scoped['snapshot']['worktree'])
+        self.assertIn(untracked_rel, scoped['snapshot']['worktree'])
+        self.assertIn(colon_rel, scoped['snapshot']['worktree'])
+        ita_entry = next(
+            entry for entry in scoped['snapshot']['index'] if entry['path'] == ita_rel
+        )
+        self.assertTrue(ita_entry['intent_to_add'])
+
+        module = load_script_module(SCRIPT, 'review_snapshot_empty_scope')
+        self.assertEqual(module.cached_diff(self.repo, 'visible', []), {})
+        empty_scoped = self.capture([])
+        self.assertEqual(empty_scoped['snapshot']['tracked_paths'], [])
+        self.assertEqual(empty_scoped['snapshot']['untracked_paths'], [])
+
+    def test_capture_ignores_conflicting_git_pathspec_and_diff_env(self):
+        bracket_rel = 'app/users/[id]/page.tsx'
+        bracket_file = self.repo / bracket_rel
+        bracket_file.parent.mkdir(parents=True)
+        bracket_file.write_text('export default function Page() {}\n', encoding='utf-8')
+        self.git('add', '--', bracket_rel)
+        self.git('commit', '-qm', 'Add bracket route')
+
+        colon_rel = ':colon.txt'
+        (self.repo / colon_rel).write_text('colon\n', encoding='utf-8')
+
+        scope = [bracket_rel, colon_rel]
+        clean_whole = self.capture()
+        clean_scoped = self.capture(scope)
+
+        cases = (
+            (
+                'pathspec_and_diff_opts',
+                {
+                    'GIT_DIFF_OPTS': '-U0',
+                    'GIT_EXTERNAL_DIFF': '/nonexistent/ext-diff',
+                    'GIT_LITERAL_PATHSPECS': '0',
+                    'GIT_GLOB_PATHSPECS': '1',
+                    'GIT_NOGLOB_PATHSPECS': '0',
+                    'GIT_ICASE_PATHSPECS': '1',
+                },
+            ),
+            (
+                'repo_overrides',
+                {
+                    'GIT_DIR': str(self.directory / 'bogus.git'),
+                    'GIT_WORK_TREE': str(self.directory / 'bogus-worktree'),
+                    'GIT_INDEX_FILE': str(self.directory / 'bogus-index'),
+                },
+            ),
+        )
+        for label, dirty_env in cases:
+            with self.subTest(case=label), patch.dict(os.environ, dirty_env):
+                dirty_whole = self.capture()
+                dirty_scoped = self.capture(scope)
+                self.assertEqual(dirty_whole['snapshot'], clean_whole['snapshot'])
+                self.assertEqual(dirty_scoped['snapshot'], clean_scoped['snapshot'])
+                self.assertFalse(self.compare(clean_scoped, dirty_scoped, 0)['changed'])
+
 
 if __name__ == '__main__':
     unittest.main()

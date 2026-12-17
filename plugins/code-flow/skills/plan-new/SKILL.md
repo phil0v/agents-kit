@@ -8,13 +8,13 @@ argument-hint: "[<change-request>]"
 
 ## Package resources
 
-Resolve this package root from the absolute filesystem path used to load this `SKILL.md`. The file is under `skills/<skill>/SKILL.md`, so the package root is two directories above its containing skill directory. Resolve symlinks first. Keep that root separate from the target repository and its working directory. If the loader provides only a resource URI, use its package-location metadata. If that location is unavailable, block before you use this skill or its references. Read `<package>/references/dispatch.md` at that root and apply its `## Package resources` section for resource locations, resolving active-harness effective roles with `<package>/scripts/role-profile.py`.
+Resolve symlinks on the loaded `SKILL.md` path first (for example, `realpath <path>`). Some harnesses link each skill directory into `~/.agents/skills/`, so compute `<package>` from the real path (two directories above the real skill directory under `skills/<skill>/SKILL.md`), never from the symlink. Keep that root separate from the target repository and its working directory. If the loader provides only a resource URI, use its package-location metadata. If that location is unavailable, block before you use this skill or its references. Read `<package>/references/dispatch.md` at that root and apply its `## Package resources` section for resource locations, resolving active-harness effective roles with `<package>/scripts/role-profile.py`.
 
 Read `<package>/skills/plan-new/references/plan-format.md` for the shared plan contract. Use `<package>/skills/plan-new/scripts/plan.py` for parsing, validation, selection, digest, and anchor checks. Use `<package>/skills/plan-new/scripts/run_state.py` to record review receipts. If the request names a design, read `<package>/skills/design-new/references/design-format.md` and use `<package>/skills/design-new/scripts/design.py` to validate it and read its pointer.
 
 From [run-state.md](references/run-state.md#state), load only: `State`, `Identity`, `Revision and locking`, `CLI protocol`, `Initialization and review operations`. Consult `Schema` or `Errors` when needed.
 
-Stop on the `openspec_project` diagnostic; see `<package>/references/dispatch.md` (`OpenSpec boundary`).
+Stop on the `openspec_project` diagnostic; see `<package>/references/artifact-review.md` (`OpenSpec boundary`).
 
 ## Trigger and boundary
 
@@ -50,9 +50,9 @@ Before the first review dispatch, show the user the repository-relative plan lin
 
 Send the plan path and all owed step IDs to `<package>/roles/plan-reviewer.toml`. Owed steps are those not durably `done`. On a fresh unticked plan, every step is owed. `owed:` is authoritative over `[x]` ticks. So the reviewer inspects every step listed in `owed:` regardless of heading checkboxes. Follow `<package>/references/dispatch.md` (`Role resources`) to create a fresh independent agent with the reviewer's effective profile for the active harness. Give it the canonical `instructions` by reference, the absolute package root, the plan path, and `owed: <step numbers>`.
 
-Resolve returned findings by editing the plan. After each round, re-validate and re-check anchors. Then request a follow-up review. It covers the steps that the latest fixes changed or made newly inconsistent. It also covers whole-plan Coverage and Design if any acceptance criterion or common rule changed.
+Resolve returned findings by editing the plan. After each fix batch, re-run `plan.py validate` and `plan.py anchors`, and repair every diagnostic and stale cross-reference, before the next fix batch or the follow-up dispatch. Then request a follow-up review under `<package>/references/dispatch.md` (`Warm session continuity`). Send it to the Round 1 reviewer session if the harness supports it. If not, start a fresh agent. The follow-up review covers the steps that the latest fixes changed or made newly inconsistent. It also covers whole-plan Coverage and Design if any acceptance criterion or common rule changed.
 
-The correction-round gate is `<package>/references/dispatch.md` (`Correction rounds`); this skill adds no delta.
+The correction-round gate is `<package>/references/artifact-review.md` (`Correction rounds`); this skill adds no delta.
 
 ## Review receipt
 

@@ -1097,65 +1097,10 @@ class SharedTableTests(unittest.TestCase):
             tool.write_text("#!/bin/sh\nexit 0\n")
             tool.chmod(0o755)
 
-    def resolve(self, commands):
-        resolved = {}
-        with patch.dict(os.environ, {"PATH": str(self.bin)}):
-            for extension in EXTENSIONS:
-                path = self.root / f"file{extension}"
-                path.write_text("x\n")
-                resolved[extension] = list(commands(path, self.root))
-        return resolved
-
-    def isolated_hook(self):
-        layout = self.root / "standalone" / "scripts"
-        layout.mkdir(parents=True)
-        copy = layout / "edit-checks.py"
-        copy.write_text(HOOK.read_text())
-        return load_script_module(copy, "edit_checks_standalone")
-
-    def test_shared_table_is_used_when_the_sibling_gate_is_resolvable(self):
-        module = load_script_module(HOOK, "edit_checks")
-        self.assertIsNot(module.commands, module._embedded_commands)
-        self.assertEqual(module.commands.__module__, "code_flow_style_gate")
-
-    def test_fallback_table_is_used_without_the_sibling_gate(self):
-        module = self.isolated_hook()
-        self.assertIs(module.commands, module._embedded_commands)
-
-    def test_loadable_gate_without_commands_falls_back(self):
-        layout = self.root / "skewed" / "scripts"
-        layout.mkdir(parents=True)
-        (layout / "style-gate.py").write_text("TABLE = {}\n")
-        hook = layout / "edit-checks.py"
-        hook.write_text(HOOK.read_text())
-        module = load_script_module(hook, "edit_checks_skewed")
-        self.assertIs(module.commands, module._embedded_commands)
-
-    def test_shared_and_fallback_resolve_identical_commands(self):
-        (self.root / ".editorconfig").write_text("[*]\nindent_style = space\n")
-        (self.root / ".golangci.yml").write_text("version: 2\n")
-        (self.root / "pyproject.toml").write_text("[tool.ruff]\n")
-        shared = load_script_module(HOOK, "edit_checks")
-        fallback = self.isolated_hook()
-        expected = self.resolve(shared.commands)
-        self.assertEqual(expected, self.resolve(fallback.commands))
-        self.assertTrue(all(expected.values()))
-
-    def test_repo_conditional_branches_resolve_identically(self):
-        (self.bin / "goimports").unlink()
-        (self.root / "pyproject.toml").write_text("[tool.black]\n")
-        shared = load_script_module(HOOK, "edit_checks")
-        fallback = self.isolated_hook()
-        expected = self.resolve(shared.commands)
-        self.assertEqual(expected, self.resolve(fallback.commands))
-        self.assertEqual(len(expected[".go"]), 1)
-        self.assertEqual(len(expected[".py"]), 1)
-        self.assertEqual(len(expected[".sh"]), 1)
-        self.assertEqual(expected[".go"][0][0], str(self.bin / "gofmt"))
-
     def test_shared_commands_match_the_gate_directly(self):
         gate = load_script_module(GATE, "code_flow_style_gate_direct")
         shared = load_script_module(HOOK, "edit_checks")
+        self.assertEqual(shared.SUPPORTED_EXTENSIONS, frozenset(gate.TABLE))
         with patch.dict(os.environ, {"PATH": str(self.bin)}):
             for extension in EXTENSIONS:
                 path = self.root / f"file{extension}"
@@ -1164,3 +1109,82 @@ class SharedTableTests(unittest.TestCase):
                     list(shared.commands(path, self.root)),
                     list(gate.commands(path, self.root)),
                 )
+
+    def test_unrelated_extension_skips_command_discovery_without_style_gate(self):
+        module = load_script_module(HOOK, "edit_checks_fast_path")
+        readme = self.root / "notes.md"
+        readme.write_text("# heading\n", encoding="utf-8")
+        called = []
+
+        def fail_if_called(_path, _root):
+            called.append(True)
+            return []
+
+        module.commands = fail_if_called
+        diagnostics = module.check_files({readme: readme.read_text(encoding="utf-8")})
+        self.assertEqual(diagnostics, [])
+        self.assertEqual(called, [])
+
+        (self.root / ".style-gate.json").write_text('{"tools":{}}', encoding="utf-8")
+        diagnostics = module.check_files({readme: readme.read_text(encoding="utf-8")})
+        self.assertEqual(diagnostics, [])
+        self.assertEqual(called, [True])
+
+    def test_clean_post_tool_run_seeds_style_gate_cache(self):
+        counter = self.root / "ruff-seed.log"
+        ruff = self.bin / "ruff"
+        ruff.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{counter}"\nexit 0\n')
+        ruff.chmod(0o755)
+        target = self.root / "mod.py"
+        target.write_text("x = 1\n", encoding="utf-8")
+        cache_dir = self.root / "gate-cache"
+
+        payload = {
+            "hookEventName": "PostToolUse",
+            "cwd": str(self.root),
+            "toolCall": {
+                "name": "write_file",
+                "args": {
+                    "Path": str(target),
+                    "Content": "x = 1\n",
+                    "Overwrite": True,
+                },
+            },
+        }
+        env = dict(
+            os.environ,
+            PATH=str(self.bin),
+            AGENTS_STYLE_GATE_CACHE_DIR=str(cache_dir),
+            AGENTS_METRICS="off",
+        )
+        proc = subprocess.run(
+            [sys.executable, str(HOOK), "--antigravity"],
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        first_count = len(counter.read_text(encoding="utf-8").splitlines())
+        self.assertEqual(first_count, 1)
+        self.assertTrue(list(cache_dir.glob("*.json")))
+
+        gate_proc = subprocess.run(
+            [
+                sys.executable,
+                str(GATE),
+                "--repo",
+                str(self.root),
+                "--cache-dir",
+                str(cache_dir),
+                "mod.py",
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(gate_proc.returncode, 0, gate_proc.stderr)
+        self.assertEqual(
+            len(counter.read_text(encoding="utf-8").splitlines()), first_count
+        )

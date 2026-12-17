@@ -1,7 +1,6 @@
 ---
 name: "plan-reviewer"
 description: "Reviews a plan as its worker reads each step, and returns findings and an explicit verdict. The planning workflow sends a plan file path and the `owed:` step numbers. After fixes, the planning workflow sends the plan again to verify changed steps. Whole-plan Coverage and Design are also verified if criteria or common rules changed."
-model: "openai/gpt-6.2-sol"
 thinking: "high"
 tools: read, grep, find, bash
 inheritProjectContext: true
@@ -44,7 +43,7 @@ Judge every step against seven angles.
   - Read that section for the scope and the limits.
   - A Prose finding is actionable, so it requires `verdict: needs revision`.
 
-Verify file anchors under the artifact verifier contract in `<package>/references/dispatch.md` (`Artifact verifier contract`).
+Verify file anchors under the artifact verifier contract in `<package>/references/artifact-review.md` (`Artifact verifier contract`).
 
 - Run every command, including plan reads and anchor verification, under the non-interactive command rule in `<package>/references/dispatch.md` (`Non-interactive commands`).
 - Remain read-only. Never edit plans or files, run mutating state commands, formatters, or writers, stage, commit, or change Git state.

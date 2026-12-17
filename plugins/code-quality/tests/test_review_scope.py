@@ -844,7 +844,7 @@ class ReviewScopeTests(unittest.TestCase):
 
     def test_default_bundle_budgets_split_at_24_files_and_3000_lines(self):
         for index in range(1, 26):
-            self.write(f'bulk/f{index:02d}.py', 'line\n')
+            self.write(f'bulk/f{index:02d}.py', lines(25))
         self.write('wide/part1.py', lines(1500))
         self.write('wide/part2.py', lines(1500))
         self.write('wide/part3.py', 'line\n')
@@ -858,13 +858,13 @@ class ReviewScopeTests(unittest.TestCase):
                     'id': 'bundle-1',
                     'files': [f'bulk/f{index:02d}.py' for index in range(1, 25)],
                     'file_count': 24,
-                    'line_total': 24,
+                    'line_total': 600,
                 },
                 {
                     'id': 'bundle-2',
                     'files': ['bulk/f25.py'],
                     'file_count': 1,
-                    'line_total': 1,
+                    'line_total': 25,
                 },
                 {
                     'id': 'bundle-3',
@@ -887,6 +887,53 @@ class ReviewScopeTests(unittest.TestCase):
             ],
         )
         self.assertEqual(manifest['coverage']['bundles'], 5)
+
+    def test_small_diff_and_impl_test_pairing(self):
+        for index in range(1, 31):
+            self.write(f'small/m{index:02d}.py', 'line\n')
+        self.write('alpha/a.py', 'a = 1\n')
+        self.write('pkg/parser.py', 'def parse():\n    return 1\n')
+        self.write('tests/test_parser.py', 'def test_parse():\n    assert True\n')
+        manifest = self.run_manifest()
+        by_first = {b['files'][0]: b for b in manifest['bundles']}
+        self.assertEqual(by_first['alpha/a.py']['files'], ['alpha/a.py'])
+        self.assertEqual(by_first['small/m01.py']['file_count'], 30)
+        self.assertEqual(
+            by_first['pkg/parser.py']['files'],
+            ['pkg/parser.py', 'tests/test_parser.py'],
+        )
+
+    def test_grouping_defaults_load_from_json_with_fallback(self):
+        custom = self.directory / 'custom-defaults.json'
+        custom.write_text(
+            json.dumps(
+                {
+                    'grouping': {
+                        'max_group_files': 12,
+                        'small_diff_max_group_files': 40,
+                        'small_diff_line_threshold': 200,
+                        'max_group_lines': 1000,
+                    }
+                }
+            ),
+            encoding='utf-8',
+        )
+        self.assertEqual(
+            review_scope._load_grouping_defaults(custom),
+            {
+                'max_group_files': 12,
+                'small_diff_max_group_files': 40,
+                'small_diff_line_threshold': 200,
+                'max_group_lines': 1000,
+            },
+        )
+        self.assertEqual(
+            review_scope._load_grouping_defaults(self.directory / 'missing.json'),
+            review_scope._DEFAULT_GROUPING,
+        )
+        self.assertEqual(
+            review_scope._stripped_test_basename('widget.spec.tsx'), 'widget.tsx'
+        )
 
 
 if __name__ == '__main__':

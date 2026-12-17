@@ -5,21 +5,29 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _support import load_script_module
+from _support import load_role, load_script_module
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[1] / 'scripts'
 SCRIPT = SCRIPTS_DIR / 'flow.py'
 RUN_CHECK_SCRIPT = SCRIPTS_DIR / 'run-check.py'
 REPOSITORY_SCRIPT = SCRIPTS_DIR / 'repository.py'
 REVIEW_MANIFEST_SCRIPT = SCRIPTS_DIR / 'review-manifest.py'
+NS_PER_SECOND = 1_000_000_000
+sys.path.insert(0, str(SCRIPTS_DIR))
+
+from _flow.delta_context import bound_fix_delta  # noqa: E402
+from _flow.prompts import extract_diff_baseline, render_dispatch_prompt  # noqa: E402
 
 
 def run_flow(arguments):
@@ -245,9 +253,15 @@ class FlowEngineTests(unittest.TestCase):
         self.assertEqual(code, 0, stderr)
         self.assertEqual(ingested['action'], 'checks_and_ready')
 
+    def write_manifest_doc(self, relative_path, label='Doc'):
+        return self.write(
+            relative_path,
+            ''.join(f'{label} line {n}\n' for n in range(25)),
+        )
+
     def test_prepare_round_manifest_path_over_twenty_four_files(self):
         for index in range(25):
-            self.write(f'docs/file_{index:02d}.md', f'# Doc {index}\n')
+            self.write_manifest_doc(f'docs/file_{index:02d}.md', f'Doc {index}')
         code, _, stderr = self.init_run()
         self.assertEqual(code, 0, stderr)
 
@@ -832,10 +846,33 @@ class FlowEngineTests(unittest.TestCase):
         )
         self.assertEqual(code, 0, stderr)
         self.assertIsNone(prepared['dispatches'][0]['context_pack'])
-        packet = json.loads(
-            Path(prepared['dispatches'][0]['packet_path']).read_text(encoding='utf-8')
-        )
+        packet_path = Path(prepared['dispatches'][0]['packet_path'])
+        packet = json.loads(packet_path.read_text(encoding='utf-8'))
         self.assertTrue(packet['include_style_section'])
+
+        style_source = packet['second_contract']['role_source']['path']
+        style_instructions = load_role(Path(style_source))['instructions']
+        style_line = next(
+            line for line in style_instructions.splitlines() if line.strip()
+        )
+        prompt_text = Path(prepared['dispatches'][0]['prompt_path']).read_text(
+            encoding='utf-8'
+        )
+        self.assertIn('## Style contract', prompt_text)
+        self.assertIn(style_line, prompt_text)
+
+        missing_source = self.root / 'missing' / 'style-reviewer.toml'
+        packet['second_contract']['role_source']['path'] = str(missing_source)
+        fallback_prompt = render_dispatch_prompt(
+            packet,
+            str(packet_path),
+            'd' * 64,
+            str(self.repo),
+            ['python3', 'role-profile.py'],
+            str(self.root / 'result.json'),
+        )
+        self.assertIn('## Style contract', fallback_prompt)
+        self.assertIn(f'- Not inline: read `{missing_source}`', fallback_prompt)
 
         results = [
             {
@@ -1487,8 +1524,13 @@ class FlowEngineTests(unittest.TestCase):
                     capture_output=True,
                 )
                 for index in range(count):
+                    content = (
+                        ''.join(f'line {n}\n' for n in range(25))
+                        if count > 1
+                        else f'# Notes {index}\n'
+                    )
                     (unborn / f'notes_{index:02d}.md').write_text(
-                        f'# Notes {index}\n', encoding='utf-8'
+                        content, encoding='utf-8'
                     )
                 subprocess.run(
                     ['git', '-C', str(unborn), 'add', '.'],
@@ -1568,9 +1610,65 @@ class FlowEngineTests(unittest.TestCase):
         )
         return json.loads(process.stdout)
 
+    def test_blocked_part_of_spanning_criterion_retries_when_other_group_met_it(self):
+        for index in range(25):
+            self.write_manifest_doc(f'docs/file_{index:02d}.md', f'Doc {index}')
+        acceptance = [
+            {
+                'id': 'A1',
+                'text': 'Check both ends',
+                'source': 'spec',
+                'paths': ['docs/file_00.md', 'docs/file_24.md'],
+            }
+        ]
+        code, _, stderr = self.init_run(
+            extra_args=['--acceptance', json.dumps(acceptance)]
+        )
+        self.assertEqual(code, 0, stderr)
+        code, prepared, stderr = run_flow(
+            ['prepare-round', '--run-dir', str(self.run_dir)]
+        )
+        self.assertEqual(code, 0, (prepared, stderr))
+        packets = {
+            dispatch['group']: self._render_manifest_group(
+                prepared['manifest_path'], dispatch['group']
+            )
+            for dispatch in prepared['dispatches']
+        }
+        owners = [
+            gid
+            for gid, packet in packets.items()
+            if 'A1' in [criterion['id'] for criterion in packet['criteria']]
+        ]
+        self.assertEqual(len(owners), 2)
+        statuses = {
+            owners[0]: {'id': 'A1', 'status': 'proven by test'},
+            owners[1]: {'id': 'A1', 'status': 'blocked', 'reason': 'log unreadable'},
+        }
+        results = [
+            {
+                'group': gid,
+                'read': packet['assigned_paths'],
+                'findings': [],
+                'acceptance': [statuses[gid]] if gid in statuses else [],
+            }
+            for gid, packet in packets.items()
+        ]
+        code, ingested, stderr = run_flow(
+            [
+                'ingest-round',
+                '--run-dir',
+                str(self.run_dir),
+                '--results',
+                json.dumps(results),
+            ]
+        )
+        self.assertEqual(code, 0, (ingested, stderr))
+        self.assertEqual(ingested['action'], 'retry_acceptance')
+
     def test_manifest_acceptance_bindings_and_carried_evidence_across_rounds(self):
         for index in range(25):
-            self.write(f'docs/file_{index:02d}.md', f'# Doc {index}\n')
+            self.write_manifest_doc(f'docs/file_{index:02d}.md', f'Doc {index}')
         acceptance = json.dumps(
             [
                 {'id': 'A1', 'text': 'Check g1', 'source': 'spec', 'group': 'g1'},
@@ -1743,18 +1841,19 @@ class FlowEngineTests(unittest.TestCase):
         self.assertEqual(code, 0, (ingest_three, stderr))
         self.assertEqual(ingest_three['action'], 'checks_and_ready')
 
-    def prepare_first_round(self, paths=(), acceptance=()):
+    def prepare_first_round(self, paths=(), acceptance=(), lines_per_file=1):
+        body_suffix = ''.join(f'line {n}\n' for n in range(lines_per_file))
         for path in paths:
-            self.write(path, f'# {path}\n')
+            self.write(path, f'# {path}\n{body_suffix}')
         code, data, stderr = self.init_run(
             extra_args=['--acceptance', json.dumps(list(acceptance))]
         )
         self.assertEqual(code, 0, (data, stderr))
         return run_flow(['prepare-round', '--run-dir', str(self.run_dir)])
 
-    def test_prepare_round_rejects_criterion_spanning_groups(self):
+    def test_prepare_round_fans_out_criterion_spanning_groups(self):
         for index in range(25):
-            self.write(f'docs/file_{index:02d}.md', f'# Doc {index}\n')
+            self.write_manifest_doc(f'docs/file_{index:02d}.md', f'Doc {index}')
         code, data, stderr = self.prepare_first_round(
             acceptance=[
                 {
@@ -1765,46 +1864,78 @@ class FlowEngineTests(unittest.TestCase):
                 }
             ]
         )
-        self.assertEqual(code, 2, (data, stderr))
-        self.assertIn('acceptance_binding', data['error'])
-        self.assertIn('A7', data['error'])
-        self.assertIn("['g1', 'g2']", data['error'])
-        self.assertIn('flow.py init', data['error'])
+        self.assertEqual(code, 0, (data, stderr))
+        packets = self.dispatched_packets(data)
+        self.assertEqual(len(packets), 2)
+        for pkt in packets:
+            self.assertEqual([c['id'] for c in pkt['acceptance']], ['A7'])
 
-    def test_prepare_round_rejects_criterion_matching_no_group(self):
+        # Cross-group consolidation: one group proves it while the other marks not reached -> met!
+        ingest_code, ingested, ingest_err = run_flow(
+            [
+                'ingest-round',
+                '--run-dir',
+                str(self.run_dir),
+                '--results',
+                json.dumps(
+                    [
+                        {
+                            'group': 'g1',
+                            'read': packets[0]['assigned_paths'],
+                            'findings': [],
+                            'acceptance': [
+                                {
+                                    'id': 'A7',
+                                    'status': 'proven by test',
+                                    'method': 'test-inspection',
+                                    'source': 'tests/a.py:1',
+                                }
+                            ],
+                        },
+                        {
+                            'group': 'g2',
+                            'read': packets[1]['assigned_paths'],
+                            'findings': [],
+                            'acceptance': [
+                                {
+                                    'id': 'A7',
+                                    'status': 'not reached',
+                                    'method': 'manual',
+                                    'source': 'outside g2',
+                                }
+                            ],
+                        },
+                    ]
+                ),
+            ]
+        )
+        self.assertEqual(ingest_code, 0, (ingested, ingest_err))
+        self.assertEqual(ingested['action'], 'checks_and_ready')
+
+    def test_prepare_round_binds_unmatched_paths_and_unbound_criteria_to_active_groups(
+        self,
+    ):
         self.write('docs/a.md', '# A\n')
-        cases = {
+        for name, binding in {
             'paths': {'paths': ['docs/missing.md']},
             'group': {'group': 'g9'},
-        }
-        for name, binding in cases.items():
+            'unbound': {},
+        }.items():
             with self.subTest(binding=name):
                 shutil.rmtree(self.run_dir, ignore_errors=True)
                 code, data, stderr = self.prepare_first_round(
                     acceptance=[
-                        {'id': 'A8', 'text': 'Unmatched', 'source': 'spec', **binding}
+                        {
+                            'id': 'A8',
+                            'text': 'Fallback bound',
+                            'source': 'spec',
+                            **binding,
+                        }
                     ]
                 )
-                self.assertEqual(code, 2, (data, stderr))
-                self.assertIn('acceptance_binding', data['error'])
-                self.assertIn('A8', data['error'])
-                self.assertIn('flow.py init', data['error'])
-
-    def test_prepare_round_rejects_criteria_without_binding(self):
-        self.write('docs/a.md', '# A\n')
-        code, data, stderr = self.prepare_first_round(
-            acceptance=[
-                {'id': 'A1', 'text': 'Bound', 'source': 'spec', 'group': 'g1'},
-                {'id': 'A2', 'text': 'Unbound', 'source': 'spec'},
-                {'id': 'A3', 'text': 'Also unbound', 'source': 'spec'},
-            ]
-        )
-        self.assertEqual(code, 2, (data, stderr))
-        self.assertIn('acceptance_binding', data['error'])
-        self.assertIn('A2', data['error'])
-        self.assertIn('A3', data['error'])
-        self.assertNotIn('A1', data['error'])
-        self.assertIn('flow.py init', data['error'])
+                self.assertEqual(code, 0, (data, stderr))
+                packets = self.dispatched_packets(data)
+                self.assertEqual([c['id'] for c in packets[0]['acceptance']], ['A8'])
 
     def test_fast_path_carried_evidence_on_post_exit_correctness(self):
         self.write('docs/a.md', '# A\n')
@@ -1892,8 +2023,10 @@ class FlowEngineTests(unittest.TestCase):
         self.assertEqual(code, 0, stderr)
         self.assertEqual(ingest_two['action'], 'checks_and_ready')
 
-    def start_fix_rounds(self, paths, acceptance=()):
-        code, data, stderr = self.prepare_first_round(paths, acceptance)
+    def start_fix_rounds(self, paths, acceptance=(), lines_per_file=1):
+        code, data, stderr = self.prepare_first_round(
+            paths, acceptance, lines_per_file=lines_per_file
+        )
         self.assertEqual(code, 0, (data, stderr))
         return data
 
@@ -2013,6 +2146,7 @@ class FlowEngineTests(unittest.TestCase):
                 },
                 {'id': 'A4', 'text': 'Inside', 'source': 'spec', 'paths': [paths[0]]},
             ],
+            lines_per_file=25,
         )
         self.assertEqual(
             [dispatch['group'] for dispatch in round_one['dispatches']], ['g1', 'g2']
@@ -2040,6 +2174,7 @@ class FlowEngineTests(unittest.TestCase):
                 {'id': 'A1', 'text': 'Outside', 'source': 'spec', 'group': 'g1'},
                 {'id': 'A2', 'text': 'Inside', 'source': 'spec', 'group': 'g2'},
             ],
+            lines_per_file=25,
         )
         self.assertEqual(
             [dispatch['group'] for dispatch in round_one['dispatches']], ['g1', 'g2']
@@ -2084,7 +2219,7 @@ class FlowEngineTests(unittest.TestCase):
         self.assertEqual(prepared['scope_source'], 'fix-changed')
         self.assertEqual(self.dispatched_paths(prepared), ['docs/a.md', 'docs/c.md'])
 
-    def test_narrowed_round_rejects_criterion_spanning_its_groups(self):
+    def test_narrowed_round_fans_out_criterion_spanning_its_groups(self):
         self.start_fix_rounds(
             ['docs/a.md', 'notes/b.md', 'notes/c.md'],
             [
@@ -2099,12 +2234,13 @@ class FlowEngineTests(unittest.TestCase):
         self.write('docs/a.md', ''.join(f'line {n}\n' for n in range(3100)))
         self.record_fix('--changed-files', json.dumps(['docs/a.md', 'notes/b.md']))
         code, data, stderr = self.prepare_follow_up()
-        self.assertEqual(code, 2, (data, stderr))
-        self.assertIn('acceptance_binding', data['error'])
-        self.assertIn('A1', data['error'])
-        self.assertIn('span', data['error'])
+        self.assertEqual(code, 0, (data, stderr))
+        packets = self.dispatched_packets(data)
+        self.assertEqual(len(packets), 2)
+        for pkt in packets:
+            self.assertEqual([c['id'] for c in pkt['acceptance']], ['A1'])
 
-    def test_narrowed_round_keeps_initial_group_paths_after_full_scope_round(self):
+    def test_narrowed_round_regrouped_group_binding_still_dispatches(self):
         self.start_fix_rounds(
             ['docs/a.md', 'docs/b.md'],
             [{'id': 'A1', 'text': 'Group', 'source': 'spec', 'group': 'g1'}],
@@ -2112,22 +2248,17 @@ class FlowEngineTests(unittest.TestCase):
         self.write('docs/a.md', ''.join(f'line {n}\n' for n in range(3100)))
         self.record_fix('--changed-files', json.dumps(['docs/a.md', 'docs/b.md']))
         code, data, stderr = self.prepare_follow_up()
-        self.assertEqual(code, 2, (data, stderr))
-        self.assertIn('acceptance_binding', data['error'])
-        self.assertIn('criterion A1: group g1', data['error'])
-        self.assertIn("['g1', 'g2']", data['error'])
-        self.assertIn('--full-scope', data['error'])
+        self.assertEqual(code, 0, (data, stderr))
+        packets = self.dispatched_packets(data)
+        self.assertEqual(len(packets), 2)
+        for pkt in packets:
+            self.assertEqual([c['id'] for c in pkt['acceptance']], ['A1'])
 
         code, full_scope, stderr = self.prepare_follow_up('--full-scope')
         self.assertEqual(code, 0, (full_scope, stderr))
         self.assertEqual(
             [dispatch['group'] for dispatch in full_scope['dispatches']], ['g1', 'g2']
         )
-        self.record_fix('--changed-files', json.dumps(['docs/a.md', 'docs/b.md']))
-        code, data, stderr = self.prepare_follow_up()
-        self.assertEqual(code, 2, (data, stderr))
-        self.assertIn('criterion A1: group g1', data['error'])
-        self.assertIn('--full-scope', data['error'])
 
     def test_narrowed_round_skips_group_paths_of_invalidated_round(self):
         self.start_fix_rounds(
@@ -2210,7 +2341,7 @@ class FlowEngineTests(unittest.TestCase):
         self.assertEqual([c['id'] for c in packet['acceptance']], ['A1'])
         self.assertEqual(packet['carried_evidence'], [])
 
-    def test_narrowed_round_names_remedy_of_each_binding_error_kind(self):
+    def test_narrowed_round_handles_regrouped_and_spanning_criteria(self):
         self.start_fix_rounds(
             ['docs/a.md', 'docs/b.md'],
             [
@@ -2226,17 +2357,18 @@ class FlowEngineTests(unittest.TestCase):
         self.write('docs/a.md', ''.join(f'line {n}\n' for n in range(3100)))
         self.record_fix('--changed-files', json.dumps(['docs/a.md', 'docs/b.md']))
         code, data, stderr = self.prepare_follow_up()
-        self.assertEqual(code, 2, (data, stderr))
-        self.assertIn('criterion A1: group g1', data['error'])
-        self.assertIn('A2', data['error'])
-        self.assertIn('--full-scope', data['error'])
-        self.assertIn('carry it as evidence at flow.py init', data['error'])
-        self.assertEqual(data['error'].count('remedy: '), 2)
+        self.assertEqual(code, 0, (data, stderr))
+        packets = self.dispatched_packets(data)
+        self.assertEqual(len(packets), 2)
+        for pkt in packets:
+            self.assertEqual([c['id'] for c in pkt['acceptance']], ['A1', 'A2'])
 
     def test_follow_up_round_narrows_state_written_before_fix_changed_files(self):
         paths = [f'docs/file_{index:02d}.md' for index in range(25)]
         self.start_fix_rounds(
-            paths, [{'id': 'A1', 'text': 'Group', 'source': 'spec', 'group': 'g2'}]
+            paths,
+            [{'id': 'A1', 'text': 'Group', 'source': 'spec', 'group': 'g2'}],
+            lines_per_file=25,
         )
         self.record_fix('--changed-files', json.dumps([paths[24]]))
         state_path = self.run_dir / 'flow-state.json'
@@ -2254,7 +2386,7 @@ class FlowEngineTests(unittest.TestCase):
         packet = self.dispatched_packets(prepared)[0]
         self.assertEqual([c['id'] for c in packet['acceptance']], ['A1'])
 
-    def test_narrowed_round_rejects_criterion_without_binding(self):
+    def test_narrowed_round_carries_unbound_criterion_as_evidence(self):
         self.write('docs/a.md', '# A\n')
         self.write('docs/b.md', '# B\n')
         code, data, stderr = self.init_run(
@@ -2266,10 +2398,9 @@ class FlowEngineTests(unittest.TestCase):
         self.assertEqual(code, 0, (data, stderr))
         self.record_fix('--changed-files', json.dumps(['docs/a.md']))
         code, data, stderr = self.prepare_follow_up()
-        self.assertEqual(code, 2, (data, stderr))
-        self.assertIn('acceptance_binding', data['error'])
-        self.assertIn('A1', data['error'])
-        self.assertIn('flow.py init', data['error'])
+        self.assertEqual(code, 0, (data, stderr))
+        packet = self.dispatched_packets(data)[0]
+        self.assertEqual([c['id'] for c in packet['carried_evidence']], ['A1'])
 
     def test_fix_changed_path_outside_eligible_scope_errors(self):
         self.start_fix_rounds(['docs/a.md', 'docs/b.md'])
@@ -2377,13 +2508,7 @@ class FlowEngineTests(unittest.TestCase):
             {
                 'group': 'g1',
                 'read': ['docs/a.md', 'docs/b.md'],
-                'findings': [{'id': '   ', 'severity': 'Minor', 'summary': 'bad'}],
-                'acceptance': [],
-            },
-            {
-                'group': 'g1',
-                'read': ['docs/a.md', 'docs/b.md'],
-                'findings': [{'id': None, 'severity': 'Minor', 'summary': 'bad'}],
+                'findings': [{'id': 1.5, 'severity': 'Minor', 'summary': 'bad'}],
                 'acceptance': [],
             },
         ]
@@ -2655,6 +2780,64 @@ class FlowEngineTests(unittest.TestCase):
         self.assertEqual(code, 0, (ingested, stderr))
         self.assertEqual(ingested['action'], 'checks_and_ready')
 
+    def test_record_fixes_added_tracked_path_joins_scope_without_full_scope(self):
+        self.write('docs/keep.md', '# Keep\n')
+        self.git('add', 'docs/keep.md')
+        self.git('commit', '-qm', 'keep')
+        self.setup_two_findings_round()
+        self.write('docs/keep.md', '# Keep, reconciled\n')
+
+        updates = [
+            {'id': 'F1', 'classification': 'mechanical', 'disposition': 'fixed'},
+            {'id': 'F2', 'classification': 'mechanical', 'disposition': 'fixed'},
+        ]
+        code, recorded, stderr = run_flow(
+            [
+                'record-fixes',
+                '--run-dir',
+                str(self.run_dir),
+                '--dispositions',
+                json.dumps(updates),
+                '--added',
+                json.dumps({'docs/keep.md': 'artifact reconciliation'}),
+            ]
+        )
+        self.assertEqual(code, 0, (recorded, stderr))
+        self.assertEqual(recorded['action'], 'checks_and_prepare_final')
+
+        code, prepared, stderr = run_flow(
+            ['prepare-round', '--run-dir', str(self.run_dir)]
+        )
+        self.assertEqual(code, 0, (prepared, stderr))
+        self.assertEqual(prepared['round'], 2)
+        self.assertEqual(prepared['scope_source'], 'fix-changed')
+        packet = json.loads(
+            Path(prepared['dispatches'][0]['packet_path']).read_text(encoding='utf-8')
+        )
+        self.assertEqual(packet['assigned_paths'], ['docs/keep.md'])
+        self.assertIn('docs/keep.md', packet['complete_scope'])
+
+        code, ingested, stderr = run_flow(
+            [
+                'ingest-round',
+                '--run-dir',
+                str(self.run_dir),
+                '--results',
+                json.dumps(
+                    [
+                        {
+                            'group': 'g1',
+                            'read': ['docs/keep.md'],
+                            'findings': [],
+                            'acceptance': [],
+                        }
+                    ]
+                ),
+            ]
+        )
+        self.assertEqual(code, 0, (ingested, stderr))
+        self.assertEqual(ingested['action'], 'checks_and_ready')
+
     def test_clean_git_env_strips_git_and_caller_vars_and_resolves_identity(self):
         other_repo = self.root / 'other-repo'
         other_repo.mkdir()
@@ -2746,7 +2929,7 @@ class FlowEngineTests(unittest.TestCase):
     def test_init_deduplicates_normalized_constraints_for_manifest_round(self):
         self.write('AGENTS.md', '# Rules\n')
         for index in range(25):
-            self.write(f'docs/item_{index:02d}.md', f'# Item {index}\n')
+            self.write_manifest_doc(f'docs/item_{index:02d}.md', f'Item {index}')
 
         code, init_out, stderr = self.init_run(
             extra_args=['--constraints', json.dumps(['AGENTS.md', './AGENTS.md'])]
@@ -3116,7 +3299,7 @@ class FlowEngineTests(unittest.TestCase):
 
     def test_dispatch_seconds_accepted_stored_and_rejected_when_invalid(self):
         for index in range(25):
-            self.write(f'docs/file_{index:02d}.md', f'# Doc {index}\n')
+            self.write_manifest_doc(f'docs/file_{index:02d}.md', f'Doc {index}')
         code, _, stderr = self.init_run()
         self.assertEqual(code, 0, stderr)
         code, prepared, stderr = run_flow(
@@ -3179,7 +3362,7 @@ class FlowEngineTests(unittest.TestCase):
     def test_in_process_manifest_matches_cli_and_validates(self):
         paths = [f'docs/item_{index:02d}.md' for index in range(25)]
         for path in paths:
-            self.write(path, f'# {path}\n')
+            self.write_manifest_doc(path, path)
         code, _, stderr = self.init_run()
         self.assertEqual(code, 0, stderr)
         code, prepared, stderr = run_flow(
@@ -3449,141 +3632,151 @@ class FlowEngineTests(unittest.TestCase):
             },
         )
 
-        code, recorded, stderr = run_flow(
-            [
-                'record-fixes',
-                '--run-dir',
-                str(self.run_dir),
-                '--dispositions',
-                json.dumps(
-                    [
-                        {
-                            'id': 'F1',
-                            'root_cause': 'stale ref',
-                            'classification': 'mechanical',
-                            'disposition': 'fixed',
-                        }
-                    ]
-                ),
-                '--changed-files',
-                json.dumps(['docs/a.md']),
-            ]
-        )
-        self.assertEqual(code, 0, (recorded, stderr))
-        self.assertEqual(recorded['action'], 'checks_and_prepare_final')
-        self.assertEqual(
-            recorded['next'],
-            {
-                'command': 'run-check',
-                'argv': [
-                    sys.executable,
-                    str(RUN_CHECK_SCRIPT),
-                    '--cwd',
-                    resolved_repo,
-                    '--run-id',
-                    run_id,
-                    '--',
-                    '<check argv>',
-                ],
-                'then': {
-                    'command': 'prepare-round',
+        expected_check_cache = str(self.root / 'check-cache')
+        with patch.dict(os.environ, {'AGENTS_CHECK_CACHE_DIR': expected_check_cache}):
+            code, recorded, stderr = run_flow(
+                [
+                    'record-fixes',
+                    '--run-dir',
+                    str(self.run_dir),
+                    '--dispositions',
+                    json.dumps(
+                        [
+                            {
+                                'id': 'F1',
+                                'root_cause': 'stale ref',
+                                'classification': 'mechanical',
+                                'disposition': 'fixed',
+                            }
+                        ]
+                    ),
+                    '--changed-files',
+                    json.dumps(['docs/a.md']),
+                ]
+            )
+            self.assertEqual(code, 0, (recorded, stderr))
+            self.assertEqual(recorded['action'], 'checks_and_prepare_final')
+            self.assertEqual(
+                recorded['next'],
+                {
+                    'command': 'run-check',
                     'argv': [
                         sys.executable,
-                        str(SCRIPT),
-                        'prepare-round',
-                        '--run-dir',
-                        resolved_dir,
+                        str(RUN_CHECK_SCRIPT),
+                        '--cwd',
+                        resolved_repo,
+                        '--run-id',
+                        run_id,
+                        '--cache-dir',
+                        expected_check_cache,
+                        '--',
+                        '<check argv>',
+                    ],
+                    'then': {
+                        'command': 'prepare-round',
+                        'argv': [
+                            sys.executable,
+                            str(SCRIPT),
+                            'prepare-round',
+                            '--run-dir',
+                            resolved_dir,
+                        ],
+                    },
+                },
+            )
+
+            code, _, stderr = run_flow(
+                ['prepare-round', '--run-dir', str(self.run_dir)]
+            )
+            self.assertEqual(code, 0, stderr)
+            code, fix_term, stderr = run_flow(
+                [
+                    'ingest-round',
+                    '--run-dir',
+                    str(self.run_dir),
+                    '--results',
+                    json.dumps(
+                        [
+                            {
+                                'group': 'g1',
+                                'read': ['docs/a.md'],
+                                'findings': [
+                                    {
+                                        'id': 'F2',
+                                        'severity': 'Minor',
+                                        'file': 'docs/a.md',
+                                        'line': 1,
+                                        'summary': 'Wording',
+                                    }
+                                ],
+                                'acceptance': [],
+                            }
+                        ]
+                    ),
+                ]
+            )
+            self.assertEqual(code, 0, (fix_term, stderr))
+            self.assertEqual(fix_term['action'], 'fix_terminal')
+            self.assertEqual(fix_term['next']['command'], 'record-fixes')
+            self.assertEqual(fix_term['next']['argv'][0], sys.executable)
+            self.assertEqual(fix_term['next']['argv'][1], str(SCRIPT))
+            self.assertEqual(
+                [d['id'] for d in fix_term['next']['template']['dispositions']], ['F2']
+            )
+
+            code, _, stderr = run_flow(
+                [
+                    'prepare-round',
+                    '--run-dir',
+                    str(self.run_dir),
+                    '--round-kind',
+                    'final-style',
+                ]
+            )
+            self.assertEqual(code, 0, stderr)
+            code, ready, stderr = run_flow(
+                [
+                    'ingest-round',
+                    '--run-dir',
+                    str(self.run_dir),
+                    '--results',
+                    json.dumps(
+                        [
+                            {
+                                'group': 'g1',
+                                'read': ['docs/a.md'],
+                                'findings': [],
+                                'acceptance': [],
+                            }
+                        ]
+                    ),
+                ]
+            )
+            self.assertEqual(code, 0, (ready, stderr))
+            self.assertEqual(ready['action'], 'checks_and_ready')
+            self.assertEqual(
+                ready['next'],
+                {
+                    'command': 'run-check',
+                    'argv': [
+                        sys.executable,
+                        str(RUN_CHECK_SCRIPT),
+                        '--cwd',
+                        resolved_repo,
+                        '--run-id',
+                        run_id,
+                        '--cache-dir',
+                        expected_check_cache,
+                        '--',
+                        '<check argv>',
                     ],
                 },
-            },
-        )
-
-        code, _, stderr = run_flow(['prepare-round', '--run-dir', str(self.run_dir)])
-        self.assertEqual(code, 0, stderr)
-        code, fix_term, stderr = run_flow(
-            [
-                'ingest-round',
-                '--run-dir',
-                str(self.run_dir),
-                '--results',
-                json.dumps(
-                    [
-                        {
-                            'group': 'g1',
-                            'read': ['docs/a.md'],
-                            'findings': [
-                                {
-                                    'id': 'F2',
-                                    'severity': 'Minor',
-                                    'file': 'docs/a.md',
-                                    'line': 1,
-                                    'summary': 'Wording',
-                                }
-                            ],
-                            'acceptance': [],
-                        }
-                    ]
-                ),
-            ]
-        )
-        self.assertEqual(code, 0, (fix_term, stderr))
-        self.assertEqual(fix_term['action'], 'fix_terminal')
-        self.assertEqual(fix_term['next']['command'], 'record-fixes')
-        self.assertEqual(fix_term['next']['argv'][0], sys.executable)
-        self.assertEqual(fix_term['next']['argv'][1], str(SCRIPT))
-        self.assertEqual(
-            [d['id'] for d in fix_term['next']['template']['dispositions']], ['F2']
-        )
-
-        code, _, stderr = run_flow(
-            [
-                'prepare-round',
-                '--run-dir',
-                str(self.run_dir),
-                '--round-kind',
-                'final-style',
-            ]
-        )
-        self.assertEqual(code, 0, stderr)
-        code, ready, stderr = run_flow(
-            [
-                'ingest-round',
-                '--run-dir',
-                str(self.run_dir),
-                '--results',
-                json.dumps(
-                    [
-                        {
-                            'group': 'g1',
-                            'read': ['docs/a.md'],
-                            'findings': [],
-                            'acceptance': [],
-                        }
-                    ]
-                ),
-            ]
-        )
-        self.assertEqual(code, 0, (ready, stderr))
-        self.assertEqual(ready['action'], 'checks_and_ready')
-        self.assertEqual(
-            ready['next'],
-            {
-                'command': 'run-check',
-                'argv': [
-                    sys.executable,
-                    str(RUN_CHECK_SCRIPT),
-                    '--cwd',
-                    resolved_repo,
-                    '--run-id',
-                    run_id,
-                    '--',
-                    '<check argv>',
-                ],
-            },
-        )
+            )
 
         gate_dir = self.root / 'run-gate'
-        code, _, stderr = self.init_run(extra_args=['--gate'], run_dir=gate_dir)
+        code, _, stderr = self.init_run(
+            extra_args=['--gate', '--no-reuse-prior-verdicts'], run_dir=gate_dir
+        )
         self.assertEqual(code, 0, stderr)
         code, _, stderr = run_flow(['prepare-round', '--run-dir', str(gate_dir)])
         self.assertEqual(code, 0, stderr)
@@ -3710,7 +3903,7 @@ class FlowEngineTests(unittest.TestCase):
 
     def test_incremental_result_pending_replace_ingest_and_closed_round_refusal(self):
         for idx in range(25):
-            self.write(f'docs/f_{idx:02d}.md', f'# Doc {idx}\n')
+            self.write_manifest_doc(f'docs/f_{idx:02d}.md', f'Doc {idx}')
         code, _, stderr = self.init_run()
         self.assertEqual(code, 0, stderr)
 
@@ -4028,7 +4221,7 @@ class FlowEngineTests(unittest.TestCase):
 
     def test_dispatch_timing_fallback_from_dispatched_at_and_explicit_override(self):
         for idx in range(25):
-            self.write(f'docs/t_{idx:02d}.md', f'# T {idx}\n')
+            self.write_manifest_doc(f'docs/t_{idx:02d}.md', f'T {idx}')
         code, _, stderr = self.init_run()
         self.assertEqual(code, 0, stderr)
         code, prepared, stderr = run_flow(
@@ -4110,7 +4303,8 @@ class FlowEngineTests(unittest.TestCase):
 
         clamp_dir = self.root / 'run-clamp'
         code, _, stderr = self.init_run(
-            extra_args=['--scope', 'docs/t_00.md'], run_dir=clamp_dir
+            extra_args=['--scope', 'docs/t_00.md', '--no-reuse-prior-verdicts'],
+            run_dir=clamp_dir,
         )
         self.assertEqual(code, 0, stderr)
         code, _, stderr = run_flow(['prepare-round', '--run-dir', str(clamp_dir)])
@@ -4149,7 +4343,7 @@ class FlowEngineTests(unittest.TestCase):
         self,
     ):
         for idx in range(25):
-            self.write(f'docs/r_{idx:02d}.md', f'# R {idx}\n')
+            self.write_manifest_doc(f'docs/r_{idx:02d}.md', f'R {idx}')
         acceptance = [
             {
                 'id': 'A1',
@@ -4551,6 +4745,19 @@ class FlowEngineTests(unittest.TestCase):
             self.assertIn('--gate-report', prompt_text)
         self.assertTrue(packet['context_pack'])
         self.assertIn(packet['context_pack'], prompt_text)
+        self.assertIn('pre_verified_by_engine: true', prompt_text)
+        self.assertIn('## Inline diff', prompt_text)
+        self.assertIn('## Inline context pack', prompt_text)
+        self.assertIn('| `proven by test` |', prompt_text)
+        closeout_text = (SCRIPTS_DIR.parent / 'references' / 'closeout.md').read_text(
+            encoding='utf-8'
+        )
+        status_table = closeout_text[closeout_text.index('| status |') :].split(
+            '\n\n', 1
+        )[0]
+        self.assertIn(status_table, prompt_text)
+        self.assertIn('Main returns one', prompt_text)
+        self.assertIn('Result schema example:', prompt_text)
         section_positions = [
             prompt_text.index(heading)
             for heading in ('## Role', '## Inputs', '## Routing', '## Return')
@@ -4708,9 +4915,28 @@ class FlowEngineTests(unittest.TestCase):
         self.assertIn('context only', verify_prompt)
         self.assertIn('include_style_section=false', verify_prompt)
 
+    def test_compiled_prompt_omits_inline_diff_when_exceeding_line_limit(self):
+        self.write('src/big.py', 'line_0 = 0\n')
+        self.git('add', 'src/big.py')
+        self.git('commit', '-qm', 'add big.py')
+        large_lines = ''.join(f'line_{i} = {i}\n' for i in range(650))
+        self.write('src/big.py', large_lines)
+        code, _, stderr = self.init_run()
+        self.assertEqual(code, 0, stderr)
+        code, prepared, stderr = run_flow(
+            ['prepare-round', '--run-dir', str(self.run_dir)]
+        )
+        self.assertEqual(code, 0, stderr)
+        prompt_text = Path(prepared['dispatches'][0]['prompt_path']).read_text(
+            encoding='utf-8'
+        )
+        self.assertIn('pre_verified_by_engine: true', prompt_text)
+        self.assertNotIn('## Inline diff', prompt_text)
+        self.assertIn(prepared['dispatches'][0]['diff_artifact']['path'], prompt_text)
+
     def test_status_gate_summary_open_retry_closed_and_invalidated(self):
         for idx in range(25):
-            self.write(f'docs/s_{idx:02d}.md', f'# S {idx}\n')
+            self.write_manifest_doc(f'docs/s_{idx:02d}.md', f'S {idx}')
         acceptance = [
             {'id': 'A1', 'text': 'G1 criterion', 'source': 'spec#1', 'group': 'g1'},
             {'id': 'A2', 'text': 'G2 criterion', 'source': 'spec#2', 'group': 'g2'},
@@ -5764,6 +5990,1318 @@ class FlowEngineTests(unittest.TestCase):
                     expected_then_command,
                 )
 
+    def _run_mechanical_fix_round(self, case):
+        base = case.get('base', 'def main():\n    # old note\n    return 1\n')
+        self.write('src/app.py', base)
+        scope = ['src/app.py', *case.get('extra_scope', ())]
+        scope_args = []
+        for rel_path in scope[1:]:
+            self.write(rel_path, 'OTHER = 1\n')
+            scope_args += ['--scope', rel_path]
+        run_dir = self.root / f'run-skip-{case["name"]}'
+        code, _, stderr = self.init_run(
+            extra_args=[
+                '--mode',
+                case.get('mode', 'standard'),
+                '--scope',
+                'src/app.py',
+                *scope_args,
+            ],
+            run_dir=run_dir,
+        )
+        self.assertEqual(code, 0, stderr)
+        code, _, stderr = run_flow(['prepare-round', '--run-dir', str(run_dir)])
+        self.assertEqual(code, 0, stderr)
+        finding = {
+            'id': 'F1',
+            'severity': case.get('severity', 'Minor'),
+            'file': 'src/app.py',
+            'line': 2,
+            'summary': 'Stale note',
+            'standard': 'standards/code-design.md',
+        }
+        code, ingested, stderr = run_flow(
+            [
+                'ingest-round',
+                '--run-dir',
+                str(run_dir),
+                '--results',
+                json.dumps(
+                    [
+                        {
+                            'group': 'g1',
+                            'read': scope,
+                            'findings': [finding],
+                            'acceptance': [],
+                        }
+                    ]
+                ),
+            ]
+        )
+        self.assertEqual(code, 0, (ingested, stderr))
+        self.assertEqual(ingested['action'], 'fix')
+
+        check_specs = case.get(
+            'checks', [{'command': ['make', 'test'], 'exit_status': 0}]
+        )
+        early_checks = (
+            self._logged_checks(run_dir, check_specs, scope)
+            if case.get('log_before_fix')
+            else None
+        )
+        self.write('src/app.py', case.get('fixed', base.replace('old', 'new')))
+        if case.get('fix_keeps_old_mtime'):
+            old_ns = time.time_ns() - 10 * NS_PER_SECOND
+            os.utime(self.repo / 'src/app.py', ns=(old_ns, old_ns))
+        if case.get('checks_before_record_fixes'):
+            early_checks = self._logged_checks(
+                run_dir, check_specs, scope, started_ns=time.time_ns()
+            )
+        record_args = [
+            'record-fixes',
+            '--run-dir',
+            str(run_dir),
+            '--dispositions',
+            json.dumps(
+                [
+                    {
+                        'id': 'F1',
+                        'classification': case.get('classification', 'mechanical'),
+                        'disposition': 'fixed',
+                    }
+                ]
+            ),
+        ]
+        if 'added' in case:
+            self.write(case['added'], 'VALUE = 1\n')
+            record_args += ['--added', json.dumps({case['added']: 'split helper'})]
+        if early_checks:
+            record_args += ['--check-results', json.dumps(early_checks)]
+        for check_argv in case.get('record_checks', ()):
+            record_args += ['--check', json.dumps(check_argv)]
+        code, recorded, stderr = run_flow(record_args)
+        self.assertEqual(code, 0, (recorded, stderr))
+        if 'after_record' in case:
+            self.write('src/app.py', case['after_record'])
+        prepare_args = list(case.get('prepare_args', ()))
+        if early_checks is None:
+            checks = self._logged_checks(
+                run_dir, check_specs, scope, started_ns=time.time_ns()
+            )
+            if checks:
+                prepare_args += ['--check-results', json.dumps(checks)]
+
+        code, prepared, stderr = run_flow(
+            ['prepare-round', '--run-dir', str(run_dir), *prepare_args]
+        )
+        self.assertEqual(code, 0, (prepared, stderr))
+        code, status, stderr = run_flow(['status', '--run-dir', str(run_dir)])
+        self.assertEqual(code, 0, (status, stderr))
+        return prepared, status
+
+    def _logged_checks(self, run_dir, checks, paths, started_ns=None):
+        """Write a log for each check result and start it at started_ns, or one second before the newest scoped-file mtime for a run before the fix."""
+        before_fix_ns = (
+            max((self.repo / rel_path).stat().st_mtime_ns for rel_path in paths)
+            - NS_PER_SECOND
+        )
+        logged = []
+        for index, check in enumerate(checks):
+            item = {
+                key: value
+                for key, value in check.items()
+                if key not in ('log', 'started', 'started_before_fix')
+            }
+            if check.get('started', True):
+                item['started_ns'] = (
+                    before_fix_ns
+                    if started_ns is None or check.get('started_before_fix')
+                    else started_ns
+                )
+            if check.get('log', True):
+                log_path = run_dir / f'post-fix-check-{index}.log'
+                log_path.write_text(f'exit {check["exit_status"]}\n', encoding='utf-8')
+                item['log_path'] = str(log_path)
+            logged.append(item)
+        return logged
+
+    def test_standard_mode_skips_verification_for_checked_ast_equal_mechanical_fix(
+        self,
+    ):
+        expected = {
+            'reason': 'mechanical-only, AST-equal',
+            'round': 1,
+            'files': ['src/app.py'],
+            'changed_lines': 2,
+        }
+        cases = (
+            {'name': 'eligible'},
+            {
+                'name': 'record-fixes-check',
+                'checks': [],
+                'record_checks': [[sys.executable, '-c', 'pass']],
+            },
+            {
+                'name': 'stale-record-fixes-result-with-fresh-prepare-check',
+                'checks_before_record_fixes': True,
+                'prepare_args': ['--check', json.dumps([sys.executable, '-c', 'pass'])],
+            },
+        )
+        for case in cases:
+            with self.subTest(case=case['name']):
+                prepared, status = self._run_mechanical_fix_round(case)
+
+                self.assertEqual(prepared['action'], 'checks_and_ready')
+                self.assertEqual(prepared['verification_skipped'], expected)
+                self.assertEqual(status['verification_skipped'], expected)
+
+    def test_status_drops_verification_skip_after_a_later_dispatched_round(self):
+        prepared, _ = self._run_mechanical_fix_round({'name': 'skip-then-final'})
+        self.assertEqual(prepared['action'], 'checks_and_ready')
+        run_dir = self.root / 'run-skip-skip-then-final'
+
+        code, dispatched, stderr = run_flow(
+            ['prepare-round', '--run-dir', str(run_dir), '--round-kind', 'final-style']
+        )
+        self.assertEqual(code, 0, (dispatched, stderr))
+        self.assertEqual(dispatched['action'], 'dispatch')
+        code, status, stderr = run_flow(['status', '--run-dir', str(run_dir)])
+
+        self.assertEqual(code, 0, (status, stderr))
+        self.assertNotIn('verification_skipped', status)
+
+    def test_standard_mode_keeps_verification_round_when_a_skip_condition_fails(
+        self,
+    ):
+        many_notes = ''.join(f'    # old note {index}\n' for index in range(21))
+        cases = (
+            {'name': 'semantic', 'classification': 'semantic'},
+            {
+                'name': 'ast-change',
+                'fixed': 'def main():\n    # new note\n    return 2\n',
+            },
+            {
+                'name': 'failed-check',
+                'checks': [{'command': ['make', 'test'], 'exit_status': 1}],
+            },
+            {'name': 'no-checks', 'checks': []},
+            {
+                'name': 'check-without-log',
+                'checks': [
+                    {'command': ['make', 'test'], 'exit_status': 0, 'log': False}
+                ],
+            },
+            {
+                'name': 'check-started-before-fix-edit',
+                'checks': [
+                    {
+                        'command': ['make', 'test'],
+                        'exit_status': 0,
+                        'started_before_fix': True,
+                    }
+                ],
+            },
+            {
+                'name': 'check-without-start-time',
+                'checks': [
+                    {'command': ['make', 'test'], 'exit_status': 0, 'started': False}
+                ],
+            },
+            {'name': 'check-log-before-fix-edit', 'log_before_fix': True},
+            {
+                'name': 'check-started-before-record-fixes',
+                'fix_keeps_old_mtime': True,
+                'checks_before_record_fixes': True,
+            },
+            {'name': 'major', 'severity': 'Major'},
+            {'name': 'added-path', 'added': 'src/extra.py'},
+            {
+                'name': 'over-line-limit',
+                'base': 'def main():\n' + many_notes + '    return 1\n',
+                'fixed': 'def main():\n'
+                + many_notes.replace('old', 'new')
+                + '    return 1\n',
+            },
+            {
+                'name': 'moved-after-record',
+                'after_record': 'def main():\n    # later note\n    return 1\n',
+            },
+            {'name': 'thorough', 'mode': 'thorough'},
+        )
+        for case in cases:
+            with self.subTest(case=case['name']):
+                prepared, status = self._run_mechanical_fix_round(case)
+
+                self.assertEqual(prepared['action'], 'dispatch')
+                self.assertEqual(prepared['round_kind'], 'post-exit-correctness')
+                self.assertNotIn('verification_skipped', prepared)
+                self.assertNotIn('verification_skipped', status)
+
+    def test_failed_skip_assessment_check_stops_before_dispatch(self):
+        failing = [sys.executable, '-c', 'import sys; sys.exit(1)']
+
+        prepared, status = self._run_mechanical_fix_round(
+            {
+                'name': 'skip-check-fails',
+                'prepare_args': ('--check', json.dumps(failing)),
+            }
+        )
+
+        self.assertEqual(prepared['action'], 'fix_failed_checks')
+        self.assertEqual(prepared['round'], 1)
+        self.assertEqual(
+            [item['command'] for item in prepared['failed_checks']], [failing]
+        )
+        self.assertEqual(prepared['next']['command'], 'prepare-round')
+        self.assertNotIn('dispatches', prepared)
+        self.assertNotIn('verification_skipped', status)
+
+    def test_round_after_failed_skip_assessment_check_reviews_check_fix_files(self):
+        failing = [sys.executable, '-c', 'import sys; sys.exit(1)']
+        prepared, _ = self._run_mechanical_fix_round(
+            {
+                'name': 'skip-check-fixed',
+                'extra_scope': ['src/b.py'],
+                'prepare_args': ('--check', json.dumps(failing)),
+            }
+        )
+        self.assertEqual(prepared['action'], 'fix_failed_checks')
+
+        self.write('src/b.py', 'OTHER = 2\n')
+        code, next_round, stderr = run_flow(
+            ['prepare-round', '--run-dir', str(self.root / 'run-skip-skip-check-fixed')]
+        )
+
+        self.assertEqual(code, 0, (next_round, stderr))
+        self.assertEqual(
+            sorted(
+                rel_path
+                for dispatch in next_round['dispatches']
+                for rel_path in json.loads(Path(dispatch['packet_path']).read_text())[
+                    'assigned_paths'
+                ]
+            ),
+            ['src/app.py', 'src/b.py'],
+        )
+
+    def _ingest_and_fix(self, run_dir, findings, read, edits, fixed_ids):
+        code, ingested, stderr = run_flow(
+            [
+                'ingest-round',
+                '--run-dir',
+                str(run_dir),
+                '--results',
+                json.dumps(
+                    [
+                        {
+                            'group': 'g1',
+                            'read': read,
+                            'findings': findings,
+                            'acceptance': [],
+                        }
+                    ]
+                ),
+            ]
+        )
+        self.assertEqual(code, 0, (ingested, stderr))
+        self.assertEqual(ingested['action'], 'fix')
+        for rel_path, content in edits.items():
+            self.write(rel_path, content)
+        dispositions = [
+            {'id': finding_id, 'classification': 'semantic', 'disposition': 'fixed'}
+            for finding_id in fixed_ids
+        ]
+        code, recorded, stderr = run_flow(
+            [
+                'record-fixes',
+                '--run-dir',
+                str(run_dir),
+                '--dispositions',
+                json.dumps(dispositions),
+            ]
+        )
+        self.assertEqual(code, 0, (recorded, stderr))
+
+    def test_follow_up_round_skips_file_unchanged_since_last_round_with_closed_findings(
+        self,
+    ):
+        cases = (
+            {
+                'name': 'unchanged-closed',
+                'round2_finding': 'src/a.py',
+                'round2_edits': ('src/a.py',),
+                'round1_fixed': ('F1', 'F2'),
+                'scope': ['src/a.py'],
+                'skipped': ['src/b.py'],
+            },
+            {
+                'name': 'edited-again',
+                'round2_finding': 'src/a.py',
+                'round2_edits': ('src/a.py', 'src/b.py'),
+                'round1_fixed': ('F1', 'F2'),
+                'scope': ['src/a.py', 'src/b.py'],
+                'skipped': None,
+            },
+            {
+                'name': 'last-round-finding',
+                'round2_finding': 'src/b.py',
+                'round2_edits': ('src/a.py',),
+                'round1_fixed': ('F1', 'F2'),
+                'scope': ['src/a.py', 'src/b.py'],
+                'skipped': None,
+            },
+            {
+                'name': 'open-finding',
+                'round2_finding': 'src/a.py',
+                'round2_edits': ('src/a.py',),
+                'round1_fixed': ('F1',),
+                'scope': ['src/a.py', 'src/b.py'],
+                'skipped': None,
+            },
+        )
+        for case in cases:
+            with self.subTest(case=case['name']):
+                run_dir = self.root / f'run-unchanged-{case["name"]}'
+                self._run_two_fix_rounds(
+                    run_dir,
+                    case['round1_fixed'],
+                    case['round2_finding'],
+                    case['round2_edits'],
+                )
+
+                code, prepared, stderr = run_flow(
+                    ['prepare-round', '--run-dir', str(run_dir)]
+                )
+
+                self.assertEqual(code, 0, (prepared, stderr))
+                self.assertEqual(prepared['action'], 'dispatch')
+                self.assertEqual(prepared['round'], 3)
+                self.assertEqual(prepared.get('unchanged_skipped'), case['skipped'])
+                self.assertEqual(self._round_paths(run_dir, 3), case['scope'])
+
+    def _run_two_fix_rounds(
+        self, run_dir, round1_fixed, round2_finding, round2_edits, mode='thorough'
+    ):
+        """Review src/a.py and src/b.py, fix, run a fix-delta correctness round, and fix again."""
+
+        def finding(finding_id, rel_path):
+            return {
+                'id': finding_id,
+                'severity': 'Major',
+                'file': rel_path,
+                'line': 1,
+                'summary': 'Wrong value',
+                'standard': 'standards/code-style.md',
+            }
+
+        self.write('src/a.py', 'A = 1\n')
+        self.write('src/b.py', 'B = 1\n')
+        code, _, stderr = self.init_run(
+            extra_args=[
+                '--mode',
+                mode,
+                '--scope',
+                'src/a.py',
+                '--scope',
+                'src/b.py',
+            ],
+            run_dir=run_dir,
+        )
+        self.assertEqual(code, 0, stderr)
+        both = ['src/a.py', 'src/b.py']
+        code, _, stderr = run_flow(['prepare-round', '--run-dir', str(run_dir)])
+        self.assertEqual(code, 0, stderr)
+        self._ingest_and_fix(
+            run_dir,
+            [finding('F1', 'src/a.py'), finding('F2', 'src/b.py')],
+            both,
+            {'src/a.py': 'A = 2\n', 'src/b.py': 'B = 2\n'},
+            round1_fixed,
+        )
+        code, _, stderr = run_flow(['prepare-round', '--run-dir', str(run_dir)])
+        self.assertEqual(code, 0, stderr)
+        self._ingest_and_fix(
+            run_dir,
+            [finding('F3', round2_finding)],
+            both,
+            {rel_path: 'VALUE = 3\n' for rel_path in round2_edits},
+            ('F3',),
+        )
+
+    def _round_paths(self, run_dir, round_num):
+        state = json.loads((run_dir / 'flow-state.json').read_text())
+        return sorted(
+            rel_path
+            for group in state['rounds'][str(round_num)]['groups'].values()
+            for rel_path in group['paths']
+        )
+
+    def test_final_style_round_keeps_file_only_a_correctness_only_round_saw(self):
+        run_dir = self.root / 'run-unchanged-final-style'
+        self._run_two_fix_rounds(
+            run_dir, ('F1', 'F2'), 'src/a.py', ('src/a.py',), mode='standard'
+        )
+
+        code, prepared, stderr = run_flow(
+            ['prepare-round', '--run-dir', str(run_dir), '--round-kind', 'final-style']
+        )
+
+        self.assertEqual(code, 0, (prepared, stderr))
+        self.assertEqual(prepared['action'], 'dispatch')
+        self.assertEqual(prepared['round_kind'], 'final-style')
+        self.assertIsNone(prepared.get('unchanged_skipped'))
+        self.assertEqual(self._round_paths(run_dir, 3), ['src/a.py', 'src/b.py'])
+
+    def _prepare_with_sync_check(self, name, recipe):
+        self.write('Makefile', f'sync-check:\n\t@{recipe}\n')
+        self.write('src/app.py', 'VALUE = 1\n')
+        run_dir = self.root / f'run-sync-{name}'
+        code, _, stderr = self.init_run(
+            extra_args=['--scope', 'src/app.py'], run_dir=run_dir
+        )
+        self.assertEqual(code, 0, stderr)
+        code, prepared, stderr = run_flow(['prepare-round', '--run-dir', str(run_dir)])
+        self.assertEqual(code, 0, (prepared, stderr))
+        sync_checks = [
+            item
+            for item in prepared['check_results']
+            if item['command'] == ['make', 'sync-check']
+        ]
+        self.assertEqual(len(sync_checks), 1)
+        return prepared, sync_checks[0]
+
+    def test_pre_round_gate_dispatches_review_after_passing_make_sync_check(self):
+        prepared, sync_check = self._prepare_with_sync_check('passing', 'true')
+
+        self.assertEqual(prepared['action'], 'dispatch')
+        self.assertEqual(sync_check['exit_status'], 0)
+
+    def test_pre_round_gate_stops_on_failing_make_sync_check(self):
+        prepared, sync_check = self._prepare_with_sync_check('failing', 'false')
+
+        self.assertEqual(prepared['action'], 'fix_style_gate')
+        self.assertNotEqual(sync_check['exit_status'], 0)
+        self.assertEqual(
+            [item['tool'] for item in prepared['diagnostics']], ['sync-check']
+        )
+        self.assertNotIn('dispatches', prepared)
+
+    def _review_fix_and_prepare(
+        self,
+        run_dir,
+        scope,
+        finding_file,
+        edits,
+        record_args=(),
+        prepare_args=(),
+        init_args=(),
+        agent_id=None,
+    ):
+        init_args = ['--mode', 'standard', *init_args]
+        for rel_path in scope:
+            init_args += ['--scope', rel_path]
+        code, _, stderr = self.init_run(extra_args=init_args, run_dir=run_dir)
+        self.assertEqual(code, 0, stderr)
+        code, _, stderr = run_flow(['prepare-round', '--run-dir', str(run_dir)])
+        self.assertEqual(code, 0, stderr)
+        finding = {
+            'id': 'F1',
+            'severity': 'Major',
+            'file': finding_file,
+            'line': 1,
+            'summary': 'Wrong value',
+            'standard': 'standards/code-style.md',
+        }
+        result = {
+            'group': 'g1',
+            'read': list(scope),
+            'findings': [finding],
+            'acceptance': [],
+            **({'agent_id': agent_id} if agent_id else {}),
+        }
+        code, ingested, stderr = run_flow(
+            [
+                'ingest-round',
+                '--run-dir',
+                str(run_dir),
+                '--results',
+                json.dumps([result]),
+            ]
+        )
+        self.assertEqual(code, 0, (ingested, stderr))
+        self.assertEqual(ingested['action'], 'fix')
+        for rel_path, content in edits.items():
+            self.write(rel_path, content)
+        dispositions = [
+            {'id': 'F1', 'classification': 'semantic', 'disposition': 'fixed'}
+        ]
+        code, recorded, stderr = run_flow(
+            [
+                'record-fixes',
+                '--run-dir',
+                str(run_dir),
+                '--dispositions',
+                json.dumps(dispositions),
+                *record_args,
+            ]
+        )
+        self.assertEqual(code, 0, (recorded, stderr))
+        code, prepared, stderr = run_flow(
+            ['prepare-round', '--run-dir', str(run_dir), *prepare_args]
+        )
+        self.assertEqual(code, 0, (prepared, stderr))
+        return prepared
+
+    _DELTA_BASE = (
+        'def helper(value):\n    return value + 1\n\n\ndef other():\n    return 0\n'
+    )
+
+    def _delta_dispatch(self, name, base, edits, record_args=(), agent_id=None):
+        self.write('src/app.py', base)
+        prepared = self._review_fix_and_prepare(
+            self.root / f'run-delta-{name}',
+            ['src/app.py'],
+            'src/app.py',
+            edits,
+            record_args=record_args,
+            agent_id=agent_id,
+        )
+        self.assertEqual(prepared['action'], 'dispatch')
+        [dispatch] = prepared['dispatches']
+        packet = json.loads(Path(dispatch['packet_path']).read_text())
+        return dispatch, packet['delta_context']
+
+    def _helper_caller_refs(self, context):
+        return [(ref['path'], ref['line']) for ref in context['callers']['helper']]
+
+    def test_fix_delta_round_bounds_review_to_touched_symbols_and_callers(self):
+        self.write('src/use.py', 'from app import helper\n\nRESULT = helper(1)\n')
+        self.git('add', 'src/use.py')
+        self.git('commit', '-qm', 'caller')
+        cases = (('fresh', None), ('resume', 'agent-a'))
+        for dispatch_mode, agent_id in cases:
+            with self.subTest(dispatch_mode=dispatch_mode):
+                dispatch, context = self._delta_dispatch(
+                    f'bounded-{dispatch_mode}',
+                    self._DELTA_BASE,
+                    {'src/app.py': self._DELTA_BASE.replace('+ 1', '+ 2')},
+                    agent_id=agent_id,
+                )
+                prompt_text = Path(dispatch['prompt_path']).read_text()
+
+                self.assertEqual(dispatch['dispatch_mode'], dispatch_mode)
+                self.assertEqual(dispatch['review_scope'], 'delta')
+                self.assertEqual(
+                    context['touched_symbols'],
+                    [{'path': 'src/app.py', 'symbol': 'helper', 'line': 1}],
+                )
+                self.assertEqual(
+                    self._helper_caller_refs(context),
+                    [('src/use.py', '1'), ('src/use.py', '3')],
+                )
+                self.assertIn('Review scope: `delta`', prompt_text)
+                self.assertIn('`helper`', prompt_text)
+                self.assertIn('`src/use.py:3`', prompt_text)
+
+    def test_fix_delta_callers_include_untracked_modules(self):
+        self.write('src/new_use.py', 'from app import helper\n\nRESULT = helper(1)\n')
+
+        dispatch, context = self._delta_dispatch(
+            'untracked-caller',
+            self._DELTA_BASE,
+            {'src/app.py': self._DELTA_BASE.replace('+ 1', '+ 2')},
+        )
+
+        self.assertEqual(dispatch['review_scope'], 'delta')
+        self.assertEqual(
+            self._helper_caller_refs(context),
+            [('src/new_use.py', '1'), ('src/new_use.py', '3')],
+        )
+
+    def test_fix_delta_round_falls_back_to_whole_file_for_unbounded_delta(self):
+        large = ''.join(f'VALUE_{index} = {index}\n' for index in range(400))
+        cases = (
+            {
+                'name': 'huge',
+                'base': large,
+                'edits': {'src/app.py': large.replace(' = ', ' = 1 + ')},
+                'record': (),
+                'reason': 'fix delta exceeds the inline diff limit',
+            },
+            {
+                'name': 'added-path',
+                'base': self._DELTA_BASE,
+                'edits': {
+                    'src/app.py': self._DELTA_BASE.replace('+ 1', '+ 2'),
+                    'src/extra.py': 'EXTRA = 1\n',
+                },
+                'record': ('--added', json.dumps({'src/extra.py': 'split helper'})),
+                'reason': 'fix delta adds, deletes, or renames a path',
+            },
+        )
+        for case in cases:
+            with self.subTest(case=case['name']):
+                dispatch, context = self._delta_dispatch(
+                    case['name'], case['base'], case['edits'], case['record']
+                )
+
+                self.assertEqual(dispatch['review_scope'], 'whole-file')
+                self.assertEqual(context['reason'], case['reason'])
+                self.assertNotIn('touched_symbols', context)
+                self.assertIn(case['reason'], Path(dispatch['prompt_path']).read_text())
+
+    def test_fix_delta_hunk_lines_that_look_like_file_headers_stay_hunk_lines(self):
+        self.write('q.sql', 'SELECT 1;\nSELECT 2;\n')
+        self.write('notes.txt', 'one\n++ b/x\ntwo\n')
+        diff_text = (
+            '--- a/q.sql\n+++ b/q.sql\n@@ -1,3 +1,2 @@\n'
+            ' SELECT 1;\n--- old comment\n SELECT 2;\n'
+            '--- a/notes.txt\n+++ b/notes.txt\n@@ -1,2 +1,3 @@\n'
+            ' one\n+++ b/x\n two\n'
+        )
+
+        context = bound_fix_delta(
+            diff_text, str(self.repo), set(), ['notes.txt', 'q.sql']
+        )
+
+        self.assertEqual(context['review_scope'], 'delta')
+        self.assertEqual(
+            context['touched_symbols'],
+            [
+                {'path': 'notes.txt', 'symbol': '<module>', 'line': None},
+                {'path': 'q.sql', 'symbol': '<module>', 'line': None},
+            ],
+        )
+
+    def test_fix_delta_falls_back_to_whole_file_for_assigned_path_without_hunk(self):
+        self.write('src/a.py', 'A = 2\n')
+        self.write('src/b.py', 'B = 1\n')
+        diff_text = '--- a/src/a.py\n+++ b/src/a.py\n@@ -1 +1 @@\n-A = 1\n+A = 2\n'
+
+        context = bound_fix_delta(
+            diff_text, str(self.repo), set(), ['src/a.py', 'src/b.py']
+        )
+
+        self.assertEqual(
+            context,
+            {
+                'review_scope': 'whole-file',
+                'reason': 'assigned path has no fix-delta hunk: src/b.py',
+            },
+        )
+
+    def test_fix_delta_last_line_newline_change_keeps_later_files_bounded(self):
+        body = 'def f():\n' + ''.join(f'    print({i})\n' for i in range(8))
+        later = 'def h():\n    return 1\n\n\ndef g():\n    return 0\n'
+        cases = (
+            ('newline-added', body + 'X = 1', body + 'X = 2\n'),
+            ('newline-removed', body + 'X = 1\n', body + 'X = 2'),
+        )
+        for name, base, edited in cases:
+            with self.subTest(case=name):
+                self.write('src/a.py', base)
+                self.write('src/b.py', later)
+                prepared = self._review_fix_and_prepare(
+                    self.root / f'run-delta-eol-{name}',
+                    ['src/a.py', 'src/b.py'],
+                    'src/a.py',
+                    {'src/a.py': edited, 'src/b.py': later.replace('0', '9')},
+                )
+                [dispatch] = prepared['dispatches']
+                packet = json.loads(Path(dispatch['packet_path']).read_text())
+
+                self.assertEqual(
+                    packet['delta_context']['touched_symbols'],
+                    [
+                        {'path': 'src/a.py', 'symbol': '<module>', 'line': None},
+                        {'path': 'src/b.py', 'symbol': 'g', 'line': 5},
+                    ],
+                )
+
+    def test_fix_delta_numbers_lines_like_unified_diff_and_ast(self):
+        prints = ''.join(f'    print({i})\n' for i in range(8))
+        cases = (
+            (
+                'form-feed-python',
+                'src/a.py',
+                'def f():\n    return 1\n\x0c\ndef g():\n    return 0\n',
+                'def f():\n    return 1\n\x0c\ndef g():\n    return 9\n',
+                ('delta', [{'path': 'src/a.py', 'symbol': 'g', 'line': 4}]),
+            ),
+            (
+                'form-feed-regex',
+                'src/a.js',
+                'function f() {\n  a();\x0c b();\n}\n'
+                'function g() { return 0; }\nfunction h() { return 1; }\n',
+                'function f() {\n  a();\x0c b();\n}\n'
+                'function g() { return 9; }\nfunction h() { return 1; }\n',
+                ('delta', [{'path': 'src/a.js', 'symbol': 'g', 'line': 4}]),
+            ),
+            (
+                'lone-cr-outside-hunk',
+                'src/a.py',
+                f'X = 1  # a\rb = 2\ndef f():\n{prints}def g():\n    return 0\n',
+                f'X = 1  # a\rb = 2\ndef f():\n{prints}def g():\n    return 9\n',
+                ('whole-file', None),
+            ),
+            (
+                'lone-cr-removed-line',
+                'src/a.py',
+                'X = 1  # a\rb = 2\n\n\ndef g():\n    return 0\n',
+                'X = 1\n\n\ndef g():\n    return 0\n',
+                ('whole-file', None),
+            ),
+        )
+        for name, rel_path, base, edited, expected in cases:
+            with self.subTest(case=name):
+                self.write(rel_path, base)
+                prepared = self._review_fix_and_prepare(
+                    self.root / f'run-delta-lines-{name}',
+                    [rel_path],
+                    rel_path,
+                    {rel_path: edited},
+                )
+                [dispatch] = prepared['dispatches']
+                context = json.loads(Path(dispatch['packet_path']).read_text())[
+                    'delta_context'
+                ]
+
+                self.assertEqual(
+                    (context['review_scope'], context.get('touched_symbols')),
+                    expected,
+                )
+
+    def test_prepare_round_clamps_routed_effort_to_supported_efforts(self):
+        self.write('src/app.py', 'VALUE = 1\n')
+
+        prepared = self._review_fix_and_prepare(
+            self.root / 'run-effort-clamp',
+            ['src/app.py'],
+            'src/app.py',
+            {'src/app.py': 'VALUE = 2\n'},
+            prepare_args=('--round-kind', 'final-style'),
+            init_args=('--supported-efforts', 'medium,high'),
+        )
+
+        [dispatch] = prepared['dispatches']
+        self.assertEqual(
+            (dispatch['effort'], dispatch.get('routed_effort')), ('medium', 'low')
+        )
+
+    def test_init_rejects_unknown_supported_effort(self):
+        self.write('src/app.py', 'VALUE = 1\n')
+
+        code, out, _ = self.init_run(
+            extra_args=['--scope', 'src/app.py', '--supported-efforts', 'turbo'],
+            run_dir=self.root / 'run-effort-bad',
+        )
+
+        self.assertNotEqual(code, 0, out)
+
+    def _ingest_follow_up_with_delta_check(
+        self,
+        name,
+        check_argv,
+        flags=(),
+        ingest_flags=(),
+        round_kind='post-exit-correctness',
+        collect_before_ingest=False,
+    ):
+        self.write('src/app.py', 'VALUE = 1\n')
+        self.write('src/b.py', 'OTHER = 1\n')
+        run_dir = self.root / f'run-supersede-{name}'
+        prepared = self._review_fix_and_prepare(
+            run_dir,
+            ['src/app.py', 'src/b.py'],
+            'src/app.py',
+            {'src/app.py': 'VALUE = 2\n'},
+            prepare_args=(
+                '--round-kind',
+                round_kind,
+                '--check',
+                json.dumps(check_argv),
+                *flags,
+            ),
+        )
+        if prepared['action'] != 'dispatch':
+            return run_dir, prepared, []
+        if collect_before_ingest:
+            run_flow(['collect-checks', '--run-dir', str(run_dir), '--timeout', '60'])
+        late_finding = {
+            'id': 'F2',
+            'severity': 'Minor',
+            'file': 'src/app.py',
+            'line': 1,
+            'summary': 'Rename VALUE',
+            'standard': 'standards/code-style.md',
+        }
+        result = {
+            'group': prepared['dispatches'][0]['group'],
+            'read': ['src/app.py'],
+            'findings': [late_finding],
+            'acceptance': [],
+        }
+        code, ingested, stderr = run_flow(
+            [
+                'ingest-round',
+                '--run-dir',
+                str(run_dir),
+                '--results',
+                json.dumps([result]),
+                *ingest_flags,
+            ]
+        )
+        self.assertEqual(code, 0, (ingested, stderr))
+        ledger = json.loads((run_dir / 'dispositions.json').read_text())
+        round_two = [f for f in ledger['findings'] if f.get('round') == 2]
+        return run_dir, ingested, round_two
+
+    def test_follow_up_ingest_with_pending_groups_fails_before_async_check_wait(self):
+        unknown_group = [{'group': 'no-such-group', 'findings': [], 'acceptance': []}]
+        cases = (
+            ('pending-groups', (), 'pending group results'),
+            (
+                'unknown-group',
+                ('--results', json.dumps(unknown_group)),
+                'unknown group in results',
+            ),
+        )
+        for name, ingest_args, expected_error in cases:
+            with self.subTest(case=name):
+                release = self.root / f'release-check-{name}'
+                finished = self.root / f'check-finished-{name}'
+                held_check = [
+                    sys.executable,
+                    '-c',
+                    'import pathlib, sys, time\n'
+                    'release, finished = map(pathlib.Path, sys.argv[1:])\n'
+                    'deadline = time.monotonic() + 60\n'
+                    'while not release.exists() and time.monotonic() < deadline:\n'
+                    '    time.sleep(0.05)\n'
+                    'finished.write_text("done")\n',
+                    str(release),
+                    str(finished),
+                ]
+                self.write('src/app.py', 'VALUE = 1\n')
+                run_dir = self.root / f'run-before-wait-{name}'
+                prepared = self._review_fix_and_prepare(
+                    run_dir,
+                    ['src/app.py'],
+                    'src/app.py',
+                    {'src/app.py': 'VALUE = 2\n'},
+                    prepare_args=('--check', json.dumps(held_check), '--async-checks'),
+                )
+                self.assertEqual(prepared['action'], 'dispatch')
+
+                code, ingested, _ = run_flow(
+                    ['ingest-round', '--run-dir', str(run_dir), *ingest_args]
+                )
+                check_finished_during_ingest = finished.exists()
+                release.write_text('go')
+                run_flow(
+                    ['collect-checks', '--run-dir', str(run_dir), '--timeout', '60']
+                )
+
+                self.assertEqual(
+                    (
+                        code,
+                        ingested['error'].split(':')[0],
+                        check_finished_during_ingest,
+                    ),
+                    (2, expected_error, False),
+                )
+
+    def test_passing_delta_check_keeps_follow_up_review_result(self):
+        _, ingested, round_two = self._ingest_follow_up_with_delta_check(
+            'sync-passing', [sys.executable, '-c', 'pass']
+        )
+
+        self.assertEqual(ingested['action'], 'fix_terminal')
+        self.assertEqual(len(round_two), 1)
+
+    def test_failed_delta_check_supersedes_follow_up_review_result(self):
+        cases = (
+            {'name': 'sync-failing', 'delay': 0, 'expected_round': 2},
+            {
+                'name': 'async-failing',
+                'delay': 0,
+                'flags': ('--async-checks',),
+                'expected_round': 3,
+            },
+            {
+                'name': 'async-failing-after-check-wait',
+                'delay': 3,
+                'flags': ('--async-checks',),
+                'ingest_flags': ('--check-wait', '0'),
+                'expected_round': 3,
+            },
+            {
+                'name': 'async-failing-collected-before-ingest',
+                'delay': 0,
+                'flags': ('--async-checks',),
+                'collect_before_ingest': True,
+                'expected_round': 3,
+            },
+            {
+                'name': 'final-style-sync-failing',
+                'delay': 0,
+                'round_kind': 'final-style',
+                'expected_round': 2,
+            },
+            {
+                'name': 'final-style-async-failing',
+                'delay': 0,
+                'flags': ('--async-checks',),
+                'round_kind': 'final-style',
+                'expected_round': 3,
+            },
+        )
+        for case in cases:
+            with self.subTest(case=case['name']):
+                marker = self.root / f'check-fails-{case["name"]}'
+                marker.write_text('fail')
+                check = [
+                    sys.executable,
+                    '-c',
+                    f'import os, sys, time; time.sleep({case["delay"]}); '
+                    f'sys.exit(os.path.exists({str(marker)!r}))',
+                ]
+                round_kind = case.get('round_kind', 'post-exit-correctness')
+                run_dir, outcome, round_two = self._ingest_follow_up_with_delta_check(
+                    case['name'],
+                    check,
+                    case.get('flags', ()),
+                    case.get('ingest_flags', ()),
+                    round_kind,
+                    case.get('collect_before_ingest', False),
+                )
+
+                self.assertEqual(outcome['action'], 'fix_failed_checks')
+                self.assertEqual(
+                    [item['command'] for item in outcome['failed_checks']],
+                    [check],
+                )
+                self.assertEqual(round_two, [])
+
+                marker.unlink()
+
+                self.write('src/b.py', 'OTHER = 2\n')
+                code, next_round, stderr = run_flow(outcome['next']['argv'][2:])
+
+                self.assertEqual(code, 0, (next_round, stderr))
+                self.assertEqual(
+                    (next_round['round'], next_round['round_kind']),
+                    (case['expected_round'], round_kind),
+                )
+                self.assertEqual(
+                    sorted(
+                        rel_path
+                        for dispatch in next_round['dispatches']
+                        for rel_path in json.loads(
+                            Path(dispatch['packet_path']).read_text()
+                        )['assigned_paths']
+                    ),
+                    ['src/app.py', 'src/b.py'],
+                )
+
+    def test_next_argv_after_fixed_sync_delta_check_keeps_follow_up_review(self):
+        marker = self.root / 'delta-check-fails'
+        marker.write_text('fail')
+        marker_check = [
+            sys.executable,
+            '-c',
+            f'import os, sys; sys.exit(os.path.exists({str(marker)!r}))',
+        ]
+        run_dir, stopped, _ = self._ingest_follow_up_with_delta_check(
+            'sync-fixed', marker_check
+        )
+        self.assertEqual(stopped['action'], 'fix_failed_checks')
+        marker.unlink()
+        self.write('src/b.py', 'OTHER = 2\n')
+
+        code, prepared, stderr = run_flow(stopped['next']['argv'][2:])
+        self.assertEqual(code, 0, (prepared, stderr))
+        result = {
+            'group': prepared['dispatches'][0]['group'],
+            'read': ['src/app.py', 'src/b.py'],
+            'findings': [],
+            'acceptance': [],
+        }
+        code, ingested, stderr = run_flow(
+            [
+                'ingest-round',
+                '--run-dir',
+                str(run_dir),
+                '--results',
+                json.dumps([result]),
+            ]
+        )
+
+        self.assertEqual(code, 0, (ingested, stderr))
+        self.assertEqual(
+            (prepared['round'], ingested['action']), (2, 'checks_and_ready')
+        )
+
+    def test_async_check_collected_after_its_round_closed_keeps_next_review(self):
+        release = self.root / 'release-late-check'
+        held_failing = [
+            sys.executable,
+            '-c',
+            'import pathlib, sys, time\n'
+            'deadline = time.monotonic() + 60\n'
+            'while not pathlib.Path(sys.argv[1]).exists()'
+            ' and time.monotonic() < deadline:\n'
+            '    time.sleep(0.05)\n'
+            'sys.exit(1)\n',
+            str(release),
+        ]
+        self.write('src/app.py', 'VALUE = 1\n')
+        run_dir = self.root / 'run-late-async-check'
+        code, _, stderr = self.init_run(
+            extra_args=['--mode', 'standard', '--scope', 'src/app.py'],
+            run_dir=run_dir,
+        )
+        self.assertEqual(code, 0, stderr)
+        self._review_and_fix_round_one(
+            run_dir,
+            ('--check', json.dumps(held_failing), '--async-checks'),
+            ('--check-wait', '0'),
+        )
+        release.write_text('go')
+        code, collected, stderr = run_flow(
+            ['collect-checks', '--run-dir', str(run_dir), '--timeout', '60']
+        )
+        self.assertEqual(code, 0, (collected, stderr))
+        self.assertEqual(
+            [item['command'] for item in collected['failed_checks']], [held_failing]
+        )
+        code, prepared, stderr = run_flow(['prepare-round', '--run-dir', str(run_dir)])
+        self.assertEqual(code, 0, (prepared, stderr))
+
+        code, ingested, stderr = run_flow(
+            [
+                'ingest-round',
+                '--run-dir',
+                str(run_dir),
+                '--results',
+                json.dumps(
+                    [
+                        {
+                            'group': prepared['dispatches'][0]['group'],
+                            'read': ['src/app.py'],
+                            'findings': [],
+                            'acceptance': [],
+                        }
+                    ]
+                ),
+            ]
+        )
+
+        self.assertEqual(code, 0, (ingested, stderr))
+        self.assertEqual(
+            (prepared['round'], ingested['action']), (2, 'checks_and_ready')
+        )
+
+    def _review_and_fix_round_one(self, run_dir, prepare_args, ingest_args):
+        code, prepared, stderr = run_flow(
+            ['prepare-round', '--run-dir', str(run_dir), *prepare_args]
+        )
+        self.assertEqual(code, 0, (prepared, stderr))
+        finding = {
+            'id': 'F1',
+            'severity': 'Major',
+            'file': 'src/app.py',
+            'line': 1,
+            'summary': 'Wrong value',
+            'standard': 'standards/code-style.md',
+        }
+        code, ingested, stderr = run_flow(
+            [
+                'ingest-round',
+                '--run-dir',
+                str(run_dir),
+                '--results',
+                json.dumps(
+                    [
+                        {
+                            'group': prepared['dispatches'][0]['group'],
+                            'read': ['src/app.py'],
+                            'findings': [finding],
+                            'acceptance': [],
+                        }
+                    ]
+                ),
+                *ingest_args,
+            ]
+        )
+        self.assertEqual(code, 0, (ingested, stderr))
+        self.write('src/app.py', 'VALUE = 2\n')
+        code, recorded, stderr = run_flow(
+            [
+                'record-fixes',
+                '--run-dir',
+                str(run_dir),
+                '--dispositions',
+                json.dumps(
+                    [{'id': 'F1', 'classification': 'semantic', 'disposition': 'fixed'}]
+                ),
+            ]
+        )
+        self.assertEqual(code, 0, (recorded, stderr))
+
+    def _kill_async_checks(self, run_dir):
+        state = json.loads((run_dir / 'flow-state.json').read_text())
+        for item in state.get('async_checks') or ():
+            os.killpg(item['pid'], signal.SIGKILL)
+
+    @unittest.skipUnless(os.name == 'posix', 'kills async check process groups')
+    def test_follow_up_ingest_supersedes_by_latest_check_result_of_its_round(self):
+        marker = self.root / 'check-fails'
+        marker_check = [
+            sys.executable,
+            '-c',
+            f'import os, sys; sys.exit(os.path.exists({str(marker)!r}))',
+        ]
+        slow_check = [sys.executable, '-c', 'import time; time.sleep(60)']
+        cases = (
+            {
+                'name': 'failure-fixed-then-check-passes',
+                'check': marker_check,
+                'fix_after_collect': True,
+                'prepare_args': ('--check', json.dumps(marker_check)),
+                'expected_action': 'checks_and_ready',
+            },
+            {
+                'name': 'dead-check-of-command-that-died-earlier',
+                'check': slow_check,
+                'first_prepare_args': (
+                    '--check',
+                    json.dumps(slow_check),
+                    '--async-checks',
+                ),
+                'kill': True,
+                'collect_after_prepare': True,
+                'expected_action': 'fix_failed_checks',
+            },
+        )
+        for case in cases:
+            with self.subTest(case=case['name']):
+                marker.write_text('fail')
+                self.write('src/app.py', 'VALUE = 1\n')
+                run_dir = self.root / f'run-latest-check-{case["name"]}'
+                code, _, stderr = self.init_run(
+                    extra_args=['--mode', 'standard', '--scope', 'src/app.py'],
+                    run_dir=run_dir,
+                )
+                self.assertEqual(code, 0, stderr)
+                code, prepared, stderr = run_flow(
+                    [
+                        'prepare-round',
+                        '--run-dir',
+                        str(run_dir),
+                        *case.get('first_prepare_args', ()),
+                    ]
+                )
+                self.assertEqual(code, 0, (prepared, stderr))
+                if case.get('kill'):
+                    self._kill_async_checks(run_dir)
+                finding = {
+                    'id': 'F1',
+                    'severity': 'Major',
+                    'file': 'src/app.py',
+                    'line': 1,
+                    'summary': 'Wrong value',
+                    'standard': 'standards/code-style.md',
+                }
+                code, ingested, stderr = run_flow(
+                    [
+                        'ingest-round',
+                        '--run-dir',
+                        str(run_dir),
+                        '--results',
+                        json.dumps(
+                            [
+                                {
+                                    'group': 'g1',
+                                    'read': ['src/app.py'],
+                                    'findings': [finding],
+                                    'acceptance': [],
+                                }
+                            ]
+                        ),
+                    ]
+                )
+                self.assertEqual(code, 0, (ingested, stderr))
+                self.write('src/app.py', 'VALUE = 2\n')
+                record_args = [
+                    'record-fixes',
+                    '--run-dir',
+                    str(run_dir),
+                    '--dispositions',
+                    json.dumps(
+                        [
+                            {
+                                'id': 'F1',
+                                'classification': 'semantic',
+                                'disposition': 'fixed',
+                            }
+                        ]
+                    ),
+                ]
+                code, recorded, stderr = run_flow(
+                    [
+                        *record_args,
+                        '--check',
+                        json.dumps(case['check']),
+                        '--async-checks',
+                    ]
+                )
+                self.assertEqual(code, 0, (recorded, stderr))
+                if case.get('kill'):
+                    self._kill_async_checks(run_dir)
+                if case.get('fix_after_collect'):
+                    run_flow(
+                        ['collect-checks', '--run-dir', str(run_dir), '--timeout', '60']
+                    )
+                    marker.unlink()
+                    self.write('src/app.py', 'VALUE = 3\n')
+                    code, recorded, stderr = run_flow(record_args)
+                    self.assertEqual(code, 0, (recorded, stderr))
+                code, prepared, stderr = run_flow(
+                    [
+                        'prepare-round',
+                        '--run-dir',
+                        str(run_dir),
+                        *case.get('prepare_args', ()),
+                    ]
+                )
+                self.assertEqual(code, 0, (prepared, stderr))
+                if case.get('collect_after_prepare'):
+                    run_flow(
+                        ['collect-checks', '--run-dir', str(run_dir), '--timeout', '60']
+                    )
+                code, ingested, stderr = run_flow(
+                    [
+                        'ingest-round',
+                        '--run-dir',
+                        str(run_dir),
+                        '--results',
+                        json.dumps(
+                            [
+                                {
+                                    'group': prepared['dispatches'][0]['group'],
+                                    'read': ['src/app.py'],
+                                    'findings': [],
+                                    'acceptance': [],
+                                }
+                            ]
+                        ),
+                    ]
+                )
+
+                self.assertEqual(code, 0, (ingested, stderr))
+                self.assertEqual(ingested['action'], case['expected_action'])
+
     def test_verification_round_code_design_terminal_by_mode(self):
         cases = (
             (
@@ -6100,6 +7638,139 @@ class FlowEngineTests(unittest.TestCase):
         self.assertEqual(code, 0, (gate_status, stderr))
         self.assertEqual(gate_status['next']['command'], 'record-fixes')
 
+    def test_approve_gate_returns_fix_dispatch_with_verification_retry(self):
+        self.write('docs/a.md', '# A\n')
+        code, _, stderr = self.init_run(extra_args=['--gate'])
+        self.assertEqual(code, 0, stderr)
+        code, _, stderr = run_flow(['prepare-round', '--run-dir', str(self.run_dir)])
+        self.assertEqual(code, 0, stderr)
+        finding = {'severity': 'Minor', 'file': 'docs/a.md', 'summary': 'typo'}
+        code, gate_ingest, stderr = run_flow(
+            [
+                'ingest-round',
+                '--run-dir',
+                str(self.run_dir),
+                '--results',
+                json.dumps(
+                    [
+                        {
+                            'group': 'g1',
+                            'read': ['docs/a.md'],
+                            'findings': [
+                                {**finding, 'id': 'F1', 'line': 1},
+                                {**finding, 'id': 'F2', 'line': 99},
+                            ],
+                            'acceptance': [],
+                            'agent_id': 'rev-gate-1',
+                        }
+                    ]
+                ),
+            ]
+        )
+        self.assertEqual(code, 0, (gate_ingest, stderr))
+        self.assertEqual(gate_ingest['action'], 'ask_gate_approval')
+
+        code, approved, stderr = run_flow(
+            ['approve-gate', '--run-dir', str(self.run_dir)]
+        )
+
+        self.assertEqual(code, 0, (approved, stderr))
+        self.assertTrue(approved['gate_approved'])
+        self.assertEqual(approved['action'], 'fix_terminal')
+        self.assertEqual([f['id'] for f in approved['unverified_findings']], ['F2'])
+        self.assertEqual(len(approved['worker_prompts']), 1)
+        self.assertEqual(approved['worker_prompts'][0]['files'], ['docs/a.md'])
+        self.assertTrue(Path(approved['worker_prompts'][0]['prompt_path']).is_file())
+        retries = approved['verification_retry_dispatches']
+        self.assertEqual(
+            [(r['group'], r['resume_agent_id'], r['finding_ids']) for r in retries],
+            [('g1', 'rev-gate-1', ['F2'])],
+        )
+        self.assertEqual(approved['next']['command'], 'record-fixes')
+
+    def test_approve_gate_returns_fix_dispatch_for_unmet_only_gate_round(self):
+        self.write('docs/a.md', '# A\n')
+        acceptance = json.dumps(
+            [{'id': 'A1', 'text': 'Must work', 'source': 'spec', 'group': 'g1'}]
+        )
+        code, _, stderr = self.init_run(
+            extra_args=['--gate', '--acceptance', acceptance]
+        )
+        self.assertEqual(code, 0, stderr)
+        code, _, stderr = run_flow(['prepare-round', '--run-dir', str(self.run_dir)])
+        self.assertEqual(code, 0, stderr)
+        code, gate_ingest, stderr = run_flow(
+            [
+                'ingest-round',
+                '--run-dir',
+                str(self.run_dir),
+                '--results',
+                json.dumps(
+                    [
+                        {
+                            'group': 'g1',
+                            'read': ['docs/a.md'],
+                            'findings': [],
+                            'acceptance': [
+                                {'id': 'A1', 'status': 'unmet', 'source': 'docs/a.md:1'}
+                            ],
+                        }
+                    ]
+                ),
+            ]
+        )
+        self.assertEqual(code, 0, (gate_ingest, stderr))
+        self.assertEqual(gate_ingest['action'], 'ask_gate_approval')
+
+        code, approved, stderr = run_flow(
+            ['approve-gate', '--run-dir', str(self.run_dir)]
+        )
+
+        self.assertEqual(code, 0, (approved, stderr))
+        self.assertTrue(approved['gate_approved'])
+        self.assertEqual(approved['action'], 'fix')
+        self.assertEqual([item['id'] for item in approved['unmet']], ['A1'])
+        self.assertNotIn('next_action', approved)
+
+    def test_save_verified_verdicts_skips_repo_cache_when_lock_is_held(self):
+        with patch.object(sys, 'path', [str(SCRIPTS_DIR), *sys.path]):
+            import _flow.rounds as rounds
+        if rounds.fcntl is None:
+            self.skipTest('fcntl is unavailable; restored on POSIX platforms')
+        self.write('docs/a.md', '# A\n')
+        self.run_dir.mkdir()
+        state = {
+            'repo': str(self.repo),
+            'round_scope': ['docs/a.md'],
+            'baseline_commit': 'base',
+        }
+        cache_dir = self.root / 'verdict-cache'
+        outcome = {}
+
+        def save():
+            outcome['path'] = rounds._save_verified_verdicts(self.run_dir, state)
+
+        with patch.dict(os.environ, {'AGENTS_PRIOR_VERDICTS_DIR': str(cache_dir)}):
+            repo_cache = rounds._repo_verdicts_cache_path(self.repo, self.run_dir)
+            cache_dir.mkdir()
+            lock_path = repo_cache.with_name(repo_cache.name + '.lock')
+            with (
+                open(lock_path, 'a', encoding='utf-8') as holder,
+                patch.object(rounds, 'VERDICT_CACHE_LOCK_WAIT_SECONDS', 0.2),
+            ):
+                rounds.fcntl.flock(holder.fileno(), rounds.fcntl.LOCK_EX)
+                saver = threading.Thread(target=save, daemon=True)
+                saver.start()
+                saver.join(timeout=10)
+                finished_while_locked = not saver.is_alive()
+                rounds.fcntl.flock(holder.fileno(), rounds.fcntl.LOCK_UN)
+            saver.join(timeout=10)
+
+        self.assertTrue(finished_while_locked)
+        local = json.loads(Path(outcome['path']).read_text(encoding='utf-8'))
+        self.assertEqual(list(local['verdicts']), ['docs/a.md'])
+        self.assertFalse(repo_cache.exists())
+
     def test_dispatch_seconds_zero_uses_round_timestamps(self):
         self.write('docs/a.md', '# A\n')
         code, _, stderr = self.init_run()
@@ -6393,6 +8064,2941 @@ class FlowEngineTests(unittest.TestCase):
         )
         self.assertEqual(state_after['last_fix_changed_files'], ['docs/restored.md'])
         self.assertEqual(state_after['fix_changed_files'], ['docs/restored.md'])
+
+    def _start_docs_run(self, count, extra_args=()):
+        for idx in range(count):
+            self.write(f'docs/s_{idx:02d}.md', f'# S {idx}\n')
+        return run_flow(
+            [
+                'start',
+                '--repo',
+                str(self.repo),
+                '--harness',
+                'claude',
+                '--run-dir',
+                str(self.run_dir),
+                *extra_args,
+            ]
+        )
+
+    def _auto_ingest_single_finding(self, finding):
+        return run_flow(
+            [
+                'result',
+                '--run-dir',
+                str(self.run_dir),
+                '--auto-ingest',
+                '--result',
+                json.dumps(
+                    {
+                        'group': 'g1',
+                        'read': ['docs/s_00.md'],
+                        'findings': [finding],
+                        'acceptance': [],
+                    }
+                ),
+            ]
+        )
+
+    def test_start_fast_path_keeps_small_docs_diff_in_one_group(self):
+        ext_constraint = str(SCRIPTS_DIR.parent / 'standards' / 'code-style.md')
+        code, started, stderr = self._start_docs_run(
+            36, ['--constraints', ext_constraint]
+        )
+        self.assertEqual(code, 0, (started, stderr))
+        self.assertEqual(started['action'], 'dispatch')
+        self.assertEqual(started['mode'], 'fast-path')
+        self.assertEqual(started['groups'], 1)
+        self.assertEqual(
+            started['init']['round_scope'], [f'docs/s_{i:02d}.md' for i in range(36)]
+        )
+        state = json.loads(
+            (self.run_dir / 'flow-state.json').read_text(encoding='utf-8')
+        )
+        self.assertEqual(state['constraints'], [ext_constraint])
+
+    def test_init_constraints_text_forms(self):
+        self.write('src/app.py', 'def main():\n    return 1\n')
+        external = str(SCRIPTS_DIR.parent / 'standards' / 'code-style.md')
+        accepted = {
+            'bare path': ('AGENTS.md', ['AGENTS.md']),
+            'comma list': ('docs/a.md, AGENTS.md', ['AGENTS.md', 'docs/a.md']),
+            'absolute path': (external, [external]),
+        }
+        for name, (raw, expected) in accepted.items():
+            with self.subTest(name):
+                run_dir = self.root / f'run-constraints-{name.replace(" ", "-")}'
+                code, _, stderr = self.init_run(
+                    extra_args=['--constraints', raw], run_dir=run_dir
+                )
+                self.assertEqual(code, 0, stderr)
+                state = json.loads(
+                    (run_dir / 'flow-state.json').read_text(encoding='utf-8')
+                )
+                self.assertEqual(state['constraints'], expected)
+        rejected = {
+            'missing file': f'@{self.root / "absent.json"}',
+            'malformed JSON': '["AGENTS.md",',
+        }
+        for name, raw in rejected.items():
+            with self.subTest(name):
+                run_dir = self.root / f'run-constraints-{name.replace(" ", "-")}'
+                code, data, _ = self.init_run(
+                    extra_args=['--constraints', raw], run_dir=run_dir
+                )
+                self.assertNotEqual(code, 0)
+                self.assertIn('--constraints', data['error'])
+
+    def test_result_auto_ingest_assigns_id_to_blank_finding_id(self):
+        code, started, stderr = self._start_docs_run(1)
+        self.assertEqual(code, 0, (started, stderr))
+        code, auto_out, stderr = self._auto_ingest_single_finding(
+            {
+                'id': '',
+                'severity': 'Minor',
+                'file': 'docs/s_00.md',
+                'line': 1,
+                'summary': 'Polish heading',
+            }
+        )
+        self.assertEqual(code, 0, (auto_out, stderr))
+        self.assertEqual(auto_out['action'], 'fix_terminal')
+        self.assertEqual(auto_out['worker_batches'][0]['findings'][0]['id'], 'F1')
+
+    def test_ingest_round_rejects_non_string_file_on_blank_id_finding(self):
+        code, started, stderr = self._start_docs_run(1)
+        self.assertEqual(code, 0, (started, stderr))
+        result = {
+            'group': 'g1',
+            'read': ['docs/s_00.md'],
+            'findings': [
+                {'id': '', 'severity': 'Minor', 'file': 5, 'summary': 'Bad file'}
+            ],
+            'acceptance': [],
+        }
+        code, ingested, _ = run_flow(
+            [
+                'ingest-round',
+                '--run-dir',
+                str(self.run_dir),
+                '--results',
+                json.dumps([result]),
+            ]
+        )
+        self.assertNotEqual(code, 0)
+        self.assertIn('finding file must be a string', ingested['error'])
+
+    def test_record_fixes_accepts_wrapped_dispositions_and_added_list(self):
+        code, started, stderr = self._start_docs_run(1)
+        self.assertEqual(code, 0, (started, stderr))
+        code, auto_out, stderr = self._auto_ingest_single_finding(
+            {
+                'severity': 'Minor',
+                'file': 'docs/s_00.md',
+                'line': 1,
+                'summary': 'Polish heading',
+            }
+        )
+        self.assertEqual(code, 0, (auto_out, stderr))
+        self.write('docs/new_doc.md', '# New\n')
+        code, rec_out, stderr = run_flow(
+            [
+                'record-fixes',
+                '--run-dir',
+                str(self.run_dir),
+                '--dispositions',
+                json.dumps(
+                    {
+                        'dispositions': [
+                            {
+                                'id': 'F1',
+                                'root_cause': 'heading',
+                                'classification': 'mechanical',
+                                'disposition': 'fixed',
+                            }
+                        ]
+                    }
+                ),
+                '--added',
+                json.dumps(['docs/new_doc.md']),
+            ]
+        )
+        self.assertEqual(code, 0, (rec_out, stderr))
+        self.assertEqual(rec_out['action'], 'checks_and_ready')
+        state_final = json.loads(
+            (self.run_dir / 'flow-state.json').read_text(encoding='utf-8')
+        )
+        self.assertIn('docs/new_doc.md', state_final['added_paths'])
+
+    def test_warm_retry_resume_dispatch_when_agent_id_recorded(self):
+        self.write('docs/a.md', '# A\n')
+        acceptance = [
+            {'id': 'A1', 'text': 'Must hold', 'source': 'spec', 'group': 'g1'}
+        ]
+        code, _, stderr = self.init_run(
+            extra_args=['--acceptance', json.dumps(acceptance)]
+        )
+        self.assertEqual(code, 0, stderr)
+        code, prep1, stderr = run_flow(
+            ['prepare-round', '--run-dir', str(self.run_dir)]
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(prep1['dispatches'][0]['dispatch_mode'], 'fresh')
+
+        code, ingest_retry, stderr = run_flow(
+            [
+                'ingest-round',
+                '--run-dir',
+                str(self.run_dir),
+                '--results',
+                json.dumps(
+                    [
+                        {
+                            'group': 'g1',
+                            'agent_id': 'agent-conv-42',
+                            'read': ['docs/a.md'],
+                            'findings': [],
+                            'acceptance': [
+                                {
+                                    'id': 'A1',
+                                    'status': 'blocked',
+                                    'reason': 'missing log',
+                                }
+                            ],
+                        }
+                    ]
+                ),
+            ]
+        )
+        self.assertEqual(code, 0, (ingest_retry, stderr))
+        self.assertEqual(ingest_retry['action'], 'retry_acceptance')
+        retry_disp = ingest_retry['retry_dispatches'][0]
+        self.assertEqual(retry_disp['dispatch_mode'], 'resume')
+        self.assertEqual(retry_disp['resume_agent_id'], 'agent-conv-42')
+        retry_prompt = Path(retry_disp['prompt_path']).read_text(encoding='utf-8')
+        self.assertIn('Warm retry delta', retry_prompt)
+        self.assertIn('A1', retry_prompt)
+
+        # The merged retry result meets A1 and closes the round.
+        code, merge_out, stderr = run_flow(
+            [
+                'result',
+                '--run-dir',
+                str(self.run_dir),
+                '--merge',
+                '--auto-ingest',
+                '--result',
+                json.dumps(
+                    {
+                        'group': 'g1',
+                        'read': ['docs/a.md'],
+                        'findings': [
+                            {
+                                'severity': 'Major',
+                                'file': 'docs/a.md',
+                                'line': 1,
+                                'standard': 'code-style.md Naming',
+                                'summary': 'Fix gap',
+                            }
+                        ],
+                        'acceptance': [
+                            {
+                                'id': 'A1',
+                                'status': 'met, untested',
+                                'source': 'docs/a.md:1',
+                            }
+                        ],
+                    }
+                ),
+            ]
+        )
+        self.assertEqual(code, 0, (merge_out, stderr))
+        self.assertEqual(merge_out['action'], 'checks_and_ready')
+
+        # Second run with Major finding in 1 file in standard mode uses hybrid warm-resume.
+        run_dir2 = self.root / 'run-hybrid-followup'
+        code, _, stderr = self.init_run(
+            extra_args=['--no-reuse-prior-verdicts'], run_dir=run_dir2
+        )
+        self.assertEqual(code, 0, stderr)
+        code, _, stderr = run_flow(['prepare-round', '--run-dir', str(run_dir2)])
+        self.assertEqual(code, 0, stderr)
+        code, ingest2, stderr = run_flow(
+            [
+                'result',
+                '--run-dir',
+                str(run_dir2),
+                '--auto-ingest',
+                '--result',
+                json.dumps(
+                    {
+                        'group': 'g1',
+                        'agent_id': 'agent-conv-99',
+                        'read': ['docs/a.md'],
+                        'findings': [
+                            {
+                                'severity': 'Major',
+                                'file': 'docs/a.md',
+                                'line': 1,
+                                'standard': 'code-style.md Naming',
+                                'summary': 'Fix gap',
+                            }
+                        ],
+                        'acceptance': [],
+                    }
+                ),
+            ]
+        )
+        self.assertEqual(code, 0, (ingest2, stderr))
+        self.assertEqual(ingest2['action'], 'fix')
+        code, _, stderr = run_flow(
+            [
+                'record-fixes',
+                '--run-dir',
+                str(run_dir2),
+                '--changed-files',
+                json.dumps(['docs/a.md']),
+            ]
+        )
+        self.assertEqual(code, 0, stderr)
+        code, prep2, stderr = run_flow(
+            [
+                'prepare-round',
+                '--run-dir',
+                str(run_dir2),
+                '--round-kind',
+                'post-exit-correctness',
+            ]
+        )
+        self.assertEqual(code, 0, (prep2, stderr))
+        self.assertEqual(prep2['dispatches'][0]['dispatch_mode'], 'resume')
+        self.assertEqual(prep2['dispatches'][0]['resume_agent_id'], 'agent-conv-99')
+        resume_prompt = Path(prep2['dispatches'][0]['prompt_path']).read_text(
+            encoding='utf-8'
+        )
+        self.assertIn('Warm post-exit delta', resume_prompt)
+
+        # Thorough mode keeps post-exit-correctness fresh even for single-file Major fixes.
+        run_dir3 = self.root / 'run-thorough-followup'
+        code, _, stderr = self.init_run(
+            extra_args=['--mode', 'thorough', '--no-reuse-prior-verdicts'],
+            run_dir=run_dir3,
+        )
+        self.assertEqual(code, 0, stderr)
+        code, _, stderr = run_flow(['prepare-round', '--run-dir', str(run_dir3)])
+        self.assertEqual(code, 0, stderr)
+        code, ingest3, stderr = run_flow(
+            [
+                'result',
+                '--run-dir',
+                str(run_dir3),
+                '--auto-ingest',
+                '--result',
+                json.dumps(
+                    {
+                        'group': 'g1',
+                        'agent_id': 'agent-conv-100',
+                        'read': ['docs/a.md'],
+                        'findings': [
+                            {
+                                'severity': 'Major',
+                                'file': 'docs/a.md',
+                                'line': 1,
+                                'standard': 'code-style.md Naming',
+                                'summary': 'Fix gap',
+                            }
+                        ],
+                        'acceptance': [],
+                    }
+                ),
+            ]
+        )
+        self.assertEqual(code, 0, (ingest3, stderr))
+        code, _, stderr = run_flow(
+            [
+                'record-fixes',
+                '--run-dir',
+                str(run_dir3),
+                '--changed-files',
+                json.dumps(['docs/a.md']),
+            ]
+        )
+        self.assertEqual(code, 0, stderr)
+        code, prep3, stderr = run_flow(
+            [
+                'prepare-round',
+                '--run-dir',
+                str(run_dir3),
+                '--round-kind',
+                'post-exit-correctness',
+            ]
+        )
+        self.assertEqual(code, 0, (prep3, stderr))
+        self.assertEqual(prep3['dispatches'][0]['dispatch_mode'], 'fresh')
+
+    def test_check_results_embedded_in_compiled_dispatch_prompt(self):
+        self.write('src/app.py', 'def ok():\n    return True\n')
+        check_log = self.root / 'pytest.log'
+        check_log.write_text('1 passed\n', encoding='utf-8')
+        check_results = [
+            {
+                'command': ['pytest', '-q'],
+                'exit_status': 0,
+                'log_path': str(check_log),
+                'cached': True,
+            }
+        ]
+        code, started, stderr = run_flow(
+            [
+                'start',
+                '--repo',
+                str(self.repo),
+                '--harness',
+                'claude',
+                '--run-dir',
+                str(self.run_dir),
+                '--check-results',
+                json.dumps(check_results),
+            ]
+        )
+        self.assertEqual(code, 0, (started, stderr))
+        prompt_text = Path(started['dispatches'][0]['prompt_path']).read_text(
+            encoding='utf-8'
+        )
+        self.assertIn('## Executed check evidence', prompt_text)
+        self.assertIn('pytest -q', prompt_text)
+        self.assertIn(str(check_log), prompt_text)
+        self.assertIn(hashlib.sha256(b'1 passed\n').hexdigest(), prompt_text)
+        self.assertIn('(cached)', prompt_text)
+
+    def test_prepare_round_check_results_merge_without_duplicates(self):
+        self.write('src/app.py', 'def ok():\n    return True\n')
+        logs = {}
+        for name in ('pytest', 'ruff'):
+            logs[name] = self.root / f'{name}.log'
+            logs[name].write_text(f'{name} ok\n', encoding='utf-8')
+        first = {
+            'command': ['pytest'],
+            'exit_status': 0,
+            'log_path': str(logs['pytest']),
+        }
+        second = {'command': ['ruff'], 'exit_status': 0, 'log_path': str(logs['ruff'])}
+        code, _, stderr = self.init_run(
+            extra_args=['--check-results', json.dumps([first])]
+        )
+        self.assertEqual(code, 0, stderr)
+        code, prepared, stderr = run_flow(
+            [
+                'prepare-round',
+                '--run-dir',
+                str(self.run_dir),
+                '--check-results',
+                json.dumps([first, second]),
+            ]
+        )
+        self.assertEqual(code, 0, (prepared, stderr))
+        packet = json.loads(
+            Path(prepared['dispatches'][0]['packet_path']).read_text(encoding='utf-8')
+        )
+        self.assertEqual(
+            [entry['command'] for entry in packet['check_results']],
+            [['pytest'], ['ruff']],
+        )
+
+    def _ingest_coverage_gap(self, agent_id=None):
+        self.write('docs/a.md', '# A\n')
+        self.write('docs/b.md', '# B\n')
+        code, _, stderr = self.init_run()
+        self.assertEqual(code, 0, stderr)
+        code, prepared, stderr = run_flow(
+            ['prepare-round', '--run-dir', str(self.run_dir)]
+        )
+        self.assertEqual(code, 0, (prepared, stderr))
+        result = {
+            'group': 'g1',
+            'read': ['docs/a.md'],
+            'findings': [],
+            'acceptance': [],
+        }
+        if agent_id:
+            result['agent_id'] = agent_id
+        code, ingested, stderr = run_flow(
+            [
+                'ingest-round',
+                '--run-dir',
+                str(self.run_dir),
+                '--results',
+                json.dumps([result]),
+            ]
+        )
+        self.assertEqual(code, 0, (ingested, stderr))
+        self.assertEqual(ingested['action'], 'retry_coverage')
+        return prepared['dispatches'][0], ingested['retry_dispatches']
+
+    def test_coverage_retry_resumes_recorded_agent_with_missing_paths(self):
+        _, retries = self._ingest_coverage_gap(agent_id='agent-cov-7')
+        self.assertEqual(len(retries), 1)
+        retry = retries[0]
+        self.assertEqual(retry['dispatch_mode'], 'resume')
+        self.assertEqual(retry['resume_agent_id'], 'agent-cov-7')
+        prompt_path = Path(retry['prompt_path'])
+        self.assertEqual(
+            retry['prompt_sha256'],
+            hashlib.sha256(prompt_path.read_bytes()).hexdigest(),
+        )
+        self.assertIn('docs/b.md', prompt_path.read_text(encoding='utf-8'))
+
+    def test_coverage_retry_without_agent_reuses_original_dispatch(self):
+        original, retries = self._ingest_coverage_gap()
+        self.assertEqual(
+            [
+                {
+                    key: retry[key]
+                    for key in (
+                        'dispatch_mode',
+                        'packet_path',
+                        'prompt_path',
+                        'prompt_sha256',
+                    )
+                }
+                for retry in retries
+            ],
+            [
+                {
+                    'dispatch_mode': 'fresh',
+                    'packet_path': original['packet_path'],
+                    'prompt_path': original['prompt_path'],
+                    'prompt_sha256': original['prompt_sha256'],
+                }
+            ],
+        )
+
+    def test_check_results_rejected_when_log_evidence_is_unverifiable(self):
+        self.write('src/app.py', 'def ok():\n    return True\n')
+        check_log = self.root / 'pytest.log'
+        check_log.write_text('1 passed\n', encoding='utf-8')
+        cases = {
+            'hash mismatch': {
+                'command': ['pytest'],
+                'exit_status': 0,
+                'log_path': str(check_log),
+                'log_sha256': '0' * 64,
+            },
+            'missing log': {
+                'command': ['pytest'],
+                'exit_status': 0,
+                'log_path': str(self.root / 'absent.log'),
+            },
+            'non-integer exit status': {'command': ['pytest'], 'exit_status': '0'},
+        }
+        for name, entry in cases.items():
+            with self.subTest(name):
+                run_dir = self.root / f'run-{name.replace(" ", "-")}'
+                code, out, stderr = run_flow(
+                    [
+                        'start',
+                        '--repo',
+                        str(self.repo),
+                        '--harness',
+                        'claude',
+                        '--run-dir',
+                        str(run_dir),
+                        '--check-results',
+                        json.dumps([entry]),
+                    ]
+                )
+                self.assertNotEqual(code, 0, (out, stderr))
+                self.assertFalse((run_dir / 'flow-state.json').exists())
+
+    def test_compiled_prompt_inline_diff_fence_outlasts_markdown_fences(self):
+        self.write('docs/guide.md', 'Intro\n\n```\ncode\n```\n\nOld tail\n')
+        self.git('add', 'docs/guide.md')
+        self.git('commit', '-qm', 'add guide')
+        self.write('docs/guide.md', 'Intro\n\n```\ncode\n```\n\nNew tail\n')
+        code, _, stderr = self.init_run()
+        self.assertEqual(code, 0, stderr)
+        code, prepared, stderr = run_flow(
+            ['prepare-round', '--run-dir', str(self.run_dir)]
+        )
+        self.assertEqual(code, 0, (prepared, stderr))
+        dispatch = prepared['dispatches'][0]
+        prompt_text = Path(dispatch['prompt_path']).read_text(encoding='utf-8')
+        diff_text = Path(dispatch['diff_artifact']['path']).read_text(encoding='utf-8')
+        self.assertIn(' ```', diff_text)
+
+        section = prompt_text.split('## Inline diff\n\n', 1)[1].splitlines()
+        opening = section[0]
+        fence = opening[: len(opening) - len(opening.lstrip('`'))]
+        closing_index = next(
+            index
+            for index, line in enumerate(section[1:], start=1)
+            if line.strip().startswith(fence) and not line.strip().strip('`')
+        )
+        self.assertEqual('\n'.join(section[1:closing_index]), diff_text.rstrip('\n'))
+
+    def test_init_blocks_secret_paths_and_excludes_default_artifacts(self):
+        self.write('src/app.py', 'x = 1\n')
+        try:
+            self.write('.env', 'API_KEY=secret\n')
+        except PermissionError:
+            self.skipTest('environment denies .env creation')
+        self.write('.env.example', 'API_KEY=example\n')
+        self.write('node_modules/pkg/index.js', 'module.exports = 1;\n')
+        code, data, stderr = self.init_run()
+        self.assertEqual(code, 0, (data, stderr))
+        self.assertEqual(data['blocked_secrets'], ['.env'])
+        self.assertIn('.env.example', data['round_scope'])
+        self.assertIn('src/app.py', data['round_scope'])
+        self.assertNotIn('.env', data['round_scope'])
+        self.assertNotIn('node_modules/pkg/index.js', data['round_scope'])
+        self.assertIn('node_modules/pkg/index.js', data['generated_excluded'])
+
+    def test_lenses_splits_initial_round_dedups_and_surfaces_unverified_findings(self):
+        self.write('src/app.py', 'def f():\n    return 1\n')
+        code, started, stderr = run_flow(
+            [
+                'start',
+                '--repo',
+                str(self.repo),
+                '--harness',
+                'claude',
+                '--run-dir',
+                str(self.run_dir),
+                '--lenses',
+            ]
+        )
+        self.assertEqual(code, 0, (started, stderr))
+        groups = [d['group'] for d in started['dispatches']]
+        self.assertEqual(groups, ['g1-core', 'g1-verify'])
+        for d in started['dispatches']:
+            prompt = Path(d['prompt_path']).read_text(encoding='utf-8')
+            self.assertIn(f"Review lens: `{d['lens']}`", prompt)
+
+        r_core = {
+            'group': 'g1-core',
+            'read': ['src/app.py'],
+            'findings': [
+                {
+                    'severity': 'Minor',
+                    'file': 'src/app.py',
+                    'line': 1,
+                    'root_cause': 'shared bug',
+                    'summary': 'core finding',
+                },
+                {
+                    'severity': 'Minor',
+                    'file': 'src/app.py',
+                    'line': 99,
+                    'summary': 'hallucinated line',
+                },
+            ],
+            'acceptance': [],
+        }
+        r_verify = {
+            'group': 'g1-verify',
+            'read': ['src/app.py'],
+            'findings': [
+                {
+                    'severity': 'Major',
+                    'file': 'src/app.py',
+                    'line': 2,
+                    'root_cause': 'shared bug',
+                    'summary': 'verify upgraded severity',
+                },
+            ],
+            'acceptance': [],
+        }
+        code, _, stderr = run_flow(
+            ['result', '--run-dir', str(self.run_dir), '--result', json.dumps(r_core)]
+        )
+        self.assertEqual(code, 0, stderr)
+        code, ingested, stderr = run_flow(
+            [
+                'result',
+                '--run-dir',
+                str(self.run_dir),
+                '--result',
+                json.dumps(r_verify),
+                '--auto-ingest',
+            ]
+        )
+        self.assertEqual(code, 0, (ingested, stderr))
+        self.assertEqual(ingested['action'], 'fix')
+        all_findings = [
+            f for batch in ingested['worker_batches'] for f in batch['findings']
+        ]
+        self.assertEqual(len(all_findings), 2)
+        by_summary = {f['summary']: f for f in all_findings}
+        self.assertEqual(by_summary['verify upgraded severity']['severity'], 'Major')
+        self.assertNotIn('core finding', by_summary)
+        self.assertEqual(len(ingested['unverified_findings']), 1)
+        self.assertEqual(ingested['unverified_findings'][0]['line'], 99)
+
+        code, fixed, stderr = run_flow(
+            [
+                'record-fixes',
+                '--run-dir',
+                str(self.run_dir),
+                '--worker-seconds',
+                '4.5',
+                '--worker-tool-calls',
+                '9',
+                '--changed-files',
+                json.dumps(['src/app.py']),
+            ]
+        )
+        self.assertEqual(code, 0, (fixed, stderr))
+        self.assertEqual(fixed['worker_seconds'], 4.5)
+        self.assertEqual(fixed['worker_tool_calls'], 9)
+
+    def test_prior_verdicts_skips_matching_sha256_and_invalidates_on_edit(self):
+        self.write('src/a.py', 'a = 1\n')
+        self.write('src/b.py', 'b = 1\n')
+        sha_a = hashlib.sha256((self.repo / 'src/a.py').read_bytes()).hexdigest()
+        prior = {'src/a.py': sha_a, 'src/b.py': '0' * 64}
+
+        code, started, stderr = run_flow(
+            [
+                'start',
+                '--repo',
+                str(self.repo),
+                '--harness',
+                'claude',
+                '--run-dir',
+                str(self.run_dir),
+                '--prior-verdicts',
+                json.dumps(prior),
+            ]
+        )
+        self.assertEqual(code, 0, (started, stderr))
+        self.assertEqual(started['init']['prior_verified_paths'], ['src/a.py'])
+        self.assertEqual(started['scope_source'], 'prior-verdicts')
+        packet = json.loads(
+            Path(started['dispatches'][0]['packet_path']).read_text(encoding='utf-8')
+        )
+        self.assertEqual(packet['assigned_paths'], ['src/b.py'])
+
+        sha_b = hashlib.sha256((self.repo / 'src/b.py').read_bytes()).hexdigest()
+        run_dir_2 = self.root / 'run-all-prior'
+        code, init2, stderr = run_flow(
+            [
+                'init',
+                '--repo',
+                str(self.repo),
+                '--harness',
+                'claude',
+                '--run-dir',
+                str(run_dir_2),
+                '--prior-verdicts',
+                json.dumps({'src/a.py': sha_a, 'src/b.py': sha_b}),
+            ]
+        )
+        self.assertEqual(code, 0, (init2, stderr))
+        self.assertEqual(init2['next_action'], 'checks')
+        self.write('src/a.py', 'a = 2\n')
+        code, prep2, stderr = run_flow(['prepare-round', '--run-dir', str(run_dir_2)])
+        self.assertEqual(code, 0, (prep2, stderr))
+        self.assertEqual(prep2['action'], 'dispatch')
+        packet2 = json.loads(
+            Path(prep2['dispatches'][0]['packet_path']).read_text(encoding='utf-8')
+        )
+        self.assertEqual(packet2['assigned_paths'], ['src/a.py'])
+
+    def test_wave_bcd_batch_result_coalesced_fixes_auto_lenses_snippets_and_prior_reuse(
+        self,
+    ):
+        self.write('src/auth_handler.py', 'def login(user):\n    return bool(user)\n')
+        self.write('src/other.py', 'def helper():\n    return 1\n')
+        verdicts_dir = self.root / 'verdicts-cache'
+        check_cache = self.root / 'shared-check-cache'
+        acceptance = [
+            {
+                'id': 'AC1',
+                'text': 'login validates user',
+                'source': 'spec',
+                'paths': ['src/auth_handler.py'],
+            }
+        ]
+        with patch.dict(
+            os.environ,
+            {
+                'AGENTS_PRIOR_VERDICTS_DIR': str(verdicts_dir),
+                'AGENTS_CHECK_CACHE_DIR': str(check_cache),
+            },
+        ):
+            code, started, stderr = run_flow(
+                [
+                    'start',
+                    '--repo',
+                    str(self.repo),
+                    '--harness',
+                    'claude',
+                    '--run-dir',
+                    str(self.run_dir),
+                    '--acceptance',
+                    json.dumps(acceptance),
+                    '--auto-lenses',
+                ]
+            )
+            self.assertEqual(code, 0, (started, stderr))
+            self.assertIn('worker', started['init']['profiles'])
+            self.assertIn('parallel_checks_hint', started)
+            self.assertIn(str(check_cache), started['parallel_checks_hint']['argv'])
+            self.assertEqual(
+                [d['group'] for d in started['dispatches']], ['g1-core', 'g1-verify']
+            )
+
+            verify_prompt = Path(started['dispatches'][1]['prompt_path']).read_text(
+                encoding='utf-8'
+            )
+            self.assertIn('"id": "AC1"', verify_prompt)
+
+            batch = [
+                {
+                    'group': 'g1-core',
+                    'agent_id': 'agent-core-1',
+                    'read': ['src/auth_handler.py', 'src/other.py'],
+                    'findings': [
+                        {
+                            'severity': 'Major',
+                            'file': 'src/auth_handler.py',
+                            'line': 2,
+                            'root_cause': 'weak check',
+                            'summary': 'check truthy only',
+                        },
+                        {
+                            'severity': 'Minor',
+                            'file': 'src/missing.py',
+                            'line': 5,
+                            'summary': 'phantom path',
+                        },
+                    ],
+                    'acceptance': [],
+                },
+                {
+                    'group': 'g1-verify',
+                    'read': ['src/auth_handler.py', 'src/other.py'],
+                    'findings': [],
+                    'acceptance': [
+                        {
+                            'id': 'AC1',
+                            'status': 'proven by test',
+                            'method': 'inspection',
+                            'source': 'spec',
+                        }
+                    ],
+                },
+            ]
+            code, ingested, stderr = run_flow(
+                [
+                    'result',
+                    '--run-dir',
+                    str(self.run_dir),
+                    '--results',
+                    json.dumps(batch),
+                    '--auto-ingest',
+                ]
+            )
+            self.assertEqual(code, 0, (ingested, stderr))
+            self.assertEqual(ingested['action'], 'fix')
+            self.assertEqual(len(ingested['verified_worker_batches']), 1)
+            verified_finding = ingested['verified_worker_batches'][0]['findings'][0]
+            self.assertIn('2:     return bool(user)', verified_finding['snippet'])
+            self.assertEqual(len(ingested['verification_retry_dispatches']), 1)
+            self.assertEqual(
+                ingested['verification_retry_dispatches'][0]['resume_agent_id'],
+                'agent-core-1',
+            )
+
+            self.write(
+                'src/auth_handler.py', 'def login(user):\n    return user is not None\n'
+            )
+            check_log = self.root / 'pytest.log'
+            check_log.write_text('ok\n', encoding='utf-8')
+            check_entry = [
+                {
+                    'command': ['pytest'],
+                    'exit_status': 0,
+                    'log_path': str(check_log),
+                    'log_sha256': hashlib.sha256(b'ok\n').hexdigest(),
+                }
+            ]
+            code, advanced, stderr = run_flow(
+                [
+                    'record-fixes',
+                    '--run-dir',
+                    str(self.run_dir),
+                    '--changed-files',
+                    json.dumps(['src/auth_handler.py']),
+                    '--dispositions',
+                    json.dumps(
+                        [
+                            {
+                                'id': 'F1',
+                                'disposition': 'fixed',
+                                'classification': 'semantic',
+                            },
+                            {
+                                'id': 'F2',
+                                'disposition': 'declined',
+                                'classification': 'mechanical',
+                            },
+                        ]
+                    ),
+                    '--check-results',
+                    json.dumps(check_entry),
+                    '--prepare-next',
+                ]
+            )
+            self.assertEqual(code, 0, (advanced, stderr))
+            self.assertEqual(advanced['action'], 'dispatch')
+            self.assertEqual(advanced['round'], 2)
+            self.assertEqual(advanced['findings_fixed'], 1)
+            self.assertEqual(advanced['findings_declined'], 1)
+
+            r2_res = {
+                'group': 'g1',
+                'read': ['src/auth_handler.py'],
+                'findings': [],
+                'acceptance': [
+                    {
+                        'id': 'AC1',
+                        'status': 'proven by test',
+                        'method': 'test',
+                        'source': 'spec',
+                    }
+                ],
+            }
+            code, r2_out, stderr = run_flow(
+                [
+                    'result',
+                    '--run-dir',
+                    str(self.run_dir),
+                    '--result',
+                    json.dumps(r2_res),
+                    '--auto-ingest',
+                ]
+            )
+            self.assertEqual(code, 0, (r2_out, stderr))
+            self.assertEqual(r2_out['action'], 'checks_and_ready')
+            self.assertTrue(Path(r2_out['verified_verdicts_path']).is_file())
+
+            run_dir_reuse = self.root / 'run-reuse'
+            code, reused, stderr = run_flow(
+                [
+                    'init',
+                    '--repo',
+                    str(self.repo),
+                    '--harness',
+                    'claude',
+                    '--run-dir',
+                    str(run_dir_reuse),
+                    '--reuse-prior-verdicts',
+                ]
+            )
+            self.assertEqual(code, 0, (reused, stderr))
+            self.assertEqual(
+                sorted(reused['prior_verified_paths']),
+                ['src/auth_handler.py', 'src/other.py'],
+            )
+            self.assertEqual(reused['next_action'], 'checks')
+
+    def test_prior_verdicts_does_not_skip_unevaluated_acceptance_or_return_checks(self):
+        self.write('src/a.py', 'a = 1\n')
+        self.write('src/b.py', 'b = 1\n')
+        sha_a = hashlib.sha256((self.repo / 'src/a.py').read_bytes()).hexdigest()
+        sha_b = hashlib.sha256((self.repo / 'src/b.py').read_bytes()).hexdigest()
+        prior = {'src/a.py': sha_a, 'src/b.py': sha_b}
+
+        for case_name, acceptance, expected_paths in (
+            (
+                'path-owned-unevaluated',
+                [
+                    {
+                        'id': 'A1',
+                        'text': 'Check a',
+                        'source': 'spec',
+                        'paths': ['src/a.py'],
+                    }
+                ],
+                ['src/a.py'],
+            ),
+            (
+                'global-unevaluated',
+                [{'id': 'A1', 'text': 'Check global', 'source': 'spec'}],
+                ['src/a.py', 'src/b.py'],
+            ),
+        ):
+            with self.subTest(case=case_name):
+                run_dir = self.root / f'run-{case_name}'
+                code, init_out, stderr = run_flow(
+                    [
+                        'init',
+                        '--repo',
+                        str(self.repo),
+                        '--harness',
+                        'claude',
+                        '--run-dir',
+                        str(run_dir),
+                        '--prior-verdicts',
+                        json.dumps(prior),
+                        '--acceptance',
+                        json.dumps(acceptance),
+                    ]
+                )
+                self.assertEqual(code, 0, (init_out, stderr))
+                self.assertEqual(init_out['next_action'], 'prepare_round')
+                code, prep_out, stderr = run_flow(
+                    ['prepare-round', '--run-dir', str(run_dir)]
+                )
+                self.assertEqual(code, 0, (prep_out, stderr))
+                self.assertEqual(prep_out['action'], 'dispatch')
+                packet = json.loads(
+                    Path(prep_out['dispatches'][0]['packet_path']).read_text(
+                        encoding='utf-8'
+                    )
+                )
+                self.assertEqual(packet['assigned_paths'], expected_paths)
+                self.assertEqual([c['id'] for c in packet['acceptance']], ['A1'])
+
+    def test_prior_verdicts_partial_skip_preserves_carried_evidence_and_assesses_remaining(
+        self,
+    ):
+        self.write('src/a.py', 'a = 1\n')
+        self.write('src/b.py', 'b = 1\n')
+        sha_a = hashlib.sha256((self.repo / 'src/a.py').read_bytes()).hexdigest()
+        prior = {'src/a.py': sha_a}
+        acceptance = [
+            {
+                'id': 'A1',
+                'text': 'Check a',
+                'source': 'spec',
+                'paths': ['src/a.py'],
+                'evidence': ['prior: A1 verified'],
+            },
+            {
+                'id': 'A2',
+                'text': 'Check b',
+                'source': 'spec',
+                'paths': ['src/b.py'],
+            },
+        ]
+        code, started, stderr = run_flow(
+            [
+                'start',
+                '--repo',
+                str(self.repo),
+                '--harness',
+                'claude',
+                '--run-dir',
+                str(self.run_dir),
+                '--prior-verdicts',
+                json.dumps(prior),
+                '--acceptance',
+                json.dumps(acceptance),
+            ]
+        )
+        self.assertEqual(code, 0, (started, stderr))
+        self.assertEqual(started['scope_source'], 'prior-verdicts')
+        packet = json.loads(
+            Path(started['dispatches'][0]['packet_path']).read_text(encoding='utf-8')
+        )
+        self.assertEqual(packet['assigned_paths'], ['src/b.py'])
+        self.assertEqual([c['id'] for c in packet['acceptance']], ['A2'])
+        self.assertEqual(
+            [(c['id'], c['evidence']) for c in packet['carried_evidence']],
+            [('A1', ['prior: A1 verified'])],
+        )
+
+    def test_multigroup_acceptance_retry_routes_to_reporting_group(self):
+        self.write('src/a.py', ''.join(f'a_{i} = {i}\n' for i in range(2000)))
+        self.write('src/b.py', ''.join(f'b_{i} = {i}\n' for i in range(2000)))
+        acceptance = [
+            {
+                'id': 'AC1',
+                'text': 'Both files align',
+                'source': 'spec',
+                'paths': ['src/a.py', 'src/b.py'],
+            }
+        ]
+        code, started, stderr = run_flow(
+            [
+                'start',
+                '--repo',
+                str(self.repo),
+                '--harness',
+                'claude',
+                '--run-dir',
+                str(self.run_dir),
+                '--acceptance',
+                json.dumps(acceptance),
+            ]
+        )
+        self.assertEqual(code, 0, (started, stderr))
+        self.assertEqual(started['mode'], 'manifest')
+        self.assertEqual([d['group'] for d in started['dispatches']], ['g1', 'g2'])
+
+        code, retry_out, stderr = run_flow(
+            [
+                'ingest-round',
+                '--run-dir',
+                str(self.run_dir),
+                '--results',
+                json.dumps(
+                    [
+                        {
+                            'group': 'g1',
+                            'read': ['src/a.py'],
+                            'findings': [],
+                            'acceptance': [
+                                {
+                                    'id': 'AC1',
+                                    'status': 'blocked',
+                                    'method': 'test-inspection',
+                                    'source': 'missing trace',
+                                }
+                            ],
+                        },
+                        {
+                            'group': 'g2',
+                            'read': ['src/b.py'],
+                            'findings': [],
+                            'acceptance': [
+                                {
+                                    'id': 'AC1',
+                                    'status': 'proven by test',
+                                    'method': 'test-inspection',
+                                    'source': 'tests/b_test.py',
+                                }
+                            ],
+                        },
+                    ]
+                ),
+            ]
+        )
+        self.assertEqual(code, 0, (retry_out, stderr))
+        self.assertEqual(retry_out['action'], 'retry_acceptance')
+        self.assertEqual([d['group'] for d in retry_out['retry_dispatches']], ['g1'])
+        self.assertEqual(retry_out['retry_dispatches'][0]['criteria_ids'], ['AC1'])
+
+    def test_verify_findings_rejects_blank_outside_and_invalid_line_guards(self):
+        scripts_dir = str(SCRIPTS_DIR.resolve())
+        sys.path.insert(0, scripts_dir)
+        try:
+            from _flow.verify_findings import verify_findings
+        finally:
+            if sys.path[0] == scripts_dir:
+                sys.path.pop(0)
+
+        self.write('src/a.py', 'x = 1\ny = 2\n')
+        outside_file = self.root / 'outside.py'
+        outside_file.write_text('secret = 1\n', encoding='utf-8')
+        (self.repo / 'src/link_out.py').symlink_to(outside_file)
+        (self.repo / 'src/dir').mkdir(exist_ok=True)
+
+        cases = (
+            ('blank_file_with_line', {'file': '   ', 'line': 5}, False, 'missing'),
+            (
+                'blank_file_without_line',
+                {'file': '   ', 'line': None},
+                False,
+                'missing',
+            ),
+            ('list_file', {'file': ['src/a.py'], 'line': 1}, False, 'missing'),
+            ('outside_rel', {'file': '../outside.py', 'line': 1}, False, 'escapes'),
+            (
+                'outside_symlink',
+                {'file': 'src/link_out.py', 'line': 1},
+                False,
+                'escapes',
+            ),
+            ('not_found', {'file': 'src/missing.py', 'line': 1}, False, 'not found'),
+            ('directory', {'file': 'src/dir', 'line': 1}, False, 'not file'),
+            ('bool_line', {'file': 'src/a.py', 'line': True}, False, 'boolean'),
+            ('non_int_line', {'file': 'src/a.py', 'line': 'abc'}, False, 'non-integer'),
+            ('zero_line', {'file': 'src/a.py', 'line': 0}, False, 'out of bounds'),
+            ('high_line', {'file': 'src/a.py', 'line': 999}, False, 'out of bounds'),
+            ('no_file_no_line', {'file': None, 'line': None}, True, 'no file path'),
+            (
+                'no_file_with_line',
+                {'file': None, 'line': 1},
+                False,
+                'without file path',
+            ),
+            ('valid_file_and_line', {'file': 'src/a.py', 'line': 2}, True, 'ok'),
+        )
+        for name, finding, expected_verified, expected_note_fragment in cases:
+            with self.subTest(case=name):
+                checked = verify_findings([finding], self.repo)
+                self.assertEqual(checked[0]['verified'], expected_verified)
+                self.assertIn(expected_note_fragment, checked[0]['verification_note'])
+
+    def test_init_excludes_snapshots_directory_at_root_and_nested_paths(self):
+        self.write('src/app.py', 'x = 1\n')
+        self.write('snapshots/home.snap', 'snap1\n')
+        self.write('tests/snapshots/card.snap', 'snap2\n')
+        code, init_out, stderr = self.init_run()
+        self.assertEqual(code, 0, (init_out, stderr))
+        self.assertEqual(init_out['round_scope'], ['src/app.py'])
+        self.assertEqual(
+            sorted(init_out['generated_excluded']),
+            ['snapshots/home.snap', 'tests/snapshots/card.snap'],
+        )
+
+    def test_prompt_acceptance_template_uses_valid_method_choices(self):
+        self.write('src/app.py', 'x = 1\n')
+        acceptance = [{'id': 'A1', 'text': 'Check app', 'source': 'spec'}]
+        code, started, stderr = run_flow(
+            [
+                'start',
+                '--repo',
+                str(self.repo),
+                '--harness',
+                'claude',
+                '--run-dir',
+                str(self.run_dir),
+                '--acceptance',
+                json.dumps(acceptance),
+            ]
+        )
+        self.assertEqual(code, 0, (started, stderr))
+        prompt_text = Path(started['dispatches'][0]['prompt_path']).read_text(
+            encoding='utf-8'
+        )
+        self.assertIn('<test-inspection|mechanical|manual|unavailable>', prompt_text)
+
+    def setup_round_one_fix(self):
+        self.write('src/a.py', 'a = 1\n')
+        self.write('src/b.py', 'b = 1\n')
+        code, started, stderr = run_flow(
+            [
+                'start',
+                '--repo',
+                str(self.repo),
+                '--harness',
+                'claude',
+                '--run-dir',
+                str(self.run_dir),
+            ]
+        )
+        self.assertEqual(code, 0, (started, stderr))
+        code, ingested, stderr = run_flow(
+            [
+                'result',
+                '--run-dir',
+                str(self.run_dir),
+                '--result',
+                json.dumps(
+                    {
+                        'group': 'g1',
+                        'read': ['src/a.py', 'src/b.py'],
+                        'findings': [
+                            {
+                                'severity': 'Major',
+                                'file': 'src/a.py',
+                                'line': 1,
+                                'summary': 'fix a',
+                            }
+                        ],
+                        'acceptance': [],
+                    }
+                ),
+                '--auto-ingest',
+            ]
+        )
+        self.assertEqual(code, 0, (ingested, stderr))
+        self.assertEqual(ingested['action'], 'fix')
+        self.write('src/a.py', 'a = 2\n')
+
+    def test_record_fixes_prepare_next_forwards_full_scope(self):
+        self.setup_round_one_fix()
+        code, advanced, stderr = run_flow(
+            [
+                'record-fixes',
+                '--run-dir',
+                str(self.run_dir),
+                '--changed-files',
+                json.dumps(['src/a.py']),
+                '--dispositions',
+                json.dumps(
+                    [{'id': 'F1', 'disposition': 'fixed', 'classification': 'semantic'}]
+                ),
+                '--prepare-next',
+                '--full-scope',
+            ]
+        )
+        self.assertEqual(code, 0, (advanced, stderr))
+        self.assertEqual(advanced['action'], 'dispatch')
+        self.assertEqual(advanced['scope_source'], 'full-scope')
+        packet = json.loads(
+            Path(advanced['dispatches'][0]['packet_path']).read_text(encoding='utf-8')
+        )
+        self.assertEqual(packet['assigned_paths'], ['src/a.py', 'src/b.py'])
+
+    def test_record_fixes_prepare_next_forwards_changed_since_last(self):
+        self.setup_round_one_fix()
+        code, advanced, stderr = run_flow(
+            [
+                'record-fixes',
+                '--run-dir',
+                str(self.run_dir),
+                '--changed-files',
+                json.dumps(['src/a.py']),
+                '--dispositions',
+                json.dumps(
+                    [{'id': 'F1', 'disposition': 'fixed', 'classification': 'semantic'}]
+                ),
+                '--prepare-next',
+                '--changed-since-last',
+                json.dumps(['src/b.py']),
+            ]
+        )
+        self.assertEqual(code, 0, (advanced, stderr))
+        self.assertEqual(advanced['action'], 'dispatch')
+        self.assertEqual(advanced['scope_source'], 'changed-since-last')
+        packet = json.loads(
+            Path(advanced['dispatches'][0]['packet_path']).read_text(encoding='utf-8')
+        )
+        self.assertEqual(packet['assigned_paths'], ['src/b.py'])
+
+    def test_result_normalizes_integer_finding_id_and_rejects_boolean(self):
+        self.write('src/a.py', 'a = 1\n')
+        code, started, stderr = run_flow(
+            [
+                'start',
+                '--repo',
+                str(self.repo),
+                '--harness',
+                'claude',
+                '--run-dir',
+                str(self.run_dir),
+            ]
+        )
+        self.assertEqual(code, 0, (started, stderr))
+        code, bad, _ = run_flow(
+            [
+                'result',
+                '--run-dir',
+                str(self.run_dir),
+                '--result',
+                json.dumps(
+                    {
+                        'group': 'g1',
+                        'read': ['src/a.py'],
+                        'findings': [{'id': True, 'summary': 'bool id'}],
+                        'acceptance': [],
+                    }
+                ),
+            ]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn('finding id must be a non-empty string', bad['error'])
+
+        code, ingested, stderr = run_flow(
+            [
+                'result',
+                '--run-dir',
+                str(self.run_dir),
+                '--result',
+                json.dumps(
+                    {
+                        'group': 'g1',
+                        'read': ['src/a.py'],
+                        'findings': [
+                            {
+                                'id': 1,
+                                'severity': 'Minor',
+                                'file': 'src/a.py',
+                                'line': 1,
+                                'summary': 'integer id',
+                            }
+                        ],
+                        'acceptance': [],
+                    }
+                ),
+                '--auto-ingest',
+            ]
+        )
+        self.assertEqual(code, 0, (ingested, stderr))
+        dispositions = json.loads(
+            Path(ingested['dispositions_path']).read_text(encoding='utf-8')
+        )
+        self.assertEqual(dispositions['findings'][0]['id'], '1')
+
+    def test_help_exit_zero_emits_no_metrics(self):
+        recorder = self.root / 'recorder.py'
+        log_path = self.root / 'recorded.jsonl'
+        recorder.write_text(
+            'import json\n'
+            f'LOG = {str(log_path)!r}\n'
+            'def record(*args, **kwargs):\n'
+            '    with open(LOG, "a", encoding="utf-8") as handle:\n'
+            '        handle.write(json.dumps({"args": args, "kwargs": kwargs}) + "\\n")\n',
+            encoding='utf-8',
+        )
+        env = dict(os.environ, AGENTS_METRICS_MODULE=str(recorder))
+        env.pop('AGENTS_METRICS', None)
+        for argv in (['--help'], ['init', '--help']):
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPT), *argv],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertFalse(log_path.exists())
+
+    def test_default_reuse_prior_verdicts_and_opt_out_flag(self):
+        self.write('docs/note.md', '# Note\n')
+        verdicts_dir = self.root / 'prior-verdicts'
+        with patch.dict(os.environ, {'AGENTS_PRIOR_VERDICTS_DIR': str(verdicts_dir)}):
+            code, started, stderr = run_flow(
+                [
+                    'start',
+                    '--repo',
+                    str(self.repo),
+                    '--harness',
+                    'claude',
+                    '--run-dir',
+                    str(self.run_dir),
+                ]
+            )
+            self.assertEqual(code, 0, (started, stderr))
+            code, ingested, stderr = run_flow(
+                [
+                    'ingest-round',
+                    '--run-dir',
+                    str(self.run_dir),
+                    '--results',
+                    json.dumps(
+                        [
+                            {
+                                'group': 'g1',
+                                'read': ['docs/note.md'],
+                                'findings': [],
+                                'acceptance': [],
+                            }
+                        ]
+                    ),
+                ]
+            )
+            self.assertEqual(code, 0, (ingested, stderr))
+            self.assertEqual(ingested['action'], 'checks_and_ready')
+
+            run_default = self.root / 'run-default'
+            code, default_init, stderr = self.init_run(run_dir=run_default)
+            self.assertEqual(code, 0, (default_init, stderr))
+            self.assertEqual(default_init['prior_verified_paths'], ['docs/note.md'])
+            self.assertEqual(default_init['next_action'], 'checks')
+
+            run_opt_out = self.root / 'run-opt-out'
+            code, opt_out_init, stderr = self.init_run(
+                extra_args=['--no-reuse-prior-verdicts'], run_dir=run_opt_out
+            )
+            self.assertEqual(code, 0, (opt_out_init, stderr))
+            self.assertEqual(opt_out_init['prior_verified_paths'], [])
+            self.assertEqual(opt_out_init['next_action'], 'prepare_round')
+
+            self.write('other.txt', 'moves HEAD\n')
+            self.git('add', 'other.txt')
+            self.git('commit', '-qm', 'move baseline')
+            run_moved = self.root / 'run-moved-head'
+            code, moved_init, stderr = self.init_run(run_dir=run_moved)
+            self.assertEqual(code, 0, (moved_init, stderr))
+            self.assertEqual(moved_init['prior_verified_paths'], [])
+            self.assertEqual(moved_init['next_action'], 'prepare_round')
+
+    def test_ingest_round_emits_worker_prompts_with_snippets_and_fast_start(self):
+        self.write('src/worker_target.py', 'def calc(x):\n    return x + 1\n')
+        code, started, stderr = run_flow(
+            [
+                'start',
+                '--repo',
+                str(self.repo),
+                '--harness',
+                'claude',
+                '--run-dir',
+                str(self.run_dir),
+            ]
+        )
+        self.assertEqual(code, 0, (started, stderr))
+        code, ingested, stderr = run_flow(
+            [
+                'ingest-round',
+                '--run-dir',
+                str(self.run_dir),
+                '--results',
+                json.dumps(
+                    [
+                        {
+                            'group': 'g1',
+                            'read': ['src/worker_target.py'],
+                            'findings': [
+                                {
+                                    'severity': 'Major',
+                                    'file': 'src/worker_target.py',
+                                    'line': 2,
+                                    'root_cause': 'off-by-one',
+                                    'summary': 'Must return x + 2',
+                                }
+                            ],
+                            'acceptance': [],
+                        }
+                    ]
+                ),
+            ]
+        )
+        self.assertEqual(code, 0, (ingested, stderr))
+        self.assertEqual(ingested['action'], 'fix')
+        prompts = ingested.get('worker_prompts') or []
+        self.assertEqual(len(prompts), 1)
+        prompt_path = Path(prompts[0]['prompt_path'])
+        self.assertTrue(prompt_path.is_file())
+        self.assertEqual(
+            hashlib.sha256(prompt_path.read_bytes()).hexdigest(),
+            prompts[0]['prompt_sha256'],
+        )
+        text = prompt_path.read_text(encoding='utf-8')
+        self.assertIn('pre_verified_by_engine: true', text)
+        self.assertIn('2:     return x + 1', text)
+        self.assertIn('off-by-one', text)
+        self.assertRegex(
+            text, r'Role source: `[^`]*worker\.toml` \(sha256 `[0-9a-f]{64}`\)'
+        )
+        self.assertRegex(
+            text,
+            r'Resolver argv: `[^`]*role-profile\.py --harness claude --role worker',
+        )
+        self.assertNotIn('<check argv>', text)
+
+    def test_start_inline_check_runs_and_embeds_results(self):
+        self.write('src/checked.py', 'VALUE = 1\n')
+        check_argv = [sys.executable, '-c', 'print("inline-check-ok")']
+        code, started, stderr = run_flow(
+            [
+                'start',
+                '--repo',
+                str(self.repo),
+                '--harness',
+                'claude',
+                '--run-dir',
+                str(self.run_dir),
+                '--check',
+                json.dumps(check_argv),
+            ]
+        )
+        self.assertEqual(code, 0, (started, stderr))
+        self.assertEqual(started['action'], 'dispatch')
+        self.assertEqual(len(started.get('check_results') or []), 1)
+        self.assertEqual(started['check_results'][0]['exit_status'], 0)
+        prompt_text = Path(started['dispatches'][0]['prompt_path']).read_text(
+            encoding='utf-8'
+        )
+        self.assertIn('## Executed check evidence', prompt_text)
+        self.assertIn('inline-check-ok', prompt_text)
+
+    def test_hybrid_round_two_fresh_on_critical_code_design_and_wide_scope(self):
+        for case_name, files, finding, changed_files in (
+            (
+                'critical',
+                ['docs/a.md'],
+                {
+                    'severity': 'Critical',
+                    'file': 'docs/a.md',
+                    'line': 1,
+                    'summary': 'Critical defect',
+                },
+                ['docs/a.md'],
+            ),
+            (
+                'code-design',
+                ['docs/a.md'],
+                {
+                    'severity': 'Major',
+                    'file': 'docs/a.md',
+                    'line': 1,
+                    'standard': 'code-design.md',
+                    'summary': 'Architecture boundary violation',
+                },
+                ['docs/a.md'],
+            ),
+            (
+                'wide-scope',
+                ['docs/a.md', 'docs/b.md', 'docs/c.md'],
+                {
+                    'severity': 'Major',
+                    'file': 'docs/a.md',
+                    'line': 1,
+                    'summary': 'Three files changed',
+                },
+                ['docs/a.md', 'docs/b.md', 'docs/c.md'],
+            ),
+        ):
+            with self.subTest(case=case_name):
+                for rel in files:
+                    self.write(rel, '# Doc\n')
+                run_case = self.root / f'run-{case_name}'
+                code, _, stderr = run_flow(
+                    [
+                        'start',
+                        '--repo',
+                        str(self.repo),
+                        '--harness',
+                        'claude',
+                        '--run-dir',
+                        str(run_case),
+                        '--no-reuse-prior-verdicts',
+                    ]
+                )
+                self.assertEqual(code, 0, stderr)
+                code, ingested, stderr = run_flow(
+                    [
+                        'ingest-round',
+                        '--run-dir',
+                        str(run_case),
+                        '--results',
+                        json.dumps(
+                            [
+                                {
+                                    'group': 'g1',
+                                    'agent_id': f'agent-{case_name}',
+                                    'read': files,
+                                    'findings': [finding],
+                                    'acceptance': [],
+                                }
+                            ]
+                        ),
+                    ]
+                )
+                self.assertEqual(code, 0, (ingested, stderr))
+                code, advanced, stderr = run_flow(
+                    [
+                        'record-fixes',
+                        '--run-dir',
+                        str(run_case),
+                        '--changed-files',
+                        json.dumps(changed_files),
+                        '--prepare-next',
+                    ]
+                )
+                self.assertEqual(code, 0, (advanced, stderr))
+                self.assertEqual(advanced['action'], 'dispatch')
+                self.assertEqual(advanced['dispatches'][0]['dispatch_mode'], 'fresh')
+
+    def test_async_checks_collect_and_ingest_auto_collect(self):
+        self.write('src/async_target.py', 'VAL = 1\n')
+        check_argv = [sys.executable, '-c', 'print("async-ok")']
+        code, started, stderr = run_flow(
+            [
+                'start',
+                '--repo',
+                str(self.repo),
+                '--harness',
+                'claude',
+                '--run-dir',
+                str(self.run_dir),
+                '--check',
+                json.dumps(check_argv),
+                '--async-checks',
+                '--no-reuse-prior-verdicts',
+            ]
+        )
+        self.assertEqual(code, 0, (started, stderr))
+        self.assertEqual(started['action'], 'dispatch')
+        self.assertEqual(len(started.get('async_checks') or []), 1)
+        self.assertNotIn('check_results', started)
+
+        code, ingested, stderr = run_flow(
+            [
+                'ingest-round',
+                '--run-dir',
+                str(self.run_dir),
+                '--results',
+                json.dumps(
+                    [
+                        {
+                            'group': 'g1',
+                            'read': ['src/async_target.py'],
+                            'findings': [],
+                            'acceptance': [],
+                        }
+                    ]
+                ),
+            ]
+        )
+        self.assertEqual(code, 0, (ingested, stderr))
+        self.assertEqual(ingested['action'], 'checks_and_ready')
+        self.assertEqual(len(ingested.get('collected_checks') or []), 1)
+        self.assertEqual(ingested['collected_checks'][0]['exit_status'], 0)
+
+        code, collected, stderr = run_flow(
+            ['collect-checks', '--run-dir', str(self.run_dir)]
+        )
+        self.assertEqual(code, 0, (collected, stderr))
+        self.assertEqual(collected['status'], 'ok')
+        self.assertEqual(collected['pending'], [])
+
+    def test_auto_checks_selects_narrow_tests(self):
+        self.write('src/sample_mod.py', 'def val():\n    return 1\n')
+        self.write(
+            'tests/test_sample_mod.py',
+            'import unittest\n\n\nclass T(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n',
+        )
+        code, started, stderr = run_flow(
+            [
+                'start',
+                '--repo',
+                str(self.repo),
+                '--harness',
+                'claude',
+                '--run-dir',
+                str(self.run_dir),
+                '--auto-checks',
+                '--no-reuse-prior-verdicts',
+            ]
+        )
+        self.assertEqual(code, 0, (started, stderr))
+        self.assertEqual(started['action'], 'dispatch')
+        check_results = started.get('check_results') or []
+        self.assertTrue(
+            any(
+                'test_sample_mod.py' in ' '.join(item['command'])
+                for item in check_results
+            ),
+            check_results,
+        )
+        self.assertTrue(all(item['exit_status'] == 0 for item in check_results))
+
+    def _start_run(self, run_dir):
+        code, started, stderr = run_flow(
+            [
+                'start',
+                '--repo',
+                str(self.repo),
+                '--harness',
+                'claude',
+                '--run-dir',
+                str(run_dir),
+                '--no-reuse-prior-verdicts',
+            ]
+        )
+        self.assertEqual(code, 0, (started, stderr))
+        return started
+
+    def _ingest_one(self, run_dir, finding, agent_id=None, extra=(), read=None):
+        result = {
+            'group': 'g1',
+            'read': read or [finding['file']],
+            'findings': [finding] if finding else [],
+            'acceptance': [],
+        }
+        if agent_id:
+            result['agent_id'] = agent_id
+        code, ingested, stderr = run_flow(
+            [
+                'ingest-round',
+                '--run-dir',
+                str(run_dir),
+                *extra,
+                '--results',
+                json.dumps([result]),
+            ]
+        )
+        self.assertEqual(code, 0, (ingested, stderr))
+        return ingested
+
+    def test_ingest_surfaces_pending_failed_and_stale_async_checks(self):
+        self.write('src/async_state.py', 'VAL = 1\n')
+        self._start_run(self.run_dir)
+        exited = subprocess.Popen([sys.executable, '-c', 'pass'])
+        exited.wait()
+        state_path = self.run_dir / 'flow-state.json'
+        state = json.loads(state_path.read_text(encoding='utf-8'))
+        now = datetime.now(timezone.utc).timestamp()
+        state['async_checks'] = [
+            {
+                'id': 'running',
+                'command': ['running-check'],
+                'result_path': str(self.run_dir / 'running.json'),
+                'pid': os.getpid(),
+                'launched_at': now,
+            },
+            {
+                'id': 'died',
+                'command': ['died-check'],
+                'result_path': str(self.run_dir / 'died.json'),
+                'pid': exited.pid,
+                'launched_at': now,
+            },
+            {
+                'id': 'reused-pid',
+                'command': ['stale-check'],
+                'result_path': str(self.run_dir / 'stale.json'),
+                'pid': os.getpid(),
+                'launched_at': now - 100000,
+            },
+        ]
+        state_path.write_text(json.dumps(state), encoding='utf-8')
+
+        ingested = self._ingest_one(
+            self.run_dir,
+            None,
+            extra=('--check-wait', '0'),
+            read=['src/async_state.py'],
+        )
+
+        self.assertEqual(ingested['action'], 'checks_and_ready')
+        self.assertEqual([c['id'] for c in ingested['pending_checks']], ['running'])
+        self.assertEqual(
+            sorted(c['command'][0] for c in ingested['failed_checks']),
+            ['died-check', 'stale-check'],
+        )
+        self.assertEqual(ingested['next']['command'], 'collect-checks')
+
+    def test_record_fixes_runs_explicit_auto_and_async_checks(self):
+        self.write('src/fix_target.py', 'VAL = 1\n')
+        check_argv = [sys.executable, '-c', 'print("fix-check-ok")']
+        finding = {
+            'severity': 'Minor',
+            'file': 'src/fix_target.py',
+            'line': 1,
+            'summary': 'Rename VAL',
+        }
+        cases = (
+            ('inline', ['--check', json.dumps(check_argv)], 'check_results', 1),
+            (
+                'async',
+                ['--check', json.dumps(check_argv), '--async-checks'],
+                'async_checks',
+                1,
+            ),
+            ('auto', ['--auto-checks'], 'auto_checks', None),
+        )
+        for name, flags, output_key, expected_count in cases:
+            with self.subTest(case=name):
+                run_case = self.root / f'run-fixes-{name}'
+                self._start_run(run_case)
+                self._ingest_one(run_case, finding)
+
+                code, fixed, stderr = run_flow(
+                    [
+                        'record-fixes',
+                        '--run-dir',
+                        str(run_case),
+                        '--changed-files',
+                        json.dumps(['src/fix_target.py']),
+                        *flags,
+                    ]
+                )
+
+                self.assertEqual(code, 0, (fixed, stderr))
+                self.assertIn(output_key, fixed)
+                if expected_count is not None:
+                    self.assertEqual(len(fixed[output_key]), expected_count)
+                else:
+                    self.assertEqual(
+                        fixed['auto_checks']['uncovered_paths'], ['src/fix_target.py']
+                    )
+
+    def test_worker_prompt_never_cuts_pack_and_marks_incomplete_standards(self):
+        self.write('src/pack_target.py', 'def calc(x):\n    return x + 1\n')
+        finding = {
+            'severity': 'Major',
+            'file': 'src/pack_target.py',
+            'line': 2,
+            'standard': 'code-design.md Isolation',
+            'summary': 'Must return x + 2',
+        }
+        cases = (
+            (
+                'oversize',
+                'sliced_standards:\n' + ('x' * 30000) + '\nPACK-TAIL\n',
+                'not inline: read these files',
+                False,
+            ),
+            (
+                'truncated',
+                'sliced_standards:\n### code-design.md :: Isolation\nbody\n\n'
+                '... truncated to max-standard-bytes\n',
+                'no complete sliced standards',
+                True,
+            ),
+        )
+        for name, pack_body, expected_clause, pack_inline in cases:
+            with self.subTest(case=name):
+                run_case = self.root / f'run-pack-{name}'
+                self._start_run(run_case)
+                state = json.loads(
+                    (run_case / 'flow-state.json').read_text(encoding='utf-8')
+                )
+                pack_path = state['rounds']['1']['groups']['g1']['context_pack']
+                Path(pack_path).write_text(pack_body, encoding='utf-8')
+
+                ingested = self._ingest_one(run_case, finding)
+
+                prompt_text = Path(
+                    ingested['worker_prompts'][0]['prompt_path']
+                ).read_text(encoding='utf-8')
+                self.assertIn(expected_clause, prompt_text)
+                self.assertIn(pack_path, prompt_text)
+                self.assertEqual('PACK-TAIL' in prompt_text, False)
+                self.assertEqual(
+                    '### code-design.md :: Isolation' in prompt_text, pack_inline
+                )
+
+    def test_post_exit_resume_requires_agent_id_and_standard_on_major(self):
+        self.write('docs/resume.md', '# Doc\n')
+        cases = (
+            ('with-standard', 'agent-a', 'code-style.md Naming', 'resume'),
+            ('no-standard', 'agent-b', None, 'fresh'),
+            ('no-agent-id', None, 'code-style.md Naming', 'fresh'),
+        )
+        for name, agent_id, standard, expected_mode in cases:
+            with self.subTest(case=name):
+                run_case = self.root / f'run-resume-{name}'
+                finding = {
+                    'severity': 'Major',
+                    'file': 'docs/resume.md',
+                    'line': 1,
+                    'summary': 'Heading is wrong',
+                }
+                if standard:
+                    finding['standard'] = standard
+                self._start_run(run_case)
+                self._ingest_one(run_case, finding, agent_id=agent_id)
+
+                code, advanced, stderr = run_flow(
+                    [
+                        'record-fixes',
+                        '--run-dir',
+                        str(run_case),
+                        '--changed-files',
+                        json.dumps(['docs/resume.md']),
+                        '--prepare-next',
+                    ]
+                )
+
+                self.assertEqual(code, 0, (advanced, stderr))
+                self.assertEqual(advanced['action'], 'dispatch')
+                self.assertEqual(
+                    advanced['dispatches'][0]['dispatch_mode'], expected_mode
+                )
+
+    def test_dispatch_prompt_surfaces_python_ast_findings_from_active_baseline(self):
+        self.write('src/svc.py', 'def process_item(item):\n    return item\n')
+        self.write(
+            'src/caller.py',
+            'from src.svc import process_item\n\nRES = process_item("x")\n',
+        )
+        self.write(
+            'tests/test_svc.py',
+            'from src.svc import process_item\n\n'
+            'def test_process():\n    assert process_item("x") == "x"\n',
+        )
+        self.git('add', 'src/svc.py', 'src/caller.py', 'tests/test_svc.py')
+        self.git('commit', '-qm', 'baseline v1')
+
+        self.write(
+            'src/svc.py',
+            'def process_item(item, mode):\n'
+            '    try:\n'
+            '        handle = open("audit.log", encoding="utf-8")  # noqa: SIM115\n'
+            '        return (item, mode, handle.read())\n'
+            '    except Exception:  # noqa: BLE001, S110\n'
+            '        pass\n\n'
+            'def untested_public():\n'
+            '    return 1\n',
+        )
+        self.git('add', 'src/svc.py')
+        self.git('commit', '-qm', 'defect v2')
+
+        code, started, stderr = run_flow(
+            [
+                'start',
+                '--repo',
+                str(self.repo),
+                '--harness',
+                'claude',
+                '--run-dir',
+                str(self.run_dir),
+                '--baseline',
+                'HEAD~1',
+                '--scope',
+                'src/svc.py',
+                '--no-reuse-prior-verdicts',
+            ]
+        )
+        self.assertEqual(code, 0, (started, stderr))
+        self.assertIn('dispatches', started, started)
+        prompt_text = Path(started['dispatches'][0]['prompt_path']).read_text(
+            encoding='utf-8'
+        )
+        self.assertIn('## Diff facts', prompt_text)
+        self.assertIn('- Python AST findings:', prompt_text)
+        for kind in (
+            '[signature_mismatch]',
+            '[swallowed_exception]',
+            '[unclosed_open]',
+            '[untested_public_function]',
+        ):
+            self.assertIn(kind, prompt_text)
+
+    def test_dispatch_prompt_omits_ast_findings_on_clean_python_diff(self):
+        self.write('src/clean.py', 'def greet(name):\n    return name\n')
+        self.write(
+            'tests/test_clean.py',
+            'from src.clean import greet\n\n'
+            'def test_greet():\n    assert greet("a") == "a"\n',
+        )
+        self.git('add', 'src/clean.py', 'tests/test_clean.py')
+        self.git('commit', '-qm', 'clean baseline')
+
+        self.write(
+            'src/clean.py',
+            'def greet(name, suffix="!"):\n'
+            '    try:\n'
+            '        with open("greeting.txt", encoding="utf-8") as handle:\n'
+            '            _ = handle.read()\n'
+            '        return f"{name}{suffix}"\n'
+            '    except OSError:\n'
+            '        return name\n',
+        )
+        started = self._start_run(self.run_dir)
+        prompt_text = Path(started['dispatches'][0]['prompt_path']).read_text(
+            encoding='utf-8'
+        )
+        self.assertNotIn('Python AST findings:', prompt_text)
+
+    def test_verify_regression_flag_blocks_decorative_and_passes_real_fix(self):
+        self.write('src/__init__.py', '')
+        self.write('src/calc.py', 'def add(a, b):\n    return a - b\n')
+        self.write(
+            'tests/test_calc.py',
+            'import unittest\n\n'
+            'from src.calc import add\n\n\n'
+            'class CalcTests(unittest.TestCase):\n'
+            '    def test_zero(self):\n'
+            '        self.assertEqual(add(2, 0), 2)\n',
+        )
+        self.git('add', 'src/__init__.py', 'src/calc.py', 'tests/test_calc.py')
+        self.git('commit', '-qm', 'baseline calc')
+
+        # Decorative test: passes even without the production fix in src/calc.py
+        self.write('src/calc.py', 'def add(a, b):\n    return a + b\n')
+        self.write(
+            'tests/test_calc.py',
+            'import unittest\n\n'
+            'from src.calc import add\n\n\n'
+            'class CalcTests(unittest.TestCase):\n'
+            '    def test_zero(self):\n'
+            '        self.assertEqual(add(2, 0), 2)\n\n'
+            '    def test_decorative(self):\n'
+            '        self.assertEqual(1 + 1, 2)\n',
+        )
+
+        # Default omission preserves prior behavior (readiness succeeds)
+        default_dir = self.root / 'run-default-no-vr'
+        default_started = self._start_run(default_dir)
+        self.assertEqual(default_started.get('action'), 'dispatch', default_started)
+        self.assertNotIn('regression_verification', default_started)
+        default_ingested = self._ingest_one(
+            default_dir,
+            None,
+            read=['src/calc.py', 'tests/test_calc.py'],
+        )
+        self.assertEqual(default_ingested['action'], 'checks_and_ready')
+
+        # With --verify-regression on start, decorative test blocks readiness
+        blocked_dir = self.root / 'run-vr-blocked'
+        code, started, stderr = run_flow(
+            [
+                'start',
+                '--repo',
+                str(self.repo),
+                '--harness',
+                'claude',
+                '--run-dir',
+                str(blocked_dir),
+                '--verify-regression',
+                '--no-reuse-prior-verdicts',
+            ]
+        )
+        self.assertEqual(code, 0, (started, stderr))
+        self.assertEqual(started['action'], 'dispatch')
+        self.assertEqual(
+            started['regression_verification']['status'], 'decorative_tests'
+        )
+        vr_checks = [
+            c
+            for c in (started.get('check_results') or [])
+            if 'verify-regression.py' in ' '.join(c.get('command') or [])
+        ]
+        self.assertEqual(len(vr_checks), 1, started.get('check_results'))
+        self.assertEqual(vr_checks[0]['exit_status'], 1)
+        prompt_text = Path(started['dispatches'][0]['prompt_path']).read_text(
+            encoding='utf-8'
+        )
+        self.assertIn('verify-regression.py', prompt_text)
+
+        blocked_ingested = self._ingest_one(
+            blocked_dir,
+            None,
+            read=['src/calc.py', 'tests/test_calc.py'],
+        )
+        self.assertEqual(blocked_ingested['action'], 'stop_decorative_tests')
+        self.assertEqual(blocked_ingested['blocker']['code'], 'decorative_tests')
+        self.assertFalse((blocked_dir / 'verified-verdicts.json').exists())
+
+        # Replace decorative test with real regression test; prepare-round --verify-regression passes
+        self.write(
+            'tests/test_calc.py',
+            'import unittest\n\n'
+            'from src.calc import add\n\n\n'
+            'class CalcTests(unittest.TestCase):\n'
+            '    def test_zero(self):\n'
+            '        self.assertEqual(add(2, 0), 2)\n\n'
+            '    def test_positive(self):\n'
+            '        self.assertEqual(add(2, 3), 5)\n',
+        )
+        verified_dir = self.root / 'run-vr-verified'
+        code, _, stderr = run_flow(
+            [
+                'init',
+                '--repo',
+                str(self.repo),
+                '--harness',
+                'claude',
+                '--run-dir',
+                str(verified_dir),
+                '--no-reuse-prior-verdicts',
+            ]
+        )
+        self.assertEqual(code, 0, stderr)
+        code, prepared, stderr = run_flow(
+            [
+                'prepare-round',
+                '--run-dir',
+                str(verified_dir),
+                '--verify-regression',
+            ]
+        )
+        self.assertEqual(code, 0, (prepared, stderr))
+        self.assertEqual(prepared['regression_verification']['status'], 'verified')
+        vr_checks_ok = [
+            c
+            for c in (prepared.get('check_results') or [])
+            if 'verify-regression.py' in ' '.join(c.get('command') or [])
+        ]
+        self.assertEqual(len(vr_checks_ok), 1, prepared.get('check_results'))
+        self.assertEqual(vr_checks_ok[0]['exit_status'], 0)
+        verified_ingested = self._ingest_one(
+            verified_dir,
+            None,
+            read=['src/calc.py', 'tests/test_calc.py'],
+        )
+        self.assertEqual(verified_ingested['action'], 'checks_and_ready')
+
+    def test_isolated_worktree_isolates_mutations_reuses_verdicts_and_cleans_up(self):
+        self.write('src/a.py', 'def alpha():\n    return 1\n')
+        self.write('src/b.py', 'def beta():\n    return 1\n')
+        self.write('src/deleted.py', 'def gone():\n    return 0\n')
+        self.git('add', 'src/a.py', 'src/b.py', 'src/deleted.py')
+        self.git('commit', '-qm', 'baseline files')
+
+        reviewed_a = 'def alpha():\n    return 2\n'
+        reviewed_helper = 'def helper():\n    return 42\n'
+        self.write('src/a.py', reviewed_a)
+        self.write('src/new_helper.py', reviewed_helper)
+        (self.repo / 'src' / 'deleted.py').unlink()
+
+        verdicts_dir = self.root / 'prior-verdicts'
+        stream_dir = self.root / 'stream-run'
+        scope_list = ['src/a.py', 'src/new_helper.py', 'src/deleted.py']
+        with patch.dict(os.environ, {'AGENTS_PRIOR_VERDICTS_DIR': str(verdicts_dir)}):
+            code, started, stderr = run_flow(
+                [
+                    'start',
+                    '--repo',
+                    str(self.repo),
+                    '--harness',
+                    'claude',
+                    '--run-dir',
+                    str(stream_dir),
+                    '--scope-from',
+                    json.dumps(scope_list),
+                    '--no-commit',
+                    '--isolated-worktree',
+                    '--no-reuse-prior-verdicts',
+                ]
+            )
+            self.assertEqual(code, 0, (started, stderr))
+            self.assertEqual(started['action'], 'dispatch')
+            wt_info = started['review_worktree']
+            self.assertTrue(wt_info['active'])
+            wt_path = Path(wt_info['path'])
+            self.assertTrue(wt_path.is_dir())
+            self.assertEqual(
+                (wt_path / 'src' / 'a.py').read_text(encoding='utf-8'), reviewed_a
+            )
+            self.assertEqual(
+                (wt_path / 'src' / 'new_helper.py').read_text(encoding='utf-8'),
+                reviewed_helper,
+            )
+            self.assertFalse((wt_path / 'src' / 'deleted.py').exists())
+
+            packet = json.loads(
+                Path(started['dispatches'][0]['packet_path']).read_text(
+                    encoding='utf-8'
+                )
+            )
+            self.assertEqual(packet['repository'], str(wt_path))
+            prompt_text = Path(started['dispatches'][0]['prompt_path']).read_text(
+                encoding='utf-8'
+            )
+            self.assertIn(str(wt_path), prompt_text)
+            self.assertIn(str(wt_path), self.git('worktree', 'list', '--porcelain'))
+
+            # Mutate all scoped and sibling files in main repo during active review
+            self.write('src/a.py', 'def alpha():\n    return 999\n')
+            self.write('src/b.py', 'def beta():\n    return 999\n')
+            self.write('src/deleted.py', 'def restored():\n    return 1\n')
+
+            code, ingested, stderr = run_flow(
+                [
+                    'ingest-round',
+                    '--run-dir',
+                    str(stream_dir),
+                    '--results',
+                    json.dumps(
+                        [
+                            {
+                                'group': 'g1',
+                                'read': scope_list,
+                                'findings': [],
+                                'acceptance': [],
+                            }
+                        ]
+                    ),
+                ]
+            )
+            self.assertEqual(code, 0, (ingested, stderr))
+            self.assertEqual(ingested['action'], 'checks_and_ready')
+            self.assertFalse(wt_path.exists())
+            self.assertNotIn(str(wt_path), self.git('worktree', 'list', '--porcelain'))
+            state = json.loads(
+                (stream_dir / 'flow-state.json').read_text(encoding='utf-8')
+            )
+            self.assertFalse(state['review_worktree']['active'])
+
+            verdicts_payload = json.loads(
+                Path(ingested['verified_verdicts_path']).read_text(encoding='utf-8')
+            )
+            self.assertEqual(
+                verdicts_payload['verdicts']['src/a.py'],
+                hashlib.sha256(reviewed_a.encode('utf-8')).hexdigest(),
+            )
+
+            # Final wrap-up reuses unmutated src/new_helper.py and re-reviews mutated src/a.py
+            wrapup_dir = self.root / 'wrapup-run'
+            code, wrapup_started, stderr = run_flow(
+                [
+                    'start',
+                    '--repo',
+                    str(self.repo),
+                    '--harness',
+                    'claude',
+                    '--run-dir',
+                    str(wrapup_dir),
+                    '--scope-from',
+                    json.dumps(['src/a.py', 'src/new_helper.py']),
+                ]
+            )
+            self.assertEqual(code, 0, (wrapup_started, stderr))
+            self.assertEqual(
+                wrapup_started['init']['prior_verified_paths'], ['src/new_helper.py']
+            )
+            wrapup_packet = json.loads(
+                Path(wrapup_started['dispatches'][0]['packet_path']).read_text(
+                    encoding='utf-8'
+                )
+            )
+            self.assertEqual(wrapup_packet['assigned_paths'], ['src/a.py'])
+
+    def test_isolated_worktree_init_freeze_non_terminal_retention_and_cleanup(self):
+        self.write('src/a.py', 'a = 1\n')
+        self.write('src/b.py', 'b = 1\n')
+        self.git('add', 'src/a.py', 'src/b.py')
+        self.git('commit', '-qm', 'init')
+
+        self.write('src/a.py', 'a = 2\n')
+        self.write('src/b.py', 'b = 2\n')
+        run_dir = self.root / 'isolated-init-run'
+        code, init_out, stderr = self.init_run(
+            extra_args=['--isolated-worktree', '--no-reuse-prior-verdicts'],
+            run_dir=run_dir,
+        )
+        self.assertEqual(code, 0, (init_out, stderr))
+        wt_path = Path(init_out['review_worktree']['path'])
+        self.assertTrue(wt_path.is_dir())
+
+        # Mutate main tree between init and prepare-round; isolated worktree stays frozen
+        self.write('src/a.py', 'a = 3\n')
+        code, prep_out, stderr = run_flow(['prepare-round', '--run-dir', str(run_dir)])
+        self.assertEqual(code, 0, (prep_out, stderr))
+        self.assertEqual(
+            (wt_path / 'src' / 'a.py').read_text(encoding='utf-8'), 'a = 2\n'
+        )
+
+        # Non-terminal retry_coverage keeps the worktree alive
+        code, retry_out, stderr = run_flow(
+            [
+                'ingest-round',
+                '--run-dir',
+                str(run_dir),
+                '--results',
+                json.dumps(
+                    [
+                        {
+                            'group': 'g1',
+                            'read': ['src/a.py'],
+                            'findings': [],
+                            'acceptance': [],
+                        }
+                    ]
+                ),
+            ]
+        )
+        self.assertEqual(code, 0, (retry_out, stderr))
+        self.assertEqual(retry_out['action'], 'retry_coverage')
+        self.assertTrue(wt_path.is_dir())
+
+        code, clean_out, stderr = run_flow(['cleanup', '--run-dir', str(run_dir)])
+        self.assertEqual(code, 0, (clean_out, stderr))
+        self.assertTrue(clean_out['cleaned'])
+        self.assertFalse(wt_path.exists())
+        self.assertNotIn(str(wt_path), self.git('worktree', 'list', '--porcelain'))
+
+        # Cleanup is idempotent
+        code, clean_again, stderr = run_flow(['cleanup', '--run-dir', str(run_dir)])
+        self.assertEqual(code, 0, (clean_again, stderr))
+        self.assertFalse(clean_again['cleaned'])
+
+    def test_isolated_worktree_deferred_cleanup_while_async_checks_pending(self):
+        self.write('src/async_wt.py', 'VAL = 1\n')
+        self.git('add', 'src/async_wt.py')
+        self.git('commit', '-qm', 'baseline async wt')
+        self.write('src/async_wt.py', 'VAL = 2\n')
+
+        started_flag = self.root / 'async-started.flag'
+        release_flag = self.root / 'async-release.flag'
+        cwd_proof = self.root / 'async-cwd.txt'
+        check_script = (
+            'import pathlib, sys, time\n'
+            'started, release, proof = [pathlib.Path(p) for p in sys.argv[1:4]]\n'
+            'cwd_before = str(pathlib.Path.cwd().resolve())\n'
+            'started.write_text(cwd_before, encoding="utf-8")\n'
+            'deadline = time.monotonic() + 15.0\n'
+            'while not release.exists() and time.monotonic() < deadline:\n'
+            '    time.sleep(0.02)\n'
+            'if not release.exists():\n'
+            '    sys.exit(1)\n'
+            'cwd_after = str(pathlib.Path.cwd().resolve())\n'
+            'proof.write_text(f"{cwd_before}\\n{cwd_after}\\n", encoding="utf-8")\n'
+        )
+        check_argv = [
+            sys.executable,
+            '-c',
+            check_script,
+            str(started_flag),
+            str(release_flag),
+            str(cwd_proof),
+        ]
+
+        code, started, stderr = run_flow(
+            [
+                'start',
+                '--repo',
+                str(self.repo),
+                '--harness',
+                'claude',
+                '--run-dir',
+                str(self.run_dir),
+                '--check',
+                json.dumps(check_argv),
+                '--async-checks',
+                '--isolated-worktree',
+                '--no-reuse-prior-verdicts',
+            ]
+        )
+        self.assertEqual(code, 0, (started, stderr))
+        wt_path = Path(started['review_worktree']['path']).resolve()
+        self.assertTrue(wt_path.is_dir())
+
+        deadline = time.monotonic() + 10.0
+        while not started_flag.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(started_flag.exists(), 'async check process did not start')
+        # Checks run on the main checkout, which holds gitignored build state.
+        self.assertEqual(
+            started_flag.read_text(encoding='utf-8'), str(self.repo.resolve())
+        )
+
+        code, ingested, stderr = run_flow(
+            [
+                'ingest-round',
+                '--run-dir',
+                str(self.run_dir),
+                '--check-wait',
+                '0',
+                '--results',
+                json.dumps(
+                    [
+                        {
+                            'group': 'g1',
+                            'read': ['src/async_wt.py'],
+                            'findings': [],
+                            'acceptance': [],
+                        }
+                    ]
+                ),
+            ]
+        )
+        self.assertEqual(code, 0, (ingested, stderr))
+        self.assertEqual(ingested['action'], 'checks_and_ready')
+        self.assertEqual(ingested['next']['command'], 'collect-checks')
+        self.assertEqual(len(ingested.get('pending_checks') or []), 1)
+        self.assertTrue(wt_path.is_dir())
+        self.assertIn(str(wt_path), self.git('worktree', 'list', '--porcelain'))
+
+        release_flag.write_text('go\n', encoding='utf-8')
+        code, collected, stderr = run_flow(
+            ['collect-checks', '--run-dir', str(self.run_dir), '--timeout', '15']
+        )
+        self.assertEqual(code, 0, (collected, stderr))
+        self.assertEqual(collected['status'], 'ok')
+        self.assertEqual(collected['pending'], [])
+        self.assertEqual(len(collected['collected']), 1)
+        self.assertEqual(collected['collected'][0]['exit_status'], 0)
+        self.assertEqual(
+            cwd_proof.read_text(encoding='utf-8').splitlines(),
+            [str(self.repo.resolve()), str(self.repo.resolve())],
+        )
+        self.assertFalse(wt_path.exists())
+        self.assertNotIn(str(wt_path), self.git('worktree', 'list', '--porcelain'))
+        state = json.loads(
+            (self.run_dir / 'flow-state.json').read_text(encoding='utf-8')
+        )
+        self.assertFalse(state['review_worktree']['active'])
+
+    def test_isolated_worktree_prepare_round_prior_verdicts_defers_cleanup(self):
+        self.write('src/prior_async.py', 'VAL = 1\n')
+        self.git('add', 'src/prior_async.py')
+        self.git('commit', '-qm', 'baseline prior async')
+        self.write('src/prior_async.py', 'VAL = 2\n')
+
+        run_dir = self.root / 'prior-async-run'
+        code, init_out, stderr = self.init_run(
+            extra_args=['--isolated-worktree', '--no-reuse-prior-verdicts'],
+            run_dir=run_dir,
+        )
+        self.assertEqual(code, 0, (init_out, stderr))
+        wt_path = Path(init_out['review_worktree']['path']).resolve()
+
+        state_path = run_dir / 'flow-state.json'
+        state = json.loads(state_path.read_text(encoding='utf-8'))
+        state['prior_verdicts'] = {
+            'src/prior_async.py': hashlib.sha256(b'VAL = 2\n').hexdigest()
+        }
+        state_path.write_text(json.dumps(state), encoding='utf-8')
+
+        started_flag = self.root / 'prep-async-started.flag'
+        release_flag = self.root / 'prep-async-release.flag'
+        check_script = (
+            'import pathlib, sys, time\n'
+            'started, release = [pathlib.Path(p) for p in sys.argv[1:3]]\n'
+            'started.write_text(str(pathlib.Path.cwd().resolve()), encoding="utf-8")\n'
+            'deadline = time.monotonic() + 15.0\n'
+            'while not release.exists() and time.monotonic() < deadline:\n'
+            '    time.sleep(0.02)\n'
+            'sys.exit(0 if release.exists() else 1)\n'
+        )
+        check_argv = [
+            sys.executable,
+            '-c',
+            check_script,
+            str(started_flag),
+            str(release_flag),
+        ]
+
+        code, prep_out, stderr = run_flow(
+            [
+                'prepare-round',
+                '--run-dir',
+                str(run_dir),
+                '--check',
+                json.dumps(check_argv),
+                '--async-checks',
+            ]
+        )
+        self.assertEqual(code, 0, (prep_out, stderr))
+        self.assertEqual(prep_out['action'], 'checks_and_ready')
+        self.assertEqual(prep_out['next']['command'], 'collect-checks')
+        self.assertTrue(wt_path.is_dir())
+
+        deadline = time.monotonic() + 10.0
+        while not started_flag.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(started_flag.exists())
+        # Checks run on the main checkout, which holds gitignored build state.
+        self.assertEqual(
+            started_flag.read_text(encoding='utf-8'), str(self.repo.resolve())
+        )
+
+        release_flag.write_text('go\n', encoding='utf-8')
+        code, collected, stderr = run_flow(
+            ['collect-checks', '--run-dir', str(run_dir), '--timeout', '15']
+        )
+        self.assertEqual(code, 0, (collected, stderr))
+        self.assertEqual(collected['status'], 'ok')
+        self.assertFalse(wt_path.exists())
+        self.assertNotIn(str(wt_path), self.git('worktree', 'list', '--porcelain'))
+
+    def test_verify_regression_rechecks_after_fix_in_round_two(self):
+        self.write('src/__init__.py', '')
+        self.write('src/calc.py', 'def add(a, b):\n    return a - b\n')
+        self.write(
+            'tests/test_calc.py',
+            'import unittest\n\n'
+            'from src.calc import add\n\n\n'
+            'class CalcTests(unittest.TestCase):\n'
+            '    def test_zero(self):\n'
+            '        self.assertEqual(add(2, 0), 2)\n',
+        )
+        self.git('add', 'src/__init__.py', 'src/calc.py', 'tests/test_calc.py')
+        self.git('commit', '-qm', 'baseline calc')
+
+        for mode_name, use_prepare_next in (
+            ('prepare_next', True),
+            ('separate_prepare', False),
+        ):
+            with self.subTest(mode=mode_name):
+                self.write('src/calc.py', 'def add(a, b):\n    return a + b\n')
+                self.write(
+                    'tests/test_calc.py',
+                    'import unittest\n\n'
+                    'from src.calc import add\n\n\n'
+                    'class CalcTests(unittest.TestCase):\n'
+                    '    def test_zero(self):\n'
+                    '        self.assertEqual(add(2, 0), 2)\n\n'
+                    '    def test_decorative(self):\n'
+                    '        self.assertEqual(1 + 1, 2)\n',
+                )
+                case_dir = self.root / f'run-vr-recheck-{mode_name}'
+                code, started, stderr = run_flow(
+                    [
+                        'start',
+                        '--repo',
+                        str(self.repo),
+                        '--harness',
+                        'claude',
+                        '--run-dir',
+                        str(case_dir),
+                        '--verify-regression',
+                        '--no-reuse-prior-verdicts',
+                    ]
+                )
+                self.assertEqual(code, 0, (started, stderr))
+                self.assertEqual(started['action'], 'dispatch')
+                self.assertEqual(
+                    started['regression_verification']['status'], 'decorative_tests'
+                )
+
+                finding = {
+                    'id': 'F1',
+                    'severity': 'Major',
+                    'file': 'tests/test_calc.py',
+                    'line': 9,
+                    'summary': 'Replace decorative assertion with real regression check',
+                    'root_cause': 'decorative test',
+                    'classification': 'semantic',
+                }
+                ingested_r1 = self._ingest_one(
+                    case_dir,
+                    finding,
+                    read=['src/calc.py', 'tests/test_calc.py'],
+                )
+                self.assertEqual(ingested_r1['action'], 'fix')
+
+                self.write(
+                    'tests/test_calc.py',
+                    'import unittest\n\n'
+                    'from src.calc import add\n\n\n'
+                    'class CalcTests(unittest.TestCase):\n'
+                    '    def test_zero(self):\n'
+                    '        self.assertEqual(add(2, 0), 2)\n\n'
+                    '    def test_positive(self):\n'
+                    '        self.assertEqual(add(2, 3), 5)\n',
+                )
+                record_argv = [
+                    'record-fixes',
+                    '--run-dir',
+                    str(case_dir),
+                    '--dispositions',
+                    json.dumps([{'id': 'F1', 'disposition': 'fixed'}]),
+                ]
+                if use_prepare_next:
+                    record_argv.append('--prepare-next')
+                code, record_out, stderr = run_flow(record_argv)
+                self.assertEqual(code, 0, (record_out, stderr))
+
+                if use_prepare_next:
+                    prepared_r2 = record_out
+                else:
+                    state = json.loads(
+                        (case_dir / 'flow-state.json').read_text(encoding='utf-8')
+                    )
+                    self.assertNotIn('regression_verification', state)
+                    code, prepared_r2, stderr = run_flow(
+                        ['prepare-round', '--run-dir', str(case_dir)]
+                    )
+                    self.assertEqual(code, 0, (prepared_r2, stderr))
+
+                self.assertEqual(prepared_r2['action'], 'dispatch')
+                self.assertEqual(prepared_r2['round'], 2)
+                self.assertEqual(
+                    prepared_r2['regression_verification']['status'], 'verified'
+                )
+
+                ingested_r2 = self._ingest_one(
+                    case_dir,
+                    None,
+                    read=['tests/test_calc.py'],
+                )
+                self.assertEqual(ingested_r2['action'], 'checks_and_ready')
+
+    def test_isolated_worktree_fix_terminal_preserves_snippets(self):
+        self.write('src/a.py', 'def alpha():\n    return 1\n')
+        self.git('add', 'src/a.py')
+        self.git('commit', '-qm', 'baseline a')
+        self.write('src/a.py', 'def alpha():\n    value = 2\n    return value\n')
+
+        code, started, stderr = run_flow(
+            [
+                'start',
+                '--repo',
+                str(self.repo),
+                '--harness',
+                'claude',
+                '--run-dir',
+                str(self.run_dir),
+                '--isolated-worktree',
+                '--no-reuse-prior-verdicts',
+            ]
+        )
+        self.assertEqual(code, 0, (started, stderr))
+        wt_path = Path(started['review_worktree']['path'])
+        self.assertTrue(wt_path.is_dir())
+
+        finding = {
+            'id': 'F1',
+            'severity': 'Minor',
+            'file': 'src/a.py',
+            'line': 2,
+            'summary': 'Simplify local variable',
+            'standard': 'code-style',
+            'root_cause': 'redundant local',
+            'classification': 'mechanical',
+        }
+        ingested = self._ingest_one(
+            self.run_dir,
+            finding,
+            read=['src/a.py'],
+        )
+        self.assertEqual(ingested['action'], 'fix_terminal')
+        self.assertFalse(wt_path.exists())
+        self.assertIn(
+            '2:     value = 2',
+            ingested['verified_worker_batches'][0]['findings'][0].get('snippet', ''),
+        )
+        self.assertIn(
+            '2:     value = 2',
+            ingested['worker_batches'][0]['findings'][0].get('snippet', ''),
+        )
+        prompt_text = Path(ingested['worker_prompts'][0]['prompt_path']).read_text(
+            encoding='utf-8'
+        )
+        self.assertIn('2:     value = 2', prompt_text)
+
+    def _commit_calc_fixture(self):
+        self.write('src/__init__.py', '')
+        self.write('src/calc.py', 'def add(a, b):\n    return a - b\n')
+        self.write(
+            'tests/test_calc.py',
+            'import unittest\n\n'
+            'from src.calc import add\n\n\n'
+            'class CalcTests(unittest.TestCase):\n'
+            '    def test_zero(self):\n'
+            '        self.assertEqual(add(2, 0), 2)\n',
+        )
+        self.git('add', 'src/__init__.py', 'src/calc.py', 'tests/test_calc.py')
+        self.git('commit', '-qm', 'baseline calc')
+        self.write('src/calc.py', 'def add(a, b):\n    return a + b\n')
+
+    def _write_calc_test(self, body):
+        self.write(
+            'tests/test_calc.py',
+            'import unittest\n\n'
+            'from src.calc import add\n\n\n'
+            'class CalcTests(unittest.TestCase):\n' + body,
+        )
+
+    def _start_with_regression(self):
+        code, started, stderr = run_flow(
+            [
+                'start',
+                '--repo',
+                str(self.repo),
+                '--harness',
+                'claude',
+                '--run-dir',
+                str(self.run_dir),
+                '--verify-regression',
+                '--no-reuse-prior-verdicts',
+            ]
+        )
+        self.assertEqual(code, 0, (started, stderr))
+        return started
+
+    def test_record_fixes_terminal_path_reruns_regression_verification(self):
+        self._commit_calc_fixture()
+        self._write_calc_test(
+            '    def test_zero(self):\n        self.assertEqual(add(2, 0), 2)\n\n'
+            '    def test_decorative(self):\n        self.assertEqual(1 + 1, 2)\n'
+        )
+        started = self._start_with_regression()
+        self.assertEqual(
+            started['regression_verification']['status'], 'decorative_tests'
+        )
+        finding = {
+            'id': 'F1',
+            'severity': 'Minor',
+            'file': 'src/calc.py',
+            'line': 2,
+            'summary': 'Name the sum',
+            'standard': 'code-style',
+            'root_cause': 'inline expression',
+            'classification': 'semantic',
+        }
+        ingested = self._ingest_one(
+            self.run_dir, finding, read=['src/calc.py', 'tests/test_calc.py']
+        )
+        self.assertEqual(ingested['action'], 'fix_terminal')
+
+        # The fix touches production code only; the tests stay decorative.
+        self.write(
+            'src/calc.py', 'def add(a, b):\n    total = a + b\n    return total\n'
+        )
+        record_argv = [
+            'record-fixes',
+            '--run-dir',
+            str(self.run_dir),
+            '--dispositions',
+            json.dumps([{'id': 'F1', 'disposition': 'fixed'}]),
+        ]
+        code, recorded, stderr = run_flow(record_argv)
+        self.assertEqual(code, 0, (recorded, stderr))
+        self.assertEqual(recorded['action'], 'stop_decorative_tests')
+        self.assertEqual(recorded['blocker']['code'], 'decorative_tests')
+
+        self._write_calc_test(
+            '    def test_positive(self):\n        self.assertEqual(add(2, 3), 5)\n'
+        )
+        code, recorded, stderr = run_flow(record_argv)
+        self.assertEqual(code, 0, (recorded, stderr))
+        self.assertEqual(recorded['action'], 'checks_and_ready')
+        self.assertEqual(recorded['regression_verification']['status'], 'verified')
+
+    def test_verify_regression_reports_inconclusive_without_blocking(self):
+        self._commit_calc_fixture()
+        # Fails before and after the production fix: no proof either way.
+        self._write_calc_test(
+            '    def test_wrong(self):\n        self.assertEqual(add(2, 3), 6)\n'
+        )
+        started = self._start_with_regression()
+        self.assertEqual(started['action'], 'dispatch')
+        verdict = started['regression_verification']
+        self.assertEqual(verdict['status'], 'inconclusive')
+        self.assertTrue(all(c['exit_status'] != 0 for c in verdict['fixed_checks']))
+        ingested = self._ingest_one(
+            self.run_dir, None, read=['src/calc.py', 'tests/test_calc.py']
+        )
+        self.assertEqual(ingested['action'], 'checks_and_ready')
+
+    @unittest.skipUnless(shutil.which('ruff'), 'ruff required for formatter test')
+    def test_isolated_style_gate_formats_main_checkout_and_review_copy(self):
+        self.write('pyproject.toml', '[tool.ruff]\n')
+        self.write('src/fmt.py', 'x = 1\n')
+        self.git('add', 'pyproject.toml', 'src/fmt.py')
+        self.git('commit', '-qm', 'baseline fmt')
+        self.write('src/fmt.py', 'x=2\n')
+
+        code, started, stderr = run_flow(
+            [
+                'start',
+                '--repo',
+                str(self.repo),
+                '--harness',
+                'claude',
+                '--run-dir',
+                str(self.run_dir),
+                '--isolated-worktree',
+                '--no-reuse-prior-verdicts',
+            ]
+        )
+        self.assertEqual(code, 0, (started, stderr))
+        wt_path = Path(started['review_worktree']['path'])
+        main_text = (self.repo / 'src' / 'fmt.py').read_text(encoding='utf-8')
+        self.assertEqual(main_text, 'x = 2\n')
+        self.assertEqual(
+            (wt_path / 'src' / 'fmt.py').read_text(encoding='utf-8'), main_text
+        )
+
+    def test_isolated_worktree_falls_back_without_baseline_commit(self):
+        import _step_common
+
+        fresh = self.root / 'fresh'
+        fresh.mkdir()
+        subprocess.run(['git', '-C', str(fresh), 'init', '-q'], check=True)
+        (fresh / 'a.py').write_text('A = 1\n', encoding='utf-8')
+        code, started, stderr = run_flow(
+            [
+                'start',
+                '--repo',
+                str(fresh),
+                '--harness',
+                'claude',
+                '--run-dir',
+                str(self.run_dir),
+                '--isolated-worktree',
+                '--no-reuse-prior-verdicts',
+            ]
+        )
+        self.assertEqual(code, 0, (started, stderr))
+        self.assertEqual(started['action'], 'dispatch')
+        self.assertIn('isolated_worktree_fallback', started['init'])
+        self.assertNotIn('review_worktree', started)
+
+        stream_dir = self.root / 'stream'
+        self.assertNotIn(
+            '--isolated-worktree',
+            _step_common.streaming_review_argv(
+                str(fresh), 'claude', stream_dir, 'a', ['a.py']
+            ),
+        )
+        self.assertIn(
+            '--isolated-worktree',
+            _step_common.streaming_review_argv(
+                str(self.repo), 'claude', stream_dir, 'b', ['README.md']
+            ),
+        )
+
+    def test_corrupt_verdict_cache_is_replaced_on_clean_round(self):
+        self.write('src/a.py', 'A = 2\n')
+        verdicts_dir = self.root / 'verdicts'
+        verdicts_dir.mkdir()
+        repo_hash = hashlib.sha256(
+            str(self.repo.resolve()).encode('utf-8')
+        ).hexdigest()[:16]
+        cache_file = verdicts_dir / f'{repo_hash}.json'
+        cache_file.write_text('{corrupt', encoding='utf-8')
+        with patch.dict(os.environ, {'AGENTS_PRIOR_VERDICTS_DIR': str(verdicts_dir)}):
+            self._start_run(self.run_dir)
+            ingested = self._ingest_one(self.run_dir, None, read=['src/a.py'])
+        self.assertEqual(ingested['action'], 'checks_and_ready')
+        cached = json.loads(cache_file.read_text(encoding='utf-8'))
+        self.assertEqual(
+            cached['verdicts']['src/a.py'],
+            hashlib.sha256(b'A = 2\n').hexdigest(),
+        )
+
+    def test_dispatch_entries_name_prompt_result_path_and_retry_baseline(self):
+        self.write('docs/a.md', '# A\n')
+        self.git('add', 'docs/a.md')
+        self.git('commit', '-qm', 'add doc')
+        baseline_sha = self.git('rev-parse', 'HEAD~1').strip()
+        self.write('docs/a.md', '# A\n\nchanged\n')
+        # Long criteria push the original packet past the inline-pack limit.
+        acceptance = [
+            {
+                'id': f'A{index}',
+                'text': f'Criterion {index} ' + 'x' * 1200,
+                'source': 'spec',
+                'group': 'g1',
+            }
+            for index in range(25)
+        ]
+        code, _, stderr = self.init_run(
+            extra_args=[
+                '--baseline',
+                baseline_sha,
+                '--acceptance',
+                json.dumps(acceptance),
+                '--no-reuse-prior-verdicts',
+            ]
+        )
+        self.assertEqual(code, 0, stderr)
+        code, prepared, stderr = run_flow(
+            ['prepare-round', '--run-dir', str(self.run_dir)]
+        )
+        self.assertEqual(code, 0, (prepared, stderr))
+        for item in prepared['dispatches']:
+            self.assertTrue(Path(item['result_path']).is_absolute())
+            self.assertIn(
+                item['result_path'],
+                Path(item['prompt_path']).read_text(encoding='utf-8'),
+            )
+        self.assertGreater(
+            Path(prepared['dispatches'][0]['packet_path']).stat().st_size, 24576
+        )
+
+        code, ingested, stderr = run_flow(
+            [
+                'ingest-round',
+                '--run-dir',
+                str(self.run_dir),
+                '--results',
+                json.dumps(
+                    [
+                        {
+                            'group': 'g1',
+                            'read': ['docs/a.md'],
+                            'findings': [],
+                            'acceptance': [
+                                {
+                                    'id': 'A0',
+                                    'status': 'met, untested',
+                                    'source': 'docs/a.md:1',
+                                }
+                            ],
+                        }
+                    ]
+                ),
+            ]
+        )
+        self.assertEqual(code, 0, (ingested, stderr))
+        self.assertEqual(ingested['action'], 'retry_acceptance')
+        self.assertTrue(ingested['retry_dispatches'])
+        for item in ingested['retry_dispatches']:
+            prompt_text = Path(item['prompt_path']).read_text(encoding='utf-8')
+            self.assertIn(item['result_path'], prompt_text)
+            retry_packet = json.loads(
+                Path(item['packet_path']).read_text(encoding='utf-8')
+            )
+            self.assertEqual(extract_diff_baseline(retry_packet), baseline_sha)
+            # Older retry packets without the copied baseline read the original.
+            retry_packet.pop('diff_baseline', None)
+            self.assertEqual(extract_diff_baseline(retry_packet), baseline_sha)
 
 
 if __name__ == '__main__':

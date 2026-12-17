@@ -100,6 +100,7 @@ class PreflightOptions(NamedTuple):
     project: Optional[ProjectInput]
     require_current_branch: bool
     archive_verdict: bool
+    init_state: Optional[str] = None
 
 
 def read_project_input(value):
@@ -142,6 +143,7 @@ def read_project_input(value):
 def parse_arguments(args):
     project = None
     argument = None
+    init_state = None
     flags = set()
     args = iter(args)
     for arg in args:
@@ -152,6 +154,7 @@ def parse_arguments(args):
             "--archive-verdict",
             "--require-current-branch",
             "--project-input",
+            "--init-state",
         }:
             usage()
         if arg in flags and arg != "--archive-verdict":
@@ -165,6 +168,11 @@ def parse_arguments(args):
                 project = read_project_input(value)
             except (ValueError, RecursionError) as error:
                 usage(f"--project-input: {error}")
+        elif arg == "--init-state":
+            value = next(args, None)
+            if value is None or value.startswith("--"):
+                usage("--init-state requires a state file path")
+            init_state = value
     strict = "--require-current-branch" in flags
     if strict and project is None:
         usage("--require-current-branch requires --project-input")
@@ -175,6 +183,7 @@ def parse_arguments(args):
         project=project,
         require_current_branch=strict,
         archive_verdict="--archive-verdict" in flags,
+        init_state=init_state,
     )
 
 
@@ -660,10 +669,180 @@ def stop_with(failure, archive_verdict_requested):
     sys.exit(1)
 
 
+TASK_CHECKBOX_RE = re.compile(r"^\s*-\s*\[([ xX])\]\s+([A-Za-z0-9_.-]+)\b")
+
+
+def _parse_tasks_for_state(tasks_path):
+    tasks = {}
+    if not os.path.isfile(tasks_path):
+        return tasks
+    with open(tasks_path, encoding="utf-8") as handle:
+        for line in handle:
+            match = TASK_CHECKBOX_RE.match(line)
+            if match:
+                checked, task_id = match.groups()
+                tasks[task_id] = "done" if checked.lower() == "x" else "pending"
+    return tasks
+
+
+def _init_spec_state_for_change(root, name, state_file):
+    spec_state_script = Path(__file__).resolve().parent / "spec_state.py"
+    tasks_path = os.path.join(root, CHANGES, name, "tasks.md")
+    tasks_map = _parse_tasks_for_state(tasks_path)
+    try:
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(spec_state_script),
+                "init",
+                "--state-file",
+                state_file,
+                "--change",
+                name,
+                "--tasks",
+                json.dumps(tasks_map),
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise Failure(
+            f"failed to initialize spec state at {state_file}: timed out",
+            stop="fix --init-state path and rerun",
+        ) from error
+    if proc.returncode != 0:
+        raise Failure(
+            f"failed to initialize spec state at {state_file}: {proc.stdout or proc.stderr}",
+            stop="fix --init-state path and rerun",
+        )
+    return state_file
+
+
+def _change_capabilities(root, name):
+    specs_dir = Path(root) / CHANGES / name / "specs"
+    if not specs_dir.is_dir():
+        return set()
+    caps = set()
+    for item in specs_dir.rglob("*.md"):
+        if item.is_file():
+            caps.add(item.relative_to(specs_dir).parent.as_posix())
+    return caps
+
+
+def _change_target_files(root, name):
+    files = set()
+    for artifact in ("tasks.md", "design.md"):
+        path = os.path.join(root, CHANGES, name, artifact)
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8") as handle:
+                files.update(path_candidates(handle.read()))
+    return files
+
+
+def check_parallel_safety(args):
+    if args != ["--check-parallel-safety"]:
+        print(
+            json.dumps(
+                {
+                    "error": "invalid_parallel_safety_arguments",
+                    "message": "--check-parallel-safety cannot be combined with other CLI arguments",
+                }
+            )
+        )
+        return EXIT_USAGE
+    try:
+        document = json.load(sys.stdin)
+        if not isinstance(document, dict) or not isinstance(
+            document.get("changes"), list
+        ):
+            raise ValueError("expected a JSON object with a changes array")
+        raw_changes = document["changes"]
+        if not raw_changes or not all(
+            isinstance(item, str) and item.strip() for item in raw_changes
+        ):
+            raise ValueError("changes must be a nonempty array of nonempty strings")
+        changes = [item.strip() for item in raw_changes]
+    except (ValueError, OSError) as error:
+        print(
+            json.dumps(
+                {"error": "invalid_parallel_safety_arguments", "message": str(error)}
+            )
+        )
+        return EXIT_USAGE
+
+    root = git_toplevel(os.getcwd())
+    changes_real = os.path.realpath(os.path.join(root, CHANGES))
+    resolved = []
+    seen_names = set()
+    for item in changes:
+        try:
+            name, _ = resolve(root, item, changes_real)
+        except Failure as failure:
+            print(
+                json.dumps(
+                    {
+                        "error": "unresolved_change",
+                        "change": item,
+                        "message": failure.message,
+                    }
+                )
+            )
+            return EXIT_USAGE
+        if name in seen_names:
+            print(
+                json.dumps(
+                    {
+                        "parallel_safe": False,
+                        "conflicts": [{"type": "duplicate_change", "change": name}],
+                    }
+                )
+            )
+            return 1
+        seen_names.add(name)
+        resolved.append(
+            (name, _change_capabilities(root, name), _change_target_files(root, name))
+        )
+
+    conflicts = []
+    for i in range(len(resolved)):
+        name_a, caps_a, files_a = resolved[i]
+        for j in range(i + 1, len(resolved)):
+            name_b, caps_b, files_b = resolved[j]
+            cap_overlap = sorted(caps_a & caps_b)
+            if cap_overlap:
+                conflicts.append(
+                    {
+                        "type": "shared_capability",
+                        "changes": [name_a, name_b],
+                        "paths": cap_overlap,
+                    }
+                )
+            file_overlap = sorted(files_a & files_b)
+            if file_overlap:
+                conflicts.append(
+                    {
+                        "type": "shared_target_file",
+                        "changes": [name_a, name_b],
+                        "paths": file_overlap,
+                    }
+                )
+    report = {
+        "parallel_safe": not conflicts,
+        "changes": [name for name, _, _ in resolved],
+        "conflicts": conflicts,
+    }
+    print(json.dumps(report))
+    return 0 if not conflicts else 1
+
+
 def main():
     args = sys.argv[1:]
     if "--batch-arguments" in args:
         sys.exit(batch_arguments(args))
+    if "--check-parallel-safety" in args:
+        sys.exit(check_parallel_safety(args))
     options = parse_arguments(args)
 
     root = git_toplevel(os.getcwd())
@@ -705,6 +884,9 @@ def main():
             complete, total = progress_future.result()
             print_progress(complete, total)
         missing = check_paths(root, name, repos)
+        if options.init_state:
+            state_path = _init_spec_state_for_change(root, name, options.init_state)
+            print(f"state_file: {state_path}")
     except Failure as failure:
         stop_with(failure, options.archive_verdict)
 

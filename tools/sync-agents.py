@@ -2,7 +2,6 @@
 import argparse
 import json
 import os
-import runpy
 import sys
 from pathlib import Path
 
@@ -12,10 +11,13 @@ CANONICAL_ROLES = REPO_ROOT / "roles"
 FORMS_DIR = FLOW_PACKAGE / "harnesses"
 FORMS_PACKAGES = {"antigravity": REPO_ROOT / "plugins/agy-agents"}
 FORM_FIELDS = {"claude": "effort", "pi": "thinking"}
-RoleProfiles = runpy.run_path(str(FLOW_PACKAGE / 'scripts/role-profile.py'))[
-    'RoleProfiles'
-]
-NATIVE_FORMS = runpy.run_path(str(FLOW_PACKAGE / 'scripts/native_agent_forms.py'))
+
+_FLOW_SCRIPTS = str(FLOW_PACKAGE / "scripts")
+if _FLOW_SCRIPTS not in sys.path:
+    sys.path.insert(0, _FLOW_SCRIPTS)
+
+import native_agent_forms  # noqa: E402
+from _role_profiles import RoleProfiles  # noqa: E402
 
 
 def scalar(value):
@@ -35,8 +37,9 @@ def render_role(profile, harness, config):
     fields = [
         ("name", scalar(profile["name"])),
         ("description", scalar(profile["description"])),
-        ("model", scalar(profile["model"])),
     ]
+    if profile["model"] != "runtime-default":
+        fields.append(("model", scalar(profile["model"])))
     if profile['effort_policy'] == 'explicit':
         fields.append((FORM_FIELDS[harness], scalar(profile['effort'])))
     if 'tools' in profile:
@@ -49,7 +52,7 @@ def render_role(profile, harness, config):
 def render_antigravity(profile):
     fields = [
         (key, scalar(value))
-        for key, value in NATIVE_FORMS['antigravity_fields'](profile)
+        for key, value in native_agent_forms.antigravity_fields(profile)
     ]
     return render_frontmatter(fields, profile["instructions"])
 
@@ -57,16 +60,28 @@ def render_antigravity(profile):
 def render_empryo(role, capabilities):
     fields = [
         (key, ", ".join(value) if key == "tools" else scalar(value))
-        for key, value in NATIVE_FORMS['empryo_fields'](role, capabilities)
+        for key, value in native_agent_forms.empryo_fields(role, capabilities)
     ]
     return render_frontmatter(fields, role["instructions"])
 
 
 def render_opencode(role):
     fields = [
-        (key, scalar(value)) for key, value in NATIVE_FORMS['opencode_fields'](role)
+        (key, scalar(value)) for key, value in native_agent_forms.opencode_fields(role)
     ]
     return render_frontmatter(fields, role["instructions"])
+
+
+def render_gigacode(profile):
+    lines = ["---"]
+    for key, value in native_agent_forms.gigacode_fields(profile):
+        if isinstance(value, list):
+            lines.append(f"{key}:")
+            lines.extend(f"  - {item}" for item in value)
+        else:
+            lines.append(f"{key}: {scalar(value)}")
+    lines.append("---")
+    return "\n".join(lines) + "\n\n" + profile["instructions"].strip("\n") + "\n"
 
 
 def toml_multiline(text):
@@ -129,7 +144,7 @@ def main():
     check = parser.parse_args().check
     try:
         profiles = RoleProfiles(FLOW_PACKAGE, roles_root=CANONICAL_ROLES)
-        capabilities = NATIVE_FORMS['role_capabilities'](profiles)
+        capabilities = native_agent_forms.role_capabilities(profiles)
         codex_rendered = encoded(
             {
                 f"{name}.toml": render_codex(profiles.resolve("codex", name))
@@ -180,22 +195,26 @@ def main():
                 'empryo',
                 lambda name: render_empryo(profiles.roles[name], capabilities[name]),
             ),
+            (
+                'gigacode',
+                lambda name: render_gigacode(profiles.resolve('gigacode', name)),
+            ),
             ('opencode', lambda name: render_opencode(profiles.roles[name])),
         ):
             rendered = encoded(
                 {
-                    NATIVE_FORMS['form_filename'](name, client): renderer(name)
+                    native_agent_forms.form_filename(name, client): renderer(name)
                     for name in profiles.roles
                 }
             )
             targets.append(
                 (
-                    NATIVE_FORMS['form_dir'](
+                    native_agent_forms.form_dir(
                         FORMS_PACKAGES.get(client, FLOW_PACKAGE), client
                     ),
                     client,
                     rendered,
-                    lambda path, client=client: NATIVE_FORMS['is_managed_form'](
+                    lambda path, client=client: native_agent_forms.is_managed_form(
                         path, client
                     ),
                 )

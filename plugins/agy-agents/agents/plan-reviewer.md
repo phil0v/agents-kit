@@ -43,7 +43,7 @@ Judge every step against seven angles.
   - Read that section for the scope and the limits.
   - A Prose finding is actionable, so it requires `verdict: needs revision`.
 
-Verify file anchors under the artifact verifier contract in `<package>/references/dispatch.md` (`Artifact verifier contract`).
+Verify file anchors under the artifact verifier contract in `<package>/references/artifact-review.md` (`Artifact verifier contract`).
 
 - Run every command, including plan reads and anchor verification, under the non-interactive command rule in `<package>/references/dispatch.md` (`Non-interactive commands`).
 - Remain read-only. Never edit plans or files, run mutating state commands, formatters, or writers, stage, commit, or change Git state.

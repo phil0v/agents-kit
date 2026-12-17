@@ -277,6 +277,55 @@ class RecordTest(MetricsTestCase):
         )
         self.assertEqual(self.recorded_events()[1]['tool_calls'], 0)
 
+    def test_precision_and_worker_telemetry_fields_record_and_validate(self):
+        self.assertTrue(
+            recorder.record(
+                'code-flow',
+                'flow:record-fixes',
+                'ok',
+                0.4,
+                run='run-worker',
+                retry_reason='coverage',
+                findings_fixed=3,
+                findings_declined=1,
+                worker_tool_calls=9,
+                worker_seconds=4.5,
+                cached=True,
+            )
+        )
+        self.assertTrue(
+            recorder.record('code-flow', 'run-check', 'ok', 1.0, cached=False)
+        )
+        events = self.recorded_events()
+        self.assertEqual(events[0]['retry_reason'], 'coverage')
+        self.assertEqual(events[0]['findings_fixed'], 3)
+        self.assertEqual(events[0]['findings_declined'], 1)
+        self.assertEqual(events[0]['worker_tool_calls'], 9)
+        self.assertEqual(events[0]['worker_seconds'], 4.5)
+        self.assertIs(events[0]['cached'], True)
+        self.assertIs(events[1]['cached'], False)
+
+        for kwargs in (
+            {'retry_reason': ''},
+            {'retry_reason': 1},
+            {'findings_fixed': -1},
+            {'findings_fixed': True},
+            {'findings_declined': -1},
+            {'findings_declined': False},
+            {'worker_tool_calls': -1},
+            {'worker_tool_calls': True},
+            {'worker_seconds': -0.5},
+            {'worker_seconds': float('nan')},
+            {'worker_seconds': True},
+            {'cached': 'yes'},
+            {'cached': 1},
+        ):
+            with self.subTest(kwargs=kwargs):
+                self.assertFalse(
+                    recorder.record('code-flow', 'flow:init', 'ok', 0.1, **kwargs)
+                )
+        self.assertEqual(len(self.recorded_events()), 2)
+
 
 class RecordNoopTest(MetricsTestCase):
     def test_metrics_off_disables_recording_entirely(self):
@@ -667,6 +716,82 @@ class RecordCliTest(MetricsTestCase):
         self.assertEqual(event['tool_calls'], 14)
         self.assertEqual(event['dispatch_seconds'], 19.5)
         self.assertEqual(event['dispatch_seconds_max'], 8.25)
+
+    def test_cli_records_worker_and_precision_fields(self):
+        res = self.run_cli(
+            [
+                'record',
+                '--plugin',
+                'code-flow',
+                '--event',
+                'flow:record-fixes',
+                '--status',
+                'ok',
+                '--seconds',
+                '0.5',
+                '--retry-reason',
+                'coverage',
+                '--findings-fixed',
+                '3',
+                '--findings-declined',
+                '1',
+                '--worker-tool-calls',
+                '9',
+                '--worker-seconds',
+                '4.5',
+                '--cached',
+            ]
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        res_uncached = self.run_cli(
+            [
+                'record',
+                '--plugin',
+                'code-flow',
+                '--event',
+                'run-check',
+                '--status',
+                'ok',
+                '--seconds',
+                '1.2',
+                '--no-cached',
+            ]
+        )
+        self.assertEqual(res_uncached.returncode, 0, res_uncached.stderr)
+        events = self.recorded_events()
+        self.assertEqual(len(events), 2)
+        self.assertEqual(events[0]['retry_reason'], 'coverage')
+        self.assertEqual(events[0]['findings_fixed'], 3)
+        self.assertEqual(events[0]['findings_declined'], 1)
+        self.assertEqual(events[0]['worker_tool_calls'], 9)
+        self.assertEqual(events[0]['worker_seconds'], 4.5)
+        self.assertIs(events[0]['cached'], True)
+        self.assertIs(events[1]['cached'], False)
+
+        for bad_args in (
+            ['--retry-reason', ''],
+            ['--findings-fixed', '-1'],
+            ['--findings-declined', '-1'],
+            ['--worker-tool-calls', '-1'],
+            ['--worker-seconds', '-0.1'],
+        ):
+            with self.subTest(bad_args=bad_args):
+                bad_res = self.run_cli(
+                    [
+                        'record',
+                        '--plugin',
+                        'code-flow',
+                        '--event',
+                        'flow:init',
+                        '--status',
+                        'ok',
+                        '--seconds',
+                        '0.1',
+                    ]
+                    + bad_args
+                )
+                self.assertEqual(bad_res.returncode, 0, bad_res.stderr)
+        self.assertEqual(len(self.recorded_events()), 2)
 
 
 class MigrateCliTest(MetricsTestCase):

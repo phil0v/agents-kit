@@ -1,0 +1,736 @@
+{
+  "agent-config.md": [
+    {
+      "bytes": 285,
+      "heading": "Overview",
+      "rule_ids": []
+    },
+    {
+      "bytes": 4556,
+      "heading": "Review categories",
+      "rule_ids": []
+    },
+    {
+      "bytes": 1412,
+      "heading": "Bands",
+      "rule_ids": []
+    },
+    {
+      "bytes": 303,
+      "heading": "Comments",
+      "rule_ids": []
+    },
+    {
+      "bytes": 249,
+      "heading": "Scope guardrails",
+      "rule_ids": []
+    },
+    {
+      "bytes": 1596,
+      "heading": "Execution",
+      "rule_ids": []
+    },
+    {
+      "bytes": 1785,
+      "heading": "Conventions",
+      "rule_ids": []
+    }
+  ],
+  "code-design.md": [
+    {
+      "bytes": 241,
+      "heading": "Overview",
+      "rule_ids": [
+        "DESIGN-CODE-DESIGN-1",
+        "DESIGN-CODE-DESIGN-2"
+      ]
+    },
+    {
+      "bytes": 2376,
+      "heading": "Architecture",
+      "rule_ids": [
+        "DESIGN-ARCHITECTURE-1",
+        "DESIGN-ARCHITECTURE-10",
+        "DESIGN-ARCHITECTURE-11",
+        "DESIGN-ARCHITECTURE-12",
+        "DESIGN-ARCHITECTURE-13",
+        "DESIGN-ARCHITECTURE-14",
+        "DESIGN-ARCHITECTURE-15",
+        "DESIGN-ARCHITECTURE-16",
+        "DESIGN-ARCHITECTURE-17",
+        "DESIGN-ARCHITECTURE-18",
+        "DESIGN-ARCHITECTURE-19",
+        "DESIGN-ARCHITECTURE-2",
+        "DESIGN-ARCHITECTURE-20",
+        "DESIGN-ARCHITECTURE-3",
+        "DESIGN-ARCHITECTURE-4",
+        "DESIGN-ARCHITECTURE-5",
+        "DESIGN-ARCHITECTURE-6",
+        "DESIGN-ARCHITECTURE-7",
+        "DESIGN-ARCHITECTURE-8",
+        "DESIGN-ARCHITECTURE-9"
+      ]
+    },
+    {
+      "bytes": 1819,
+      "heading": "Isolation",
+      "rule_ids": [
+        "DESIGN-ISOLATION-1",
+        "DESIGN-ISOLATION-10",
+        "DESIGN-ISOLATION-11",
+        "DESIGN-ISOLATION-2",
+        "DESIGN-ISOLATION-3",
+        "DESIGN-ISOLATION-4",
+        "DESIGN-ISOLATION-5",
+        "DESIGN-ISOLATION-6",
+        "DESIGN-ISOLATION-7",
+        "DESIGN-ISOLATION-8",
+        "DESIGN-ISOLATION-9"
+      ]
+    },
+    {
+      "bytes": 3927,
+      "heading": "Concurrency",
+      "rule_ids": [
+        "DESIGN-CONCURRENCY-1",
+        "DESIGN-CONCURRENCY-10",
+        "DESIGN-CONCURRENCY-11",
+        "DESIGN-CONCURRENCY-12",
+        "DESIGN-CONCURRENCY-13",
+        "DESIGN-CONCURRENCY-14",
+        "DESIGN-CONCURRENCY-2",
+        "DESIGN-CONCURRENCY-3",
+        "DESIGN-CONCURRENCY-4",
+        "DESIGN-CONCURRENCY-5",
+        "DESIGN-CONCURRENCY-6",
+        "DESIGN-CONCURRENCY-7",
+        "DESIGN-CONCURRENCY-8",
+        "DESIGN-CONCURRENCY-9"
+      ]
+    },
+    {
+      "bytes": 687,
+      "heading": "Errors",
+      "rule_ids": [
+        "DESIGN-ERRORS-1",
+        "DESIGN-ERRORS-2",
+        "DESIGN-ERRORS-3",
+        "DESIGN-ERRORS-4",
+        "DESIGN-ERRORS-5"
+      ]
+    },
+    {
+      "bytes": 1764,
+      "heading": "Simplicity",
+      "rule_ids": [
+        "DESIGN-CONCURRENCY-13",
+        "DESIGN-CONCURRENCY-14",
+        "DESIGN-SIMPLICITY-1",
+        "DESIGN-SIMPLICITY-10",
+        "DESIGN-SIMPLICITY-11",
+        "DESIGN-SIMPLICITY-12",
+        "DESIGN-SIMPLICITY-13",
+        "DESIGN-SIMPLICITY-14",
+        "DESIGN-SIMPLICITY-15",
+        "DESIGN-SIMPLICITY-2",
+        "DESIGN-SIMPLICITY-3",
+        "DESIGN-SIMPLICITY-4",
+        "DESIGN-SIMPLICITY-5",
+        "DESIGN-SIMPLICITY-6",
+        "DESIGN-SIMPLICITY-7",
+        "DESIGN-SIMPLICITY-8",
+        "DESIGN-SIMPLICITY-9"
+      ]
+    },
+    {
+      "bytes": 1324,
+      "heading": "Data & Persistence",
+      "rule_ids": [
+        "DESIGN-DATA-1",
+        "DESIGN-DATA-2",
+        "DESIGN-DATA-3",
+        "DESIGN-DATA-4",
+        "DESIGN-DATA-5",
+        "DESIGN-DATA-6",
+        "DESIGN-DATA-7"
+      ]
+    },
+    {
+      "bytes": 1116,
+      "heading": "API & Contracts",
+      "rule_ids": [
+        "DESIGN-API-1",
+        "DESIGN-API-2",
+        "DESIGN-API-3",
+        "DESIGN-API-4",
+        "DESIGN-API-5",
+        "DESIGN-API-6"
+      ]
+    },
+    {
+      "bytes": 1534,
+      "heading": "Security",
+      "rule_ids": [
+        "DESIGN-SECURITY-1",
+        "DESIGN-SECURITY-2",
+        "DESIGN-SECURITY-3",
+        "DESIGN-SECURITY-4",
+        "DESIGN-SECURITY-5",
+        "DESIGN-SECURITY-6",
+        "DESIGN-SECURITY-7"
+      ]
+    },
+    {
+      "bytes": 1008,
+      "heading": "Resilience",
+      "rule_ids": [
+        "DESIGN-RESILIENCE-1",
+        "DESIGN-RESILIENCE-2",
+        "DESIGN-RESILIENCE-3",
+        "DESIGN-RESILIENCE-4",
+        "DESIGN-RESILIENCE-5"
+      ]
+    },
+    {
+      "bytes": 997,
+      "heading": "Observability",
+      "rule_ids": [
+        "DESIGN-OBSERVABILITY-1",
+        "DESIGN-OBSERVABILITY-2",
+        "DESIGN-OBSERVABILITY-3",
+        "DESIGN-OBSERVABILITY-4",
+        "DESIGN-OBSERVABILITY-5",
+        "DESIGN-OBSERVABILITY-6"
+      ]
+    },
+    {
+      "bytes": 406,
+      "heading": "Go",
+      "rule_ids": [
+        "DESIGN-GO-1",
+        "DESIGN-GO-2"
+      ]
+    },
+    {
+      "bytes": 587,
+      "heading": "Python",
+      "rule_ids": [
+        "DESIGN-PYTHON-1",
+        "DESIGN-PYTHON-2"
+      ]
+    },
+    {
+      "bytes": 775,
+      "heading": "JVM (Java and Kotlin)",
+      "rule_ids": [
+        "DESIGN-JVM-1",
+        "DESIGN-JVM-2"
+      ]
+    },
+    {
+      "bytes": 1488,
+      "heading": "Smells",
+      "rule_ids": [
+        "DESIGN-ARCHITECTURE-13",
+        "DESIGN-ARCHITECTURE-6",
+        "DESIGN-ISOLATION-3",
+        "DESIGN-ISOLATION-4",
+        "DESIGN-SIMPLICITY-11",
+        "DESIGN-SMELLS-1",
+        "DESIGN-SMELLS-2",
+        "DESIGN-SMELLS-3",
+        "DESIGN-SMELLS-4",
+        "DESIGN-SMELLS-5",
+        "DESIGN-SMELLS-6",
+        "DESIGN-SMELLS-7",
+        "STYLE-NAMING-1"
+      ]
+    }
+  ],
+  "code-style.md": [
+    {
+      "bytes": 457,
+      "heading": "Overview",
+      "rule_ids": [
+        "STYLE-CODE-STYLE-1",
+        "STYLE-CODE-STYLE-2",
+        "STYLE-CODE-STYLE-3"
+      ]
+    },
+    {
+      "bytes": 923,
+      "heading": "Comments",
+      "rule_ids": [
+        "STYLE-COMMENTS-1",
+        "STYLE-COMMENTS-2",
+        "STYLE-COMMENTS-3",
+        "STYLE-COMMENTS-4",
+        "STYLE-COMMENTS-5",
+        "STYLE-COMMENTS-6"
+      ]
+    },
+    {
+      "bytes": 660,
+      "heading": "Naming",
+      "rule_ids": [
+        "STYLE-NAMING-1",
+        "STYLE-NAMING-2",
+        "STYLE-NAMING-3",
+        "STYLE-NAMING-4",
+        "STYLE-NAMING-5"
+      ]
+    },
+    {
+      "bytes": 1177,
+      "heading": "Tests",
+      "rule_ids": [
+        "STYLE-TESTS-1",
+        "STYLE-TESTS-2",
+        "STYLE-TESTS-3",
+        "STYLE-TESTS-4",
+        "STYLE-TESTS-5",
+        "STYLE-TESTS-6",
+        "STYLE-TESTS-7",
+        "STYLE-TESTS-8",
+        "STYLE-TESTS-9"
+      ]
+    },
+    {
+      "bytes": 739,
+      "heading": "Imports",
+      "rule_ids": [
+        "STYLE-IMPORTS-1",
+        "STYLE-IMPORTS-2",
+        "STYLE-IMPORTS-3",
+        "STYLE-IMPORTS-4"
+      ]
+    }
+  ],
+  "frontend.md": [
+    {
+      "bytes": 680,
+      "heading": "Overview",
+      "rule_ids": []
+    },
+    {
+      "bytes": 1072,
+      "heading": "Architecture & Components",
+      "rule_ids": []
+    },
+    {
+      "bytes": 549,
+      "heading": "Styling & UX",
+      "rule_ids": []
+    },
+    {
+      "bytes": 595,
+      "heading": "Performance",
+      "rule_ids": []
+    },
+    {
+      "bytes": 869,
+      "heading": "Security & Accessibility",
+      "rule_ids": []
+    },
+    {
+      "bytes": 752,
+      "heading": "TypeScript",
+      "rule_ids": []
+    },
+    {
+      "bytes": 1098,
+      "heading": "Testing",
+      "rule_ids": []
+    },
+    {
+      "bytes": 289,
+      "heading": "Comments",
+      "rule_ids": []
+    },
+    {
+      "bytes": 192,
+      "heading": "Scope guardrails",
+      "rule_ids": []
+    },
+    {
+      "bytes": 1323,
+      "heading": "Execution",
+      "rule_ids": []
+    },
+    {
+      "bytes": 1095,
+      "heading": "Conventions",
+      "rule_ids": []
+    }
+  ],
+  "golang.md": [
+    {
+      "bytes": 154,
+      "heading": "Overview",
+      "rule_ids": []
+    },
+    {
+      "bytes": 1194,
+      "heading": "Language & Types",
+      "rule_ids": [
+        "GO-TYPES-1",
+        "GO-TYPES-2",
+        "GO-TYPES-3",
+        "GO-TYPES-4",
+        "GO-TYPES-5"
+      ]
+    },
+    {
+      "bytes": 571,
+      "heading": "Context & Errors",
+      "rule_ids": [
+        "GO-ERRORS-1",
+        "GO-ERRORS-2",
+        "GO-ERRORS-3",
+        "GO-ERRORS-4",
+        "GO-TYPES-1"
+      ]
+    },
+    {
+      "bytes": 900,
+      "heading": "Concurrency",
+      "rule_ids": [
+        "GO-CONCURRENCY-1",
+        "GO-CONCURRENCY-2",
+        "GO-CONCURRENCY-3",
+        "GO-CONCURRENCY-4"
+      ]
+    },
+    {
+      "bytes": 1488,
+      "heading": "HTTP & Service Structure",
+      "rule_ids": [
+        "GO-HTTP-1",
+        "GO-HTTP-2",
+        "GO-HTTP-3",
+        "GO-HTTP-4"
+      ]
+    },
+    {
+      "bytes": 302,
+      "heading": "Testing",
+      "rule_ids": [
+        "GO-TESTS-1"
+      ]
+    }
+  ],
+  "jvm.md": [
+    {
+      "bytes": 236,
+      "heading": "Overview",
+      "rule_ids": []
+    },
+    {
+      "bytes": 903,
+      "heading": "Language & Types (Java)",
+      "rule_ids": [
+        "JVM-JAVA-1",
+        "JVM-JAVA-2",
+        "JVM-JAVA-3",
+        "JVM-JAVA-4",
+        "JVM-JAVA-5"
+      ]
+    },
+    {
+      "bytes": 920,
+      "heading": "Language & Types (Kotlin)",
+      "rule_ids": [
+        "JVM-KT-1",
+        "JVM-KT-2",
+        "JVM-KT-3",
+        "JVM-KT-4",
+        "JVM-KT-5"
+      ]
+    },
+    {
+      "bytes": 775,
+      "heading": "Resources & Errors",
+      "rule_ids": [
+        "JVM-ERRORS-1",
+        "JVM-ERRORS-2",
+        "JVM-ERRORS-3",
+        "JVM-ERRORS-4"
+      ]
+    },
+    {
+      "bytes": 1085,
+      "heading": "Concurrency & Coroutines",
+      "rule_ids": [
+        "JVM-CONCURRENCY-1",
+        "JVM-CONCURRENCY-2",
+        "JVM-CONCURRENCY-3",
+        "JVM-CONCURRENCY-4",
+        "JVM-CONCURRENCY-5"
+      ]
+    },
+    {
+      "bytes": 847,
+      "heading": "Security",
+      "rule_ids": [
+        "JVM-SECURITY-1",
+        "JVM-SECURITY-2",
+        "JVM-SECURITY-3",
+        "JVM-SECURITY-4"
+      ]
+    },
+    {
+      "bytes": 1098,
+      "heading": "Spring Boot & JPA",
+      "rule_ids": [
+        "JVM-SPRING-1",
+        "JVM-SPRING-2",
+        "JVM-SPRING-3",
+        "JVM-SPRING-4",
+        "JVM-SPRING-5"
+      ]
+    },
+    {
+      "bytes": 578,
+      "heading": "Testing",
+      "rule_ids": [
+        "JVM-TESTS-1",
+        "JVM-TESTS-2",
+        "JVM-TESTS-3"
+      ]
+    }
+  ],
+  "python.md": [
+    {
+      "bytes": 227,
+      "heading": "Overview",
+      "rule_ids": []
+    },
+    {
+      "bytes": 698,
+      "heading": "Language & Types",
+      "rule_ids": [
+        "PY-TYPES-1",
+        "PY-TYPES-2",
+        "PY-TYPES-3",
+        "PY-TYPES-4",
+        "PY-TYPES-5"
+      ]
+    },
+    {
+      "bytes": 596,
+      "heading": "Resources & Errors",
+      "rule_ids": [
+        "PY-ERRORS-1",
+        "PY-ERRORS-2",
+        "PY-ERRORS-3",
+        "PY-ERRORS-4"
+      ]
+    },
+    {
+      "bytes": 456,
+      "heading": "Security & Subprocesses",
+      "rule_ids": [
+        "PY-SECURITY-1",
+        "PY-SECURITY-2",
+        "PY-SECURITY-3"
+      ]
+    },
+    {
+      "bytes": 467,
+      "heading": "Concurrency & Async",
+      "rule_ids": [
+        "PY-CONCURRENCY-1",
+        "PY-CONCURRENCY-2",
+        "PY-CONCURRENCY-3"
+      ]
+    },
+    {
+      "bytes": 413,
+      "heading": "Testing",
+      "rule_ids": [
+        "PY-TESTS-1",
+        "PY-TESTS-2",
+        "PY-TESTS-3"
+      ]
+    }
+  ],
+  "review-protocol.md": [
+    {
+      "bytes": 17,
+      "heading": "Overview",
+      "rule_ids": []
+    },
+    {
+      "bytes": 2503,
+      "heading": "Scope and comparison",
+      "rule_ids": []
+    },
+    {
+      "bytes": 1155,
+      "heading": "Ownership",
+      "rule_ids": []
+    },
+    {
+      "bytes": 1085,
+      "heading": "Scope guardrails",
+      "rule_ids": []
+    },
+    {
+      "bytes": 457,
+      "heading": "Read-only execution",
+      "rule_ids": []
+    },
+    {
+      "bytes": 2753,
+      "heading": "Verify in context",
+      "rule_ids": [
+        "DESIGN-ARCHITECTURE-13",
+        "DESIGN-ARCHITECTURE-4",
+        "DESIGN-ISOLATION-3"
+      ]
+    },
+    {
+      "bytes": 578,
+      "heading": "Comments",
+      "rule_ids": []
+    },
+    {
+      "bytes": 1569,
+      "heading": "Findings format",
+      "rule_ids": []
+    }
+  ],
+  "symfony.md": [
+    {
+      "bytes": 544,
+      "heading": "Overview",
+      "rule_ids": []
+    },
+    {
+      "bytes": 586,
+      "heading": "Architecture",
+      "rule_ids": []
+    },
+    {
+      "bytes": 646,
+      "heading": "Database & Doctrine",
+      "rule_ids": []
+    },
+    {
+      "bytes": 1174,
+      "heading": "Doctrine Collections",
+      "rule_ids": []
+    },
+    {
+      "bytes": 479,
+      "heading": "Security",
+      "rule_ids": []
+    },
+    {
+      "bytes": 543,
+      "heading": "Performance & Reliability",
+      "rule_ids": []
+    },
+    {
+      "bytes": 1334,
+      "heading": "Coding Standards",
+      "rule_ids": []
+    },
+    {
+      "bytes": 209,
+      "heading": "API Platform (if used)",
+      "rule_ids": []
+    },
+    {
+      "bytes": 324,
+      "heading": "Frontend / API Contract",
+      "rule_ids": []
+    },
+    {
+      "bytes": 289,
+      "heading": "Comments",
+      "rule_ids": []
+    },
+    {
+      "bytes": 187,
+      "heading": "Scope guardrails",
+      "rule_ids": []
+    },
+    {
+      "bytes": 2038,
+      "heading": "Execution",
+      "rule_ids": []
+    },
+    {
+      "bytes": 1240,
+      "heading": "Conventions",
+      "rule_ids": []
+    }
+  ],
+  "test-quality.md": [
+    {
+      "bytes": 900,
+      "heading": "Overview",
+      "rule_ids": [
+        "TEST-QUALITY-1",
+        "TEST-QUALITY-2",
+        "TEST-QUALITY-3"
+      ]
+    },
+    {
+      "bytes": 2437,
+      "heading": "Substance",
+      "rule_ids": [
+        "TEST-SUBSTANCE-1",
+        "TEST-SUBSTANCE-10",
+        "TEST-SUBSTANCE-11",
+        "TEST-SUBSTANCE-12",
+        "TEST-SUBSTANCE-2",
+        "TEST-SUBSTANCE-3",
+        "TEST-SUBSTANCE-4",
+        "TEST-SUBSTANCE-5",
+        "TEST-SUBSTANCE-6",
+        "TEST-SUBSTANCE-7",
+        "TEST-SUBSTANCE-8",
+        "TEST-SUBSTANCE-9"
+      ]
+    },
+    {
+      "bytes": 532,
+      "heading": "Bug fixes",
+      "rule_ids": [
+        "TEST-BUG-FIXES-1",
+        "TEST-BUG-FIXES-2",
+        "TEST-BUG-FIXES-3"
+      ]
+    },
+    {
+      "bytes": 942,
+      "heading": "Removed behavior",
+      "rule_ids": [
+        "TEST-REMOVED-1",
+        "TEST-REMOVED-2",
+        "TEST-REMOVED-3",
+        "TEST-REMOVED-4"
+      ]
+    },
+    {
+      "bytes": 687,
+      "heading": "Isolation",
+      "rule_ids": [
+        "TEST-ISOLATION-1",
+        "TEST-ISOLATION-2",
+        "TEST-ISOLATION-3"
+      ]
+    },
+    {
+      "bytes": 523,
+      "heading": "Green suite",
+      "rule_ids": [
+        "TEST-GREEN-SUITE-1",
+        "TEST-GREEN-SUITE-2",
+        "TEST-GREEN-SUITE-3"
+      ]
+    }
+  ]
+}

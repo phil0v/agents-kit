@@ -1,0 +1,35 @@
+{
+  "exclude": [
+    "*-lock.json",
+    "*.lock",
+    "*.lockb",
+    "packages.lock.json",
+    "go.sum",
+    "pnpm-lock.yaml",
+    "npm-shrinkwrap.json",
+    "node_modules/",
+    "vendor/",
+    "/dist/",
+    "/build/",
+    "*.min.js",
+    "*.min.css",
+    "*.map",
+    "*.pb.go",
+    "*_pb2.py",
+    "**/snapshots/"
+  ],
+  "secret_paths": [
+    ".env*",
+    "*.pem",
+    "*.key",
+    "id_rsa*",
+    "*.p12",
+    "!*.example"
+  ],
+  "grouping": {
+    "max_group_files": 24,
+    "small_diff_max_group_files": 60,
+    "small_diff_line_threshold": 500,
+    "max_group_lines": 3000
+  }
+}

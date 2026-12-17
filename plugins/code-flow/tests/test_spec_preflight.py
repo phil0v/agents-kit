@@ -1343,6 +1343,91 @@ class SpecPreflightTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 1)
                 self.assertIn(fragment, result.stderr)
 
+    def test_init_state_and_check_parallel_safety(self):
+        self.write_change(
+            "alpha",
+            tasks="- [ ] 1.1 Update `src/a.py`\n- [x] 1.2 Done item\n",
+        )
+        self.write_change(
+            "beta",
+            tasks="- [ ] 2.1 Update `src/b.py`\n",
+        )
+        self.write_change(
+            "gamma",
+            tasks="- [ ] 3.1 Conflict `src/a.py`\n",
+        )
+        for name, cap in (("alpha", "cap-a"), ("beta", "cap-b"), ("gamma", "cap-c")):
+            spec_dir = self.repo / "openspec" / "changes" / name / "specs" / cap
+            spec_dir.mkdir(parents=True, exist_ok=True)
+            (spec_dir / "spec.md").write_text(
+                "## ADDED Requirements\n", encoding="utf-8"
+            )
+
+        (self.repo / "src").mkdir(exist_ok=True)
+        (self.repo / "src" / "a.py").write_text("a = 1\n", encoding="utf-8")
+        env = self.ok_cli_env("alpha", total=2, complete=1)
+        state_path = Path(self.tmp.name) / "spec-state.json"
+        res = self.run_script(("alpha", "--init-state", str(state_path)), env=env)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn(f"state_file: {state_path}", res.stdout)
+        state_data = json.loads(state_path.read_text(encoding="utf-8"))
+        self.assertEqual(state_data["tasks"]["1.1"]["status"], "pending")
+        self.assertEqual(state_data["tasks"]["1.2"]["status"], "done")
+
+        safe = subprocess.run(
+            [sys.executable, str(SCRIPT), "--check-parallel-safety"],
+            cwd=self.repo,
+            input=json.dumps({"changes": ["alpha", "beta"]}),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(safe.returncode, 0, safe.stdout + safe.stderr)
+        self.assertTrue(json.loads(safe.stdout)["parallel_safe"])
+
+        conflict = subprocess.run(
+            [sys.executable, str(SCRIPT), "--check-parallel-safety"],
+            cwd=self.repo,
+            input=json.dumps({"changes": ["alpha", "gamma"]}),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(conflict.returncode, 1, conflict.stdout + conflict.stderr)
+        conflict_data = json.loads(conflict.stdout)
+        self.assertFalse(conflict_data["parallel_safe"])
+        self.assertEqual(conflict_data["conflicts"][0]["type"], "shared_target_file")
+
+    def test_init_spec_state_timeout_raises_failure(self):
+        module = load_script_module(SCRIPT, "spec_preflight_init_timeout")
+        self.write_change("alpha", tasks="- [ ] 1.1 One\n")
+        state_path = str(Path(self.tmp.name) / "spec-state.json")
+        with mock.patch.object(
+            module.subprocess,
+            "run",
+            side_effect=subprocess.TimeoutExpired(["python3"], 30),
+        ) as mocked_run:
+            with self.assertRaises(module.Failure) as raised:
+                module._init_spec_state_for_change(str(self.repo), "alpha", state_path)
+        self.assertEqual(mocked_run.call_args.kwargs.get("timeout"), 30)
+        self.assertIn("timed out", raised.exception.message)
+
+    def test_check_parallel_safety_rejects_non_string_changes(self):
+        for payload in (
+            {"changes": [123]},
+            {"changes": [True]},
+            {"changes": [None]},
+            {"changes": [""]},
+            {"changes": ["   "]},
+            {"changes": []},
+        ):
+            with self.subTest(payload=payload):
+                result = self.run_script(
+                    ["--check-parallel-safety"],
+                    input=json.dumps(payload),
+                )
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                body = json.loads(result.stdout)
+                self.assertEqual(body["error"], "invalid_parallel_safety_arguments")
+
 
 if __name__ == "__main__":
     unittest.main()

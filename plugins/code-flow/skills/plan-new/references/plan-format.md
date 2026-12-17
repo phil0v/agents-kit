@@ -96,7 +96,7 @@ unresolved obligations block the commit and need recovery, not active
 execution of the archived plan.
 
 `plan.py` and `run_state.py` refuse OpenSpec projects with the `openspec_project`
-diagnostic; see `<package>/references/dispatch.md` (`OpenSpec boundary`).
+diagnostic; see `<package>/references/artifact-review.md` (`OpenSpec boundary`).
 
 ## Sections
 
@@ -172,6 +172,11 @@ Each step is one independently verifiable behavior:
 - `creates: <paths>` — optional comma-separated files the step brings into
   existence. A backticked path that does not exist on disk is valid only when
   some step declares it as a creation.
+- A step that removes or replaces behavior names the tests and
+  test-only fixtures it deletes in its contract. Its `test:` proves the removal
+  with a zero-hit search for the removed symbol, route, label or selector over
+  source and tests. The step writes no absence test unless a live guard
+  enforces the absence.
 - `done when: <observable result>` and `test: <command|assertion>` are necessary.
   `test: none -- <reason>` (em dash accepted) records an explicit exemption.
   Name the seam in `test:` and test through the highest public surface that

@@ -23,7 +23,7 @@ Read the design whole and read `<package>/skills/design-new/references/design-fo
 - **Seams** — `## Testing` names verification boundaries through the highest current public surface before adding a new seam, and notes any new seam that needs user confirmation.
 - **Durability** — the design keeps every file path and line anchor inside fenced code blocks according to `<package>/skills/design-new/references/design-format.md` (`Paths, anchors, and prose`), and obeys every prose rule.
 
-Verify claims and anchors under `<package>/references/dispatch.md` (`Artifact verifier contract`).
+Verify claims and anchors under `<package>/references/artifact-review.md` (`Artifact verifier contract`).
 
 - Run every command, including design reads and code verification, under the non-interactive command rule in `<package>/references/dispatch.md` (`Non-interactive commands`).
 - Remain read-only.

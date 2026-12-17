@@ -1,14 +1,14 @@
 ---
 name: plan-do
 description: Execute a reviewed implementation plan in waves, resume interrupted work from durable state, re-pin proven internal anchor drift without stops or user questions, and close out once through wrap-up. Use for explicit execution requests, not standalone planning or amendments.
-argument-hint: "[<plan-path>] [--no-commit]"
+argument-hint: "[<plan-path>] [--no-commit] [--verify-regression]"
 ---
 
 # Execute and resume a plan
 
 ## Package resources
 
-Resolve this package root from the absolute filesystem path used to load this `SKILL.md`. The file is under `skills/<skill>/SKILL.md`, so the package root is two directories above its containing skill directory. Resolve symlinks first. Keep that root separate from the target repository and its working directory. If the loader provides only a resource URI, use its package-location metadata. If that location is unavailable, block before you use this skill or its references.
+Resolve symlinks on the loaded `SKILL.md` path first (for example, `realpath <path>`). Some harnesses link each skill directory into `~/.agents/skills/`, so compute `<package>` from the real path (two directories above the real skill directory under `skills/<skill>/SKILL.md`), never from the symlink. Keep that root separate from the target repository and its working directory. If the loader provides only a resource URI, use its package-location metadata. If that location is unavailable, block before you use this skill or its references.
 
 Read `<package>/references/dispatch.md` at that root. Follow `Package resources` in `<package>/references/dispatch.md` for resource locations, load-once, and compaction reload. Use `<package>/scripts/role-profile.py` as specified in `Effective profiles` in `<package>/references/dispatch.md`.
 
@@ -18,17 +18,17 @@ From `<package>/skills/plan-new/references/run-state.md`, load only: `State`, `I
 
 ## Trigger and boundary
 
-Run only on an explicit request to execute or resume an accepted plan. Do not edit plan contracts; re-pinning a drifted anchor span is not a contract edit. Use `plan-new` for planning and `plan-revise` for contract changes. Scripts refuse OpenSpec projects with `openspec_project`; see `<package>/references/dispatch.md` (`OpenSpec boundary`).
+Run only on an explicit request to execute or resume an accepted plan. Do not edit plan contracts; re-pinning a drifted anchor span is not a contract edit. Use `plan-new` for planning and `plan-revise` for contract changes. Scripts refuse OpenSpec projects with `openspec_project`; see `<package>/references/artifact-review.md` (`OpenSpec boundary`).
 
 ## Preflight
 
-1. Accept a plan path and `--no-commit`. Reject other flags. Explicit invocation authorizes this run's scoped commit unless `--no-commit` applies.
+1. Accept a plan path, `--no-commit`, and `--verify-regression`. Reject other flags. Explicit invocation authorizes this run's scoped commit unless `--no-commit` applies. Pass `--verify-regression` to `plan-step.py finish`, `plan-step.py wrapup-prep`, and `flow.py start` (`Regression verification` in `<package>/references/checks.md`), or pass `verify_regression: true` as a `plan_do_workflow.py` argument.
 2. Without a path, run `<package>/skills/plan-new/scripts/plan.py select <repository>`. Use the sole candidate. If several candidates exist, list them in sorted order and ask which to run. If no choice is possible, stop with the list.
 3. Use direct read-only Git commands to find the canonical worktree root, absolute Git directory, branch or detached marker, and HEAD. Record staged, unstaged, and untracked work with `git status --porcelain`. Preserve unrelated edits. Block unsafe overlaps.
 4. Before validation, follow `Terminal archive recovery` in `<package>/skills/plan-new/references/plan-format.md` for missing or archived paths.
 5. Run `<package>/skills/plan-new/scripts/plan.py preflight <plan> [--steps <IDs>]` as the entry check for Context and the steps not yet done. Keep the original diagnostics. Stop on validation errors.
 6. Read `## Decisions` and `## Open questions`. Under `## Open questions`, an unresolved bullet that names `step <n>` or `steps …` (case-insensitively) blocks those named steps. An unresolved bullet with no step reference blocks all steps not yet done until the user resolves it. Block steps affected by changed acceptance or unexplained requirement changes until the user authorizes them.
-7. Run `<package>/skills/plan-new/scripts/run_state.py --state-root <state-root> show` under the shared identity and storage rules. If it reports `head_changed`, follow [HEAD changes](#head-changes).
+7. Run `<package>/skills/plan-new/scripts/run_state.py --state-root <state-root> show` under the shared identity and storage rules. If it reports `head_changed`, follow [HEAD changes](../plan-new/references/plan-recovery.md#head-changes).
 
 ### Review, initialization, and baseline
 
@@ -43,28 +43,9 @@ Run only on an explicit request to execute or resume an accepted plan. Do not ed
 3. If work is interrupted, use `recover` before another `start`.
 4. Resolve revalidation under [Checkpoints and drift](#checkpoints-and-drift). Then evaluate source-anchor drift under [Automatic anchor amendments](#automatic-anchor-amendments) before dispatch.
 
-### User pause
+### Pause and HEAD recovery
 
-If the user explicitly asks to pause, stop without concluding the run:
-
-1. Use `release` with a resume reason. Omit `watched_files` before an imminent stash or reset to prevent false drift. Include any stash commit SHA in the reason so a later pop is traceable in durable state.
-2. Keep the interrupted step's status and leave unmerged worker results unmerged.
-3. On resume, `claim` ownership. If a step was interrupted, use `recover` before any `start`.
-
-## HEAD changes
-
-On `head_changed`, load `HEAD reconciliation` in `<package>/skills/plan-new/references/run-state.md` and inspect the stored HEAD and state before further dispatch or acceptance mutations.
-
-Look for a reachable commit after the stored HEAD. Its parent must be that HEAD, and its paths must exactly match the recorded scope. Use the exact-set predicate in `Terminal archive recovery` in `<package>/skills/plan-new/references/plan-format.md`, not containment. On a match, take the terminal path below. If there is no match, follow the shared HEAD reconciliation procedure and [Checkpoints and drift](#checkpoints-and-drift) before continuing.
-
-### External completion
-
-1. Verify the scoped blobs against the run's verified hashes. Re-run the affected checks at the new HEAD.
-2. Follow the shared reconciliation procedure.
-3. Discharge every `pending_revalidation` obligation according to the holding step's status:
-   - For a recoverable step (`running`, `blocked`, `needs-manual-check`), record the re-run checks as verified `recover` evidence.
-   - For a step reset to `pending`, use the reviewed `start`/`record` path. Use the external-commit verification as the handback.
-4. Save close-out as `blocked` with a reason that names the external commit as `completed externally`. Run `release`. Report which blobs the run did not verify.
+If the user requests a pause or `show` reports `head_changed`, read `<package>/skills/plan-new/references/plan-recovery.md` and follow its `User pause` or `HEAD changes` rules before further dispatch or state mutations.
 
 ## Checkpoints and drift
 
@@ -78,43 +59,19 @@ If source anchors drift during this authorized run, load `<package>/skills/plan-
 
 ## Dispatch loop
 
-1. After an interruption, recover each `running` step of the wave before a new wave.
-2. Run `<package>/skills/plan-new/scripts/plan.py waves <plan>` and take the first wave. Filter that wave against durable state (`steps.<id>.status == "pending"` with every `depends_on` durably `done`), because `waves` reads Markdown `[x]` ticks only while durable step status is authoritative. Never call `start` on a `blocked` or `needs-manual-check` step. If no `pending` step of the wave can run and a non-`done` step blocks it, resolve each non-`done` blocker with `recover` (for recoverable statuses) or stop and report. If the wave has no `pending` step and no non-`done` blocker, tick each durably `done` step (`N. [ ]` to `N. [x]`) and continue with the next `plan.py waves` call. The dispatch loop ends only when `waves` returns no unfinished wave and every necessary step is proven `done`.
-3. Call `start` for each runnable `pending` step of the wave in the listed order before spawning its worker, with `parallel` set to `true` when more than one step runs. Pass `watched_files` at each `start` of the wave; all `start` calls come before the first merge, so the working tree equals the last checkpoint at each `start`. Keep each step `running` while work is in progress.
-4. Dispatch one fresh, independent `worker` for each started step, supplying the inputs below.
-5. Merge and `record` the results in step order, one step at a time, before the next wave. If a handback fails or blocks a step, `record` that step with its failed checks or `block` it; the other steps of the wave continue, and the next iteration filters `waves` against durable `steps.<id>.status == "pending"`.
+On Antigravity with `run_workflow`, after preflight, receipt checks, `accept`, and `claim`, you can dispatch `<package>/workflows/plan_do_workflow.py` (`Code-driven workflow fast-path` in `<package>/references/harnesses/antigravity.md`) to drive step waves, `plan-step.py finish`, isolated background streaming reviews, `wrapup-prep`, and wrap-up rounds in code. When it returns, continue at [Decide readiness](#decide-readiness). Other harnesses and manual runs keep the CLI steps below unchanged.
 
-Keep all coordinator step evidence in one durable directory for the run, outside the worktree and readable by delegated agents. For example, use `mktemp -d` under the system temp directory. Store context packs, `run-check.py` logs, and the style-gate `--files-from` JSON list and report there.
-
-For each worker dispatch, follow `Role resources` in `<package>/references/dispatch.md` for the effective `<package>/roles/worker.toml` profile, canonical `instructions` by reference, and exact-check-argv rule. Supply:
-
-- The step ID, title, body, `depends on`, `acceptance`, and `done when`.
-- The declared `test` with the interpreter resolved under `Execution` in `<package>/references/checks.md`.
-- The exact lint command: `<resolved-python> "<package>/scripts/style-gate.py" --repo "<repository>" --check-only <existing-assigned-paths> > "<run-dir>/step-<id>-style-gate.json"` over the assigned paths that exist on disk (`os.path.lexists`) after the worker's edits. As an alternative, use the exact project lint command from `## Checks` or repository instructions. Skip `style-gate.py` if zero assigned paths exist on disk. The worker must run that command before handback when at least one assigned path exists on disk.
-- Common plan context above `## Steps`, assigned paths from that context and the step contract, and acceptance IDs, criterion identifiers, and exact text from `## Acceptance`.
-- A fresh context pack path when at least one assigned path is a regular file on disk (`is_file()`). Run `<package>/scripts/context-pack.py --repo "<repository>"` over only those regular files. Skip `context-pack.py` and omit the pack when zero such regular files exist (such as a creation-only step). Regenerate when paths change; never reuse the pack across steps.
-- The plan path, accepted digest and kind, state ownership token, and repository instructions location. Use the `plan.py` normalized digest, not raw file `shasum`. Confirm that the `digest` field from `plan.py validate` matches the accepted digest.
-- The repository instructions and constraint files.
-
-Do not gather implementation context before the call.
+1. After an interruption, recover each `running` step before you start new work.
+2. Keep all coordinator step evidence in one durable directory for the run outside the worktree (for example, `mktemp -d`).
+3. Run `<package>/skills/plan-new/scripts/plan-step.py next --plan <plan> --state-root <state-root> --run-dir <run-dir> --harness <harness> [--provider <provider>]` to select ready `pending` steps (respecting the 5-worker cap and path conflicts), start them in durable state with `watched_files`, resolve `worker` once, build context packs concurrently, and render `<run-dir>/step-<id>-prompt.md` (`pre_verified_by_engine: true`). When a completed dependency shares the area and recorded an `agent_id`, `next` emits `dispatch_mode: "resume"` with `resume_agent_id` and a compact delta prompt. Never start a `blocked` or `needs-manual-check` step. If `started` is empty and no step is `running` while unfinished steps remain, resolve blockers with `recover` or stop and report.
+4. Dispatch one `worker` for each `started` entry (resuming `resume_agent_id` when `dispatch_mode` is `resume`, else fresh), sending its compiled `prompt_path` (with `prompt_sha256`). Do not gather implementation context before the call.
+5. As each worker returns, verify its handback and declared step checks against current files (`os.path.lexists`, scoped diff, `run-check.py` log), keeping the three-attempt limit on check failures. Then run `<package>/skills/plan-new/scripts/plan-step.py finish --plan <plan> --state-root <state-root> --run-dir <run-dir> --step <id> --handback <json-or-@file> [--verify-regression]`. `finish` reuses or runs `style-gate.py --autofix`, runs `<package>/scripts/verify-regression.py` when `--verify-regression` is active (blocking `decorative_tests` before recording completion), records durable `done` state and checkpoint hashes, ticks `N. [ ]` to `N. [x]` mechanically, and returns `next_ready` plus `streaming_review_ready` / `streaming_review_argv` for files that no step left to run owns. When `HEAD` resolves to a baseline commit, `streaming_review_argv` passes `--isolated-worktree` so concurrent step edits do not trigger `mutation_detected` in background review runs and final `wrap-up` reuses clean cached verdicts. When `streaming_review_ready` is not empty, follow `Streaming review` in `<package>/references/closeout.md`. If `finish` returns `style_gate_failed`, fix lint diagnostics through `worker` and re-run `finish`. Immediately call `plan-step.py next` after `finish` so unblocked downstream steps start without waiting for slow siblings. If a handback fails or blocks a step, call `run_state.py record` or `block` directly and let non-dependent branches continue.
 
 ## Verify and record
 
-Verify the handback against current files, the scoped diff, and the reported checks. A failed check, a necessary tool that is unavailable, or a missing handback prevents `done`. Keep the worker's three-attempt limit for the same check failure.
-
 For each step, run its declared `test` and only the extra checks from `Selection` in `<package>/references/checks.md` for its changed files. At completion, run the necessary cross-step and acceptance checks. Apply `Reuse within a run` in `<package>/references/checks.md` to both. Set `TMPDIR` to the durable artifact directory for every check so `log_path` stays available.
 
-Before `record`, filter the step's verified changed-file set to paths that exist on disk at that time (`os.path.lexists`, omitting deleted or renamed-away paths). If zero paths are left, skip `style-gate.py` for the step. If not, follow `Pre-round style gate` in `<package>/references/closeout.md` with these step rules:
-
-1. Read `<run-dir>/step-<id>-style-gate.json` in the durable run directory if that file exists. Recompute the SHA-256 of every file in the filtered step set that exists on disk (or of its symlink target, read with `os.readlink`).
-2. Reuse that saved report if it meets the reuse condition in `Pre-round style gate` in `<package>/references/closeout.md`. That condition applies over the filtered step paths that exist on disk. A recorded passing gate entry with valid shared reuse evidence also qualifies under that same condition. If not, write the filtered paths that exist on disk to a JSON array file and run `<resolved-python> "<package>/scripts/style-gate.py" --repo "<repository>" --files-from <json> > "<run-dir>/step-<id>-style-gate.json"`.
-3. Record the report's post-format `sha256` for exit-`0` formatter changes (`mutated: true` stays valid without rerunning).
-4. Use `worker` to fix lint diagnostics until the gate exits 0 over the step paths that exist on disk. Unfixed diagnostics fail the step check; do not defer them to wrap-up.
-5. Record `style-gate` with the hashes of the changed files that exist as `input_hashes`, and `<run-dir>/step-<id>-style-gate.json` as `log_path`.
-
-Use `<package>/skills/plan-new/scripts/run_state.py record` under `Step lifecycle` and `Checkpoints and drift` in `<package>/skills/plan-new/references/run-state.md` for status, checks, handback, hashes, and checkpoint. Before the first mutating call of each command in a session, get its request fields from `run_state.py describe`, not prose.
-
-After recording completion, tick `N. [ ]` to `N. [x]` in the step heading. This does not change the digest or review receipt. Do not rerun completed steps after later authorized edits. Recover interrupted calls before dispatch.
+Use `plan-step.py finish` (or `run_state.py record` directly for non-`done` outcomes under `Step lifecycle` and `Checkpoints and drift` in `<package>/skills/plan-new/references/run-state.md`). Do not rerun completed steps after later authorized edits. Recover interrupted calls before dispatch.
 
 If a step cannot execute as agreed, stop for `plan-revise`. Make routine choices within the accepted contract without further approval. If the expected results must change, ask the user to decide.
 
@@ -122,16 +79,14 @@ If a step cannot execute as agreed, stop for `plan-revise`. Make routine choices
 
 ### Run wrap-up
 
-When every necessary step is proven `done` and `pending_revalidation` is empty:
+When `all_done` is true and `pending_revalidation` is empty:
 
-1. Filter the non-excluded plan-owned files to paths that exist on disk at that time (`os.path.lexists`). If zero paths are left, skip `wrapup-style-gate.json`. If not, compare `gate_fingerprint` across the verified `step-<id>-style-gate.json` files:
-   - Merge those step reports into `<run-dir>/wrapup-style-gate.json` with the `style-gate.py` JSON schema only when both conditions hold. First, all `gate_fingerprint` values are equal. Second, every non-excluded plan-owned path in that filtered set has a verified entry. Keep the latest verified `files` entry for each path that exists across steps. Keep `deadline_exceeded: false`, that shared `gate_fingerprint`, shared `repo`, `deadline_seconds`, and `rule_family_coverage`. Keep `uncovered` as the sorted union of the merged files' `uncovered` lists. Compute `check_only` as `all(r["check_only"] for r in reports)` and `mutated` as `any(r["mutated"] for r in reports)` (or `any(f["mutated"] for f in files)` when top-level `mutated` is absent). Confirm that the merged report satisfies the verified gate report rules in `Pre-round style gate` in `<package>/references/closeout.md`. At least one file must have non-empty `tools`. Every file must have `uncovered: []`. Tool outcomes must be clean. Current disk bytes or symlink targets must match each `sha256`.
-   - Two conditions cause a rerun: `gate_fingerprint` values differ, or the merged report lacks a verified entry for one of the filtered non-excluded plan-owned paths. In that case, write those paths to `<json>` and run `<resolved-python> "<package>/scripts/style-gate.py" --repo "<repository>" --files-from <json> > "<run-dir>/wrapup-style-gate.json"`. Follow `Pre-round style gate` in `<package>/references/closeout.md` for formatter updates, affected checks, and fixes. Stop on exit 2. Use `worker` to fix exit-1 lint diagnostics. Then rerun over the paths that exist on disk, so `<run-dir>/wrapup-style-gate.json` holds verified post-edit entries.
-2. Follow `<package>/skills/wrap-up/SKILL.md` with `--no-commit` exactly once. Pass the actual plan-owned files, the acceptance checklist from the baseline, and the note `references already loaded in this conversation, unchanged since load: <paths>` that `Package resources` in `<package>/references/dispatch.md` defines. Pass `<run-dir>/wrapup-style-gate.json` when it satisfies the verified gate report rules in `<package>/references/closeout.md`. Keep close-out ownership in this run.
+1. Run `<package>/skills/plan-new/scripts/plan-step.py wrapup-prep --plan <plan> --state-root <state-root> --run-dir <run-dir> --harness <harness> --no-commit [--verify-regression] --run-start` to merge verified step style-gate reports into `<run-dir>/wrapup-style-gate.json`, write `<run-dir>/wrapup-{scope,acceptance,checks}.json`, and launch `flow.py start` in one call (pass `--verify-regression` when active to forward it to `flow.py start`). If `wrapup-prep` or `flow.py start` reports `fix_style_gate`, use `worker` to fix lint diagnostics and re-run.
+2. Follow `<package>/skills/wrap-up/SKILL.md` with `--no-commit` from that prepared run, passing the note `references already loaded in this conversation, unchanged since load: <paths>` that `Package resources` in `<package>/references/dispatch.md` defines. Keep close-out ownership in this run.
 
 ### Decide readiness
 
-Use `ready` only if wrap-up reports complete passing coverage and passing acceptance. Set `blocked` for:
+Use `ready` only if wrap-up reports complete passing coverage and passing acceptance. A reported `verification_skipped` limitation with the reason `mechanical-only, AST-equal` counts as the post-fix verification for that fix delta. Set `blocked` for:
 
 - A necessary independent inspection that could not run. Report it as a limitation.
 - An interrupted step that is not reconciled with `recover` before close-out, or any interruption of wrap-up.

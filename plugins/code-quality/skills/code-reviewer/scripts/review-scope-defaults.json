@@ -25,5 +25,11 @@
     "id_rsa*",
     "*.p12",
     "!*.example"
-  ]
+  ],
+  "grouping": {
+    "max_group_files": 24,
+    "small_diff_max_group_files": 60,
+    "small_diff_line_threshold": 500,
+    "max_group_lines": 3000
+  }
 }

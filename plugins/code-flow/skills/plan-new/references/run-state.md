@@ -148,8 +148,8 @@ plan has an accepted digest. The review receipt carries that digest. The
 review verdict is clean. It refuses with `not_authorized`,
 `review_missing`, `review_stale`, or `review_unclean` when any gate is not met.
 A `start` without `parallel` refuses with `step_already_running` while another
-step is `running`. With `parallel` set to `true`, the steps of one parallel
-wave can be `running` together.
+step is `running`. With `parallel` set to `true`, a step can start while other
+steps are `running`. Coordinators start each step when it becomes ready.
 `record` records a worker handback and check results; `done` needs passing
 checks, a non-empty handback, and hashes for relevant files. `block`
 marks a step `blocked`. `recover` reconciles a `running`, `blocked`, or
@@ -208,8 +208,10 @@ reconciliation also add affected step IDs to `pending_revalidation`.
 `close` refuses with `needs_revalidation` while that list is nonempty,
 independently of the current evidence entries.
 
-Coordinators compare the working tree with the latest verified checkpoint before
-each dispatch, passing checkpoint hashes as `watched_files`. After drift or HEAD
+Coordinators compare the working tree with the latest verified checkpoint at
+each `start`. They pass as `watched_files` the checkpoint hashes of only the
+paths that no `running` step owns, because the workers of `running` steps edit
+the shared working tree before their `record`. After drift or HEAD
 reconciliation, reload state and verify every `pending_revalidation` step against
 its affected acceptance criteria, current HEAD and behavior. For a recoverable step,
 use `recover` with `outcome: "done"` only after verification and supply current

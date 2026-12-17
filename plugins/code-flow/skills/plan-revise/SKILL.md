@@ -8,13 +8,13 @@ argument-hint: "[<plan-path>] [<feedback-or-blocker>]"
 
 ## Package resources
 
-Resolve this package root from the absolute filesystem path used to load this `SKILL.md`. The file is under `skills/<skill>/SKILL.md`, so the package root is two directories above its containing skill directory. Resolve symlinks first. Keep that root separate from the target repository and its working directory. If the loader provides only a resource URI, use its package-location metadata. If that location is unavailable, block before you use this skill or its references. Read `<package>/references/dispatch.md` at that root and apply its `## Package resources` section for resource locations, resolving active-harness effective roles with `<package>/scripts/role-profile.py`.
+Resolve symlinks on the loaded `SKILL.md` path first (for example, `realpath <path>`). Some harnesses link each skill directory into `~/.agents/skills/`, so compute `<package>` from the real path (two directories above the real skill directory under `skills/<skill>/SKILL.md`), never from the symlink. Keep that root separate from the target repository and its working directory. If the loader provides only a resource URI, use its package-location metadata. If that location is unavailable, block before you use this skill or its references. Read `<package>/references/dispatch.md` at that root and apply its `## Package resources` section for resource locations, resolving active-harness effective roles with `<package>/scripts/role-profile.py`.
 
 Read `<package>/skills/plan-new/references/plan-format.md` for plan syntax and digest semantics. Use `<package>/skills/plan-new/scripts/plan.py` for parsing, validation, selection, digest, and anchor checks. Use `<package>/skills/plan-new/scripts/run_state.py` to manage durable state, ownership, review receipts, and accepted-baseline amendments. On `design_drift`, read `<package>/skills/design-new/references/design-format.md` and validate the design with `<package>/skills/design-new/scripts/design.py`.
 
 From `<package>/skills/plan-new/references/run-state.md`, load only: `State`, `Identity`, `Revision and locking`, `Ownership`, `Step lifecycle`, `Checkpoints and drift`, `Amendments`, `CLI protocol`, `Initialization and review operations`, `Execution and ownership operations`, `Amendment operation`. Consult `Schema` or `Errors` when needed.
 
-Stop on the `openspec_project` diagnostic; see `<package>/references/dispatch.md` (`OpenSpec boundary`).
+Stop on the `openspec_project` diagnostic; see `<package>/references/artifact-review.md` (`OpenSpec boundary`).
 
 ## Trigger and boundary
 
@@ -46,7 +46,7 @@ Confirm that the rewritten plan is visible in the repository of record. Then run
 
 Dispatch `<package>/roles/plan-reviewer.toml` only after reconciliation and a clean `preflight` pass. If an isolated reviewer reports a digest mismatch against the current plan, abort that call without a recorded verdict. Re-dispatch after reconciliation. Send the plan path and `owed: <step numbers>`. The list covers changed, added, or newly inconsistent unfinished steps, plus whole-plan Coverage and Design. Durable step statuses and `owed:` are authoritative over `[x]` ticks. So the reviewer inspects every step in `owed:` regardless of progress checkboxes.
 
-Follow `<package>/references/dispatch.md` (`Correction rounds`: at most two correction rounds; rerun `preflight` after each plan edit) and `Review` / `Review receipt` in `<package>/skills/plan-new/SKILL.md`. Record `"result": "clean"` through `run_state.py review` only for the stabilized post-review digest, and only when the complete review ends with `verdict: clean`. Unresolved findings leave an explicitly unready draft with no clean receipt. Still proceed to stage 5 to release ownership.
+Follow `<package>/references/artifact-review.md` (`Correction rounds`: at most two correction rounds; rerun `preflight` after each plan edit) and `Review` / `Review receipt` in `<package>/skills/plan-new/SKILL.md`. Record `"result": "clean"` through `run_state.py review` only for the stabilized post-review digest, and only when the complete review ends with `verdict: clean`. Unresolved findings leave an explicitly unready draft with no clean receipt. Still proceed to stage 5 to release ownership.
 
 ### 4. Acceptance baseline and `amend`
 

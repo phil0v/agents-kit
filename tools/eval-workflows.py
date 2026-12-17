@@ -226,8 +226,9 @@ def eval_flow_manifest_partition(tmp_root):
     run_dir = tmp_root / 'manifest_run'
     _init_git_repo(repo)
     (repo / 'docs').mkdir()
+    body = ''.join(f'line {n}\n' for n in range(25))
     for i in range(25):
-        (repo / 'docs' / f'f_{i:02d}.md').write_text(f'# {i}\n', encoding='utf-8')
+        (repo / 'docs' / f'f_{i:02d}.md').write_text(f'# {i}\n{body}', encoding='utf-8')
 
     c1, _, _ = _run_flow(
         ['init', '--repo', str(repo), '--harness', 'claude', '--run-dir', str(run_dir)]
@@ -254,10 +255,11 @@ def eval_flow_manifest_cross_directory(tmp_root):
     repo = tmp_root / 'cross_dir_repo'
     run_dir = tmp_root / 'cross_dir_run'
     _init_git_repo(repo)
+    body = ''.join(f'line {n}\n' for n in range(25))
     for i in range(30):
         directory = repo / f'dir_{i:02d}'
         directory.mkdir()
-        (directory / 'note.md').write_text(f'# {i}\n', encoding='utf-8')
+        (directory / 'note.md').write_text(f'# {i}\n{body}', encoding='utf-8')
 
     c1, _, _ = _run_flow(
         ['init', '--repo', str(repo), '--harness', 'claude', '--run-dir', str(run_dir)]

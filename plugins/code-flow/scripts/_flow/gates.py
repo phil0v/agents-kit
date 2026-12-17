@@ -6,12 +6,15 @@ import sys
 
 from .state import (
     SCRIPTS_DIR,
+    _default_cache_dir,
+    _merge_check_results,
     _normalize_repo_path,
-    _read_json,
-    _state_paths,
     _write_json,
+    run_inline_checks,
     run_script,
 )
+
+SYNC_CHECK_TARGET = 'sync-check'
 
 RECOGNIZED_ACCEPTANCE_STATUSES = frozenset(
     {
@@ -107,9 +110,21 @@ def _run_or_reuse_style_gate(run_dir, state, existing_paths, dispatch_scope, run
     if not reusable:
         files_json = run_dir / 'style-gate-files.json'
         _write_json(files_json, existing_paths)
+        cache_dir = _default_cache_dir(
+            'AGENTS_STYLE_GATE_CACHE_DIR',
+            'style-gate',
+            run_dir / 'style-gate-cache',
+        )
         result = run_script(
             'style-gate.py',
-            ['--repo', state['repo'], '--files-from', str(files_json)],
+            [
+                '--repo',
+                state['repo'],
+                '--files-from',
+                str(files_json),
+                '--cache-dir',
+                cache_dir,
+            ],
             env=run_env,
         )
         if result.returncode == 2:
@@ -144,6 +159,45 @@ def _run_or_reuse_style_gate(run_dir, state, existing_paths, dispatch_scope, run
     role_profile_mod = _load_sibling_module('role-profile.py')
     verified = role_profile_mod.gate_report_verified(gate_path, Path(state['repo']))
     return None, documentation_only, verified, gate_path
+
+
+def run_sync_check(run_dir, state, run_env):
+    """Run the repository `make sync-check` target before review; return a fix action on failure."""
+    repo = state['repo']
+    if not (Path(repo) / 'Makefile').is_file():
+        return None, None
+    facts = _load_sibling_module('repo-facts.py').collect_repo_facts(repo)
+    if SYNC_CHECK_TARGET not in facts.get('makefile_targets', ()):
+        return None, None
+    [result] = run_inline_checks(
+        repo, state['run_id'], run_dir, [['make', SYNC_CHECK_TARGET]], run_env=run_env
+    )
+    _merge_check_results(state, [result])
+    if result['exit_status'] == 0 and not result.get('timed_out'):
+        return None, result
+    outcome = (
+        'timed out' if result.get('timed_out') else f'exited {result["exit_status"]}'
+    )
+    return (
+        {
+            'action': 'fix_style_gate',
+            'gate_report_path': result.get('log_path'),
+            'exit_status': result['exit_status'],
+            'deadline_exceeded': bool(result.get('timed_out')),
+            'diagnostics': [
+                {
+                    'path': 'Makefile',
+                    'tool': SYNC_CHECK_TARGET,
+                    'exit_status': result['exit_status'],
+                    'timed_out': bool(result.get('timed_out')),
+                    'diagnostics': [
+                        f'make {SYNC_CHECK_TARGET} {outcome}; see {result.get("log_path")}'
+                    ],
+                }
+            ],
+        },
+        result,
+    )
 
 
 def _check_coverage_gate(round_groups, by_group):
@@ -221,6 +275,16 @@ def _iter_acceptance_items(results):
     return items
 
 
+def _classify_blocked(item, user_decisions, blocked_evidence):
+    if item.get('status') != 'blocked':
+        return
+    reason = str(item.get('reason') or item.get('source') or '')
+    if item.get('user_decision') or 'user_decision' in reason:
+        user_decisions.append(item)
+    else:
+        blocked_evidence.append(item)
+
+
 def _check_acceptance_gate(results, expected_ids):
     all_items = _iter_acceptance_items(results)
     user_decisions = []
@@ -230,17 +294,17 @@ def _check_acceptance_gate(results, expected_ids):
         criterion_id = item.get('id')
         if criterion_id:
             statuses_by_id.setdefault(criterion_id, []).append(item)
-        if item.get('status') == 'blocked':
-            reason = str(item.get('reason') or item.get('source') or '')
-            if item.get('user_decision') or 'user_decision' in reason:
-                user_decisions.append(item)
-            else:
-                blocked_evidence.append(item)
 
     not_reached = []
     for _, items in sorted(statuses_by_id.items()):
-        if all(i.get('status') == 'not reached' for i in items):
+        if all(item.get('status') == 'not reached' for item in items):
             not_reached.extend(items)
+            continue
+        for item in items:
+            _classify_blocked(item, user_decisions, blocked_evidence)
+    for item in all_items:
+        if not item.get('id'):
+            _classify_blocked(item, user_decisions, blocked_evidence)
     missing_items = [
         {
             'id': criterion_id,
@@ -251,11 +315,3 @@ def _check_acceptance_gate(results, expected_ids):
         if criterion_id not in statuses_by_id
     ]
     return all_items, user_decisions, blocked_evidence, not_reached, missing_items
-
-
-def cmd_approve_gate(args):
-    _, state_path, _ = _state_paths(args.run_dir)
-    state = _read_json(state_path, 'flow-state.json')
-    state['gate_approved'] = True
-    _write_json(state_path, state)
-    return {'status': 'ok', 'gate_approved': True, 'next_action': 'prepare_round'}

@@ -209,7 +209,7 @@ class PackageTests(unittest.TestCase):
             for harness, model, effort in (
                 ("codex", "gpt-6.2-sol", "high"),
                 ("claude", "opus", "high"),
-                ("pi", "openai/gpt-6.2-sol", "high"),
+                ("pi", "runtime-default", "high"),
             ):
                 with self.subTest(harness=harness):
                     result = subprocess.run(

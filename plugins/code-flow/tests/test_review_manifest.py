@@ -304,6 +304,11 @@ class ReviewManifestTests(unittest.TestCase):
         result = self.validate(manifest, expected=2)
         self.assertIn('unowned', result['error'])
 
+    def test_repeated_owning_group_is_rejected(self):
+        manifest = self.manifest(acceptance=[self.criterion('A1', group=['g1', 'g1'])])
+        result = self.validate(manifest, expected=2)
+        self.assertIn('repeated owning group', result['error'])
+
     def test_unknown_round_kind_is_rejected(self):
         result = self.validate(self.manifest(round_kind='post-exit'), expected=2)
         self.assertIn('round_kind', result['error'])
@@ -315,7 +320,7 @@ class ReviewManifestTests(unittest.TestCase):
         self.git('add', '.')
         self.git('commit', '-qm', 'Add files')
         for path in paths:
-            self.write(path, lines(2))
+            self.write(path, lines(25))
         manifest = self.manifest(
             original_scope=paths,
             round_scope=paths,
@@ -324,6 +329,33 @@ class ReviewManifestTests(unittest.TestCase):
         )
         result = self.validate(manifest, expected=2)
         self.assertIn('more than 24 files', result['error'])
+
+    def test_small_diff_group_file_limit_boundaries(self):
+        cases = (
+            ('sixty', 60, 2, None),
+            ('sixty_one', 61, 2, 'more than 60 files'),
+            ('at_line_threshold', 25, 19, None),
+        )
+        for name, count, changed_lines, error in cases:
+            with self.subTest(name):
+                paths = [f'src/{name}_{number:02d}.py' for number in range(count)]
+                for path in paths:
+                    self.write(path, 'base\n')
+                self.git('add', '.')
+                self.git('commit', '-qm', f'Add {name} files')
+                for path in paths:
+                    self.write(path, lines(changed_lines))
+                manifest = self.manifest(
+                    original_scope=paths,
+                    round_scope=paths,
+                    groups=[self.group('g1', paths)],
+                    acceptance=[self.criterion('A1')],
+                )
+                if error is None:
+                    self.assertEqual(self.validate(manifest)['valid'], True)
+                else:
+                    result = self.validate(manifest, expected=2)
+                    self.assertIn(error, result['error'])
 
     def test_group_line_limit(self):
         self.write('src/alpha.py', lines(2400))
@@ -1165,7 +1197,7 @@ class ReviewManifestTests(unittest.TestCase):
     def test_auto_groups_pack_25_directories_into_two_groups(self):
         paths = [f'dir_{number:02d}/file.py' for number in range(25)]
         for path in paths:
-            self.write(path, 'content\n')
+            self.write(path, lines(25))
         manifest = self.init(
             '--scope-from',
             json.dumps(paths),
@@ -1223,7 +1255,7 @@ class ReviewManifestTests(unittest.TestCase):
     def test_auto_groups_respect_the_file_limit(self):
         paths = [f'src/module {number}.py' for number in range(25)]
         for path in paths:
-            self.write(path, 'content\n')
+            self.write(path, lines(25))
         manifest = self.init(
             '--scope-from',
             json.dumps(paths),
@@ -1335,10 +1367,10 @@ class ReviewManifestTests(unittest.TestCase):
         )
         self.assertIn('unknown owning group', result['error'])
 
-    def test_init_refuses_criterion_paths_spanning_groups(self):
+    def test_init_accepts_criterion_paths_spanning_groups(self):
         self.write('docs/new file.md', lines(2000))
         self.write('src/alpha.py', lines(2000))
-        result = self.init(
+        manifest = self.init(
             '--scope-from',
             json.dumps(['src/alpha.py', 'src/beta.py', 'docs/new file.md']),
             '--round-kind',
@@ -1348,9 +1380,9 @@ class ReviewManifestTests(unittest.TestCase):
             json.dumps(
                 [self.criterion_input('A1', paths=['src/alpha.py', 'docs/new file.md'])]
             ),
-            expected=2,
         )
-        self.assertIn('more than one group', result['error'])
+        self.assertEqual(manifest['acceptance'][0]['group'], ['g1', 'g2'])
+        self.assertEqual(self.validate(manifest)['valid'], True)
 
     def test_init_exclude_keeps_the_lockfile_in_original_scope_only(self):
         self.write('composer.lock', lines(2))
@@ -2120,6 +2152,88 @@ class ReviewManifestTests(unittest.TestCase):
                 self.assertIn(
                     'invalid run id', self.validate(manifest, expected=2)['error']
                 )
+
+    def test_balanced_partition_paths_balances_weights(self):
+        scripts_dir = str(SCRIPT.resolve().parent)
+        sys.path.insert(0, scripts_dir)
+        try:
+            from _flow.manifest_core import partition_paths
+        finally:
+            if sys.path[0] == scripts_dir:
+                sys.path.pop(0)
+        units = [['a.py'], ['b.py'], ['c.py'], ['d.py']]
+        counts = {'a.py': 2000, 'b.py': 2000, 'c.py': 900, 'd.py': 900}
+        balanced = partition_paths(units, counts, balanced=True)
+        group_weights = sorted(sum(counts[p] for p in grp) for grp in balanced)
+        self.assertEqual(group_weights, [2900, 2900])
+
+    def test_init_accepts_external_constraint_paths(self):
+        external_constraint = self.directory / 'external-rules.md'
+        external_constraint.write_text('# External constraint\n', encoding='utf-8')
+        manifest = self.init(
+            '--scope-from',
+            json.dumps(['src/alpha.py', 'src/beta.py']),
+            '--round-kind',
+            'initial-correctness',
+            '--group',
+            'g1=src/alpha.py,src/beta.py',
+            '--constraints',
+            json.dumps([str(external_constraint), 'constraints/limits.md']),
+        )
+        self.assertEqual(
+            manifest['constraints'],
+            sorted(['constraints/limits.md', str(external_constraint)]),
+        )
+        self.assertEqual(self.validate(manifest)['valid'], True)
+
+    def test_render_multigroup_criterion_renders_in_both_groups_and_owning_groups_guards(
+        self,
+    ):
+        self.write('docs/new file.md', lines(2000))
+        self.write('src/alpha.py', lines(2000))
+        manifest = self.init(
+            '--scope-from',
+            json.dumps(['src/alpha.py', 'src/beta.py', 'docs/new file.md']),
+            '--round-kind',
+            'initial-correctness',
+            '--auto-groups',
+            '--acceptance',
+            json.dumps(
+                [self.criterion_input('A1', paths=['src/alpha.py', 'docs/new file.md'])]
+            ),
+        )
+        self.assertEqual(manifest['acceptance'][0]['group'], ['g1', 'g2'])
+        self.assertEqual(self.validate(manifest)['valid'], True)
+        self.manifest_path.write_text(json.dumps(manifest), encoding='utf-8')
+
+        for gid in ('g1', 'g2'):
+            with self.subTest(group=gid):
+                rendered = self.cli(
+                    'render', '--manifest', self.manifest_path, '--group', gid
+                )
+                self.assertEqual(
+                    rendered.returncode, 0, rendered.stdout + rendered.stderr
+                )
+                packet = json.loads(rendered.stdout)
+                self.assertEqual([c['id'] for c in packet['criteria']], ['A1'])
+
+        scripts_dir = str(SCRIPT.resolve().parent)
+        sys.path.insert(0, scripts_dir)
+        try:
+            from _flow.manifest_core import owning_groups
+        finally:
+            if sys.path[0] == scripts_dir:
+                sys.path.pop(0)
+
+        owner_by_path = {'src/alpha.py': 'g1', 'docs/new file.md': 'g2'}
+        self.assertEqual(
+            owning_groups('A1', ['docs/new file.md', 'src/alpha.py'], owner_by_path),
+            ['g1', 'g2'],
+        )
+        with self.assertRaises(ValueError):
+            owning_groups('A1', [], owner_by_path)
+        with self.assertRaises(ValueError):
+            owning_groups('A1', ['src/unknown.py'], owner_by_path)
 
 
 if __name__ == '__main__':

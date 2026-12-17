@@ -6,6 +6,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
 from pathlib import Path
 from typing import NamedTuple, Optional
@@ -411,6 +412,38 @@ def text_locations(base, repo, seen, excluded):
         yield resolved_path, location_label(resolved_path, base, repo), lines
 
 
+def _git_grep_occurrences(base, repo, needle, pattern, excluded):
+    if not (base / ".git").exists():
+        return None
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(base), "grep", "-n", "-I", "-F", "--untracked", needle],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode not in (0, 1):
+        return None
+    occurrences = {}
+    if proc.returncode == 0 and proc.stdout:
+        for raw_line in os.fsdecode(proc.stdout).splitlines():
+            parts = raw_line.split(":", 2)
+            if len(parts) < 3:
+                continue
+            relpath, line_str, text = parts
+            resolved_path = os.path.realpath(os.path.join(str(base), relpath))
+            if resolved_path.startswith(excluded):
+                continue
+            if pattern.search(text):
+                number = int(line_str)
+                occurrences[(resolved_path, number)] = (
+                    f"{location_label(resolved_path, base, repo)}:{number}"
+                )
+    return occurrences
+
+
 def occurrence_index(repo, roots, change):
     seen = set()
     excluded = tuple(
@@ -422,8 +455,17 @@ def occurrence_index(repo, roots, change):
     return files
 
 
-def count_occurrences(files, name):
+def count_occurrences(files, name, repo=None, roots=(), change=None):
     pattern = re.compile(r"\bnew " + re.escape(name) + r"\(")
+    if repo is not None and not roots and (repo / ".git").exists():
+        excluded = tuple(
+            os.path.realpath(str(path)) + os.sep for path in (change, repo / "openspec")
+        )
+        fast = _git_grep_occurrences(repo, repo, f"new {name}(", pattern, excluded)
+        if fast is not None:
+            return fast
+    if files is None:
+        files = occurrence_index(repo, roots, change)
     occurrences = {}
     for resolved_path, label, lines in files:
         for number, text in enumerate(lines, start=1):
@@ -513,11 +555,19 @@ def run(argv):
     if options.check_fixtures:
         claims.extend(fixture_claims(change))
     if tokens:
-        files = occurrence_index(repo, roots, change)
+        use_fast_grep = not roots and (repo / ".git").exists()
+        files = None if use_fast_grep else occurrence_index(repo, roots, change)
         for token in tokens:
             if not token.anchors:
                 continue
-            claims.append(inventory_claim(token, count_occurrences(files, token.name)))
+            claims.append(
+                inventory_claim(
+                    token,
+                    count_occurrences(
+                        files, token.name, repo=repo, roots=roots, change=change
+                    ),
+                )
+            )
     report = build_report(argv, repo, change, claims)
     if options.report:
         write_report(options.report, report)

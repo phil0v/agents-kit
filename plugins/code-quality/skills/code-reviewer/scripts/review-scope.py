@@ -10,8 +10,35 @@ import subprocess
 import sys
 
 DEFAULTS_PATH = Path(__file__).resolve().with_name('review-scope-defaults.json')
-MAX_GROUP_FILES = 24
-MAX_GROUP_LINES = 3000
+_DEFAULT_GROUPING = {
+    'max_group_files': 24,
+    'small_diff_max_group_files': 60,
+    'small_diff_line_threshold': 500,
+    'max_group_lines': 3000,
+}
+
+
+def _load_grouping_defaults(path=DEFAULTS_PATH):
+    grouping = dict(_DEFAULT_GROUPING)
+    try:
+        raw = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, json.JSONDecodeError):
+        return grouping
+    if not isinstance(raw, dict) or not isinstance(raw.get('grouping'), dict):
+        return grouping
+    for key in _DEFAULT_GROUPING:
+        value = raw['grouping'].get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
+            grouping[key] = value
+    return grouping
+
+
+_GROUPING = _load_grouping_defaults()
+MAX_GROUP_FILES = _GROUPING['max_group_files']
+SMALL_DIFF_MAX_GROUP_FILES = _GROUPING['small_diff_max_group_files']
+SMALL_DIFF_LINE_THRESHOLD = _GROUPING['small_diff_line_threshold']
+MAX_GROUP_LINES = _GROUPING['max_group_lines']
+_JS_TEST_BASENAME_RE = re.compile(r'^(.+?)\.(?:test|spec)\.(ts|tsx|js|jsx|mjs|cjs)$')
 NUMSTAT_BATCH_MAX_ARGS = 400
 NUMSTAT_BATCH_MAX_BYTES = 65536
 BINARY_SNIFF_BYTES = 8000
@@ -68,12 +95,13 @@ def git_env():
     return env
 
 
-def run_git(repo, *arguments, allowed=(0,)):
+def run_git(repo, *arguments, allowed=(0,), timeout=30):
     result = subprocess.run(
         ['git', '-C', str(repo), *arguments],
         stdin=subprocess.DEVNULL,
         capture_output=True,
         env=git_env(),
+        timeout=timeout,
     )
     if result.returncode not in allowed:
         detail = os.fsdecode(result.stderr).strip() or f'exit {result.returncode}'
@@ -542,6 +570,64 @@ def top_level_dir(path):
     return head if separator else ''
 
 
+def _stripped_test_basename(basename):
+    if basename.startswith('test_') and basename.endswith('.py'):
+        return basename[5:]
+    if basename.endswith('_test.py'):
+        return f'{basename[:-8]}.py'
+    if basename.endswith('_test.go'):
+        return f'{basename[:-8]}.go'
+    if basename.endswith('Test.php'):
+        return f'{basename[:-8]}.php'
+    match = _JS_TEST_BASENAME_RE.match(basename)
+    if match:
+        return f'{match.group(1)}.{match.group(2)}'
+    return None
+
+
+def _common_dir_depth(left_path, right_path):
+    depth = 0
+    for left, right in zip(left_path.split('/')[:-1], right_path.split('/')[:-1]):
+        if left != right:
+            break
+        depth += 1
+    return depth
+
+
+def _pair_impl_and_tests(reviewable):
+    """Group each implementation file with its nearest matching test file."""
+    by_path = {entry['path']: entry for entry in reviewable}
+    ordered = sorted(by_path)
+    basenames = {p: p.rsplit('/', 1)[-1] for p in ordered}
+    impl_by_basename = {}
+    for p in ordered:
+        if _stripped_test_basename(basenames[p]) is None:
+            impl_by_basename.setdefault(basenames[p], []).append(p)
+
+    units = []
+    consumed = set()
+    test_attached = {}
+    for p in ordered:
+        stripped = _stripped_test_basename(basenames[p])
+        if stripped is None:
+            continue
+        candidates = impl_by_basename.get(stripped, [])
+        if candidates:
+            target_impl = max(
+                candidates,
+                key=lambda c: _common_dir_depth(c, p),
+            )
+            test_attached.setdefault(target_impl, []).append(p)
+            consumed.add(p)
+
+    for p in ordered:
+        if p in consumed:
+            continue
+        group_paths = [p, *test_attached.get(p, ())]
+        units.append([by_path[item] for item in group_paths])
+    return units
+
+
 def make_bundle(index, files, line_total):
     return {
         'id': f'bundle-{index}',
@@ -551,39 +637,60 @@ def make_bundle(index, files, line_total):
     }
 
 
-def pack_bundles(files, max_files, max_lines):
+def _effective_max_files(max_files, total_lines, explicit_max_files=False):
+    if explicit_max_files:
+        return max_files
+    if total_lines <= SMALL_DIFF_LINE_THRESHOLD and max_files == MAX_GROUP_FILES:
+        return SMALL_DIFF_MAX_GROUP_FILES
+    return max_files
+
+
+def pack_bundles(files, max_files, max_lines, explicit_max_files=False):
     reviewable = sorted(
         (entry for entry in files if entry['status'] == 'reviewable'),
         key=lambda entry: entry['path'],
     )
+    units = _pair_impl_and_tests(reviewable)
     bundles = []
     current_files = []
     current_lines = 0
     current_dir = None
-    for entry in reviewable:
-        entry_lines = 0 if entry['lines'] is None else entry['lines']
-        entry_dir = top_level_dir(entry['path'])
+    for unit in units:
+        unit_paths = [entry['path'] for entry in unit]
+        unit_lines = sum(
+            0 if entry['lines'] is None else entry['lines'] for entry in unit
+        )
+        entry_dir = top_level_dir(unit_paths[0])
+        combined_lines = current_lines + unit_lines
+        eff_max = _effective_max_files(max_files, combined_lines, explicit_max_files)
+        cross_dir = entry_dir != current_dir
         if current_files and (
-            entry_dir != current_dir
-            or len(current_files) + 1 > max_files
-            or current_lines + entry_lines > max_lines
+            cross_dir
+            or len(current_files) + len(unit_paths) > eff_max
+            or combined_lines > max_lines
         ):
             bundles.append(make_bundle(len(bundles) + 1, current_files, current_lines))
             current_files = []
             current_lines = 0
             current_dir = None
-        if entry_lines > max_lines:
-            bundles.append(make_bundle(len(bundles) + 1, [entry['path']], entry_lines))
+        if unit_lines > max_lines or len(unit_paths) > _effective_max_files(
+            max_files, unit_lines, explicit_max_files
+        ):
+            for entry in unit:
+                e_lines = 0 if entry['lines'] is None else entry['lines']
+                bundles.append(make_bundle(len(bundles) + 1, [entry['path']], e_lines))
             continue
-        current_files.append(entry['path'])
-        current_lines += entry_lines
+        current_files.extend(unit_paths)
+        current_lines += unit_lines
         current_dir = entry_dir
     if current_files:
         bundles.append(make_bundle(len(bundles) + 1, current_files, current_lines))
     return bundles
 
 
-def build_manifest(mode, args, head, entries, max_files, max_lines):
+def build_manifest(
+    mode, args, head, entries, max_files, max_lines, explicit_max_files=False
+):
     files = []
     for path in sorted(entries):
         status, reason, added, deleted, lines = entries[path]
@@ -597,7 +704,9 @@ def build_manifest(mode, args, head, entries, max_files, max_lines):
                 'lines': lines,
             }
         )
-    bundles = pack_bundles(files, max_files, max_lines)
+    bundles = pack_bundles(
+        files, max_files, max_lines, explicit_max_files=explicit_max_files
+    )
     reviewable = sum(1 for entry in files if entry['status'] == 'reviewable')
     excluded = sum(1 for entry in files if entry['status'] == 'excluded')
     blocked = sum(1 for entry in files if entry['status'] == 'blocked')
@@ -622,6 +731,12 @@ def build_manifest(mode, args, head, entries, max_files, max_lines):
             'bundles': len(bundles),
         },
     }
+
+
+class _TrackMaxFilesAction(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        setattr(namespace, self.dest, values)
+        setattr(namespace, 'max_files_explicit', True)
 
 
 def build_parser():
@@ -649,8 +764,9 @@ def build_parser():
     parser.add_argument(
         '--max-files',
         type=int,
+        action=_TrackMaxFilesAction,
         default=MAX_GROUP_FILES,
-        help=f'maximum files per bundle (default: {MAX_GROUP_FILES})',
+        help=f'maximum files per bundle (default: {MAX_GROUP_FILES}, or {SMALL_DIFF_MAX_GROUP_FILES} for small diffs)',
     )
     parser.add_argument(
         '--max-lines',
@@ -669,6 +785,7 @@ def main(argv=None):
     try:
         args = parser.parse_args(argv)
         mode = resolve_mode(args)
+        explicit_max_files = bool(getattr(args, 'max_files_explicit', False))
         max_files, max_lines = resolve_budgets(args)
         secret_patterns, default_excludes = load_defaults()
         exclude_patterns = [
@@ -679,7 +796,15 @@ def main(argv=None):
         entries = collect_scope_entries(
             args.repo, repo_root, mode, args, head, secret_patterns, exclude_patterns
         )
-        manifest = build_manifest(mode, args, head, entries, max_files, max_lines)
+        manifest = build_manifest(
+            mode,
+            args,
+            head,
+            entries,
+            max_files,
+            max_lines,
+            explicit_max_files=explicit_max_files,
+        )
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         print(f'error: {error}', file=sys.stderr)
         return 2

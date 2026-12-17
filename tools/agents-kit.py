@@ -69,6 +69,16 @@ def _standalone_skills():
     return sorted(p.parent for p in skills_dir.glob('*/SKILL.md') if p.is_file())
 
 
+def _gigacode_skills():
+    package_skills = [
+        p.parent
+        for pkg in MARKETPLACE_PACKAGES
+        for p in (ROOT / 'plugins' / pkg / 'skills').glob('*/SKILL.md')
+        if p.is_file()
+    ]
+    return sorted([*package_skills, *_standalone_skills()], key=lambda p: p.name)
+
+
 def _check_python():
     ver = sys.version_info
     ok = (ver.major, ver.minor) >= (3, 9)
@@ -209,7 +219,7 @@ def run_doctor(home, skills_dir):
     }
 
 
-def _plan_client_steps(clients, skills_dir):
+def _plan_client_steps(clients, skills_dir, link_gigacode_skills=True):
     plan = []
     for client in clients:
         if client == 'claude':
@@ -280,6 +290,32 @@ def _plan_client_steps(clients, skills_dir):
                         'argv': ['agy', 'plugin', 'install', f'./plugins/{pkg}'],
                     }
                 )
+        elif client == 'gigacode':
+            plan.append(
+                {
+                    'client': 'gigacode',
+                    'type': 'command',
+                    'argv': [
+                        sys.executable,
+                        str(
+                            ROOT
+                            / 'plugins'
+                            / 'code-flow'
+                            / 'scripts'
+                            / 'install-gigacode-agents.py'
+                        ),
+                    ],
+                }
+            )
+            for skill_dir in _gigacode_skills() if link_gigacode_skills else ():
+                plan.append(
+                    {
+                        'client': 'gigacode',
+                        'type': 'symlink',
+                        'source': str(skill_dir),
+                        'target': str(skills_dir / skill_dir.name),
+                    }
+                )
         elif client == 'skills':
             for skill_dir in _standalone_skills():
                 plan.append(
@@ -343,6 +379,13 @@ def _run_command_step(step):
     return entry, None
 
 
+def _pi_reads(skills_dir):
+    if shutil.which('pi') is None:
+        return False
+    pi_skills = Path.home() / '.agents' / 'skills'
+    return skills_dir.expanduser().resolve() == pi_skills.resolve()
+
+
 def run_install(client, skills_dir, dry_run):
     if client == 'auto':
         selected = [cli for cli in HARNESS_CLIS if shutil.which(cli) is not None]
@@ -350,7 +393,19 @@ def run_install(client, skills_dir, dry_run):
     else:
         selected = [client]
 
-    steps = _plan_client_steps(selected, skills_dir)
+    warnings = []
+    link_gigacode_skills = True
+    if 'gigacode' in selected and _pi_reads(skills_dir):
+        # Pi scans ~/.agents/skills and its root package already carries these
+        # skills, so linking them there would load duplicate skills in Pi.
+        link_gigacode_skills = False
+        warnings.append(
+            f'pi is on PATH and reads {skills_dir}: skipped gigacode skill links '
+            'to avoid duplicate skills in Pi; pass --skills-dir <dir> with a '
+            'directory that Pi does not read to link them'
+        )
+
+    steps = _plan_client_steps(selected, skills_dir, link_gigacode_skills)
     if dry_run:
         return {
             'ok': True,
@@ -358,6 +413,7 @@ def run_install(client, skills_dir, dry_run):
             'clients': selected,
             'steps': steps,
             'errors': [],
+            'warnings': warnings,
         }
 
     executed = []
@@ -376,6 +432,7 @@ def run_install(client, skills_dir, dry_run):
         'clients': selected,
         'steps': executed,
         'errors': errors,
+        'warnings': warnings,
     }
 
 
@@ -706,6 +763,9 @@ def _render_install_text(report):
             lines.append(f"  [symlink] {step['target']} -> {step['source']}")
         else:
             lines.append(f"  [cmd] {' '.join(step['argv'])}")
+    if report['warnings']:
+        lines.append('warnings:')
+        lines.extend(f'  - {w}' for w in report['warnings'])
     if report['errors']:
         lines.append('errors:')
         lines.extend(f'  - {e}' for e in report['errors'])
@@ -740,7 +800,7 @@ def build_parser():
     p_ins = sub.add_parser('install')
     p_ins.add_argument(
         '--client',
-        choices=('auto', 'claude', 'codex', 'pi', 'agy', 'skills'),
+        choices=('auto', 'claude', 'codex', 'pi', 'agy', 'gigacode', 'skills'),
         default='auto',
     )
     p_ins.add_argument('--home', type=Path, default=_default_home())

@@ -11,6 +11,9 @@ import sys
 CODE_EXTENSIONS = {
     '.py',
     '.go',
+    '.java',
+    '.kt',
+    '.kts',
     '.ts',
     '.tsx',
     '.js',
@@ -28,13 +31,38 @@ TEST_NAME_PATTERNS = (
     re.compile(r'^.+_test\.py$'),
     re.compile(r'^.+_test\.go$'),
     re.compile(r'^.+Test\.php$'),
+    re.compile(r'^.+(?:Test|Tests|IT|Spec)\.(?:java|kt)$'),
     re.compile(r'^.+\.(?:test|spec)\.(?:ts|tsx|js|jsx|mjs|cjs)$'),
 )
 TEST_DIR_NAMES = {'test', 'tests', '__tests__', 'spec', 'specs'}
 
 SIGNAL_PATTERNS = {
-    'async': ('async ', 'await ', 'goroutine', 'go func', 'threading', 'Promise'),
-    'sql': ('SELECT ', 'INSERT ', 'UPDATE ', 'sqlalchemy', 'Doctrine', 'database/sql'),
+    'async': (
+        'async ',
+        'await ',
+        'goroutine',
+        'go func',
+        'threading',
+        'Promise',
+        'suspend ',
+        'Dispatchers.',
+        'GlobalScope',
+        'CompletableFuture',
+        'StructuredTaskScope',
+    ),
+    'sql': (
+        'SELECT ',
+        'INSERT ',
+        'UPDATE ',
+        'sqlalchemy',
+        'Doctrine',
+        'database/sql',
+        '@Query',
+        '@Entity',
+        'JdbcTemplate',
+        'createNativeQuery',
+        'PreparedStatement',
+    ),
     'http': (
         'fetch(',
         'http.',
@@ -44,6 +72,10 @@ SIGNAL_PATTERNS = {
         'FastAPI',
         'Flask',
         'express',
+        '@RestController',
+        '@RequestMapping',
+        'RestTemplate',
+        'WebClient',
     ),
     'security': (
         'subprocess',
@@ -54,15 +86,58 @@ SIGNAL_PATTERNS = {
         'dangerouslySetInnerHTML',
         'pickle',
         'yaml.load',
+        'ObjectInputStream',
+        'XMLDecoder',
+        'ProcessBuilder',
+        'enableDefaultTyping',
+        'activateDefaultTyping',
     ),
-    'errors': ('except', 'try:', 'catch', 'if err != nil', 'panic('),
+    'errors': (
+        'except',
+        'try:',
+        'catch',
+        'if err != nil',
+        'panic(',
+        'InterruptedException',
+        'CancellationException',
+    ),
     'state': ('useState', 'useEffect', 'ref(', 'reactive('),
 }
 
 SIGNAL_SECTION_KEYWORDS = {
-    'async': ('async', 'await', 'concurren', 'goroutine', 'race', 'promise', 'context'),
-    'sql': ('sql', 'query', 'n+1', 'transaction', 'doctrine', 'database', 'migration'),
-    'http': ('http', 'api', 'route', 'controller', 'request', 'response', 'endpoint'),
+    'async': (
+        'async',
+        'await',
+        'concurren',
+        'goroutine',
+        'race',
+        'promise',
+        'context',
+        'coroutine',
+        'dispatcher',
+    ),
+    'sql': (
+        'sql',
+        'query',
+        'n+1',
+        'transaction',
+        'doctrine',
+        'database',
+        'migration',
+        'jpa',
+        'entity',
+        'spring',
+    ),
+    'http': (
+        'http',
+        'api',
+        'route',
+        'controller',
+        'request',
+        'response',
+        'endpoint',
+        'spring',
+    ),
     'security': (
         'security',
         'inject',
@@ -72,8 +147,21 @@ SIGNAL_SECTION_KEYWORDS = {
         'command',
         'secret',
         'input',
+        'deserializ',
+        'xxe',
     ),
-    'errors': ('error', 'except', 'panic', 'failure', 'retry', 'cleanup', 'resource'),
+    'errors': (
+        'error',
+        'except',
+        'panic',
+        'failure',
+        'retry',
+        'cleanup',
+        'resource',
+        'exception',
+        'interrupted',
+        'cancellation',
+    ),
     'state': ('state', 'hook', 'effect', 'render', 'memo', 'reactive', 'component'),
 }
 
@@ -141,6 +229,12 @@ def select_standards(rel_paths, contents_by_path):
             add('python.md')
         elif ext == '.go':
             add('golang.md')
+        elif (
+            ext in ('.java', '.kt', '.kts')
+            or name == 'pom.xml'
+            or name.startswith('build.gradle')
+        ):
+            add('jvm.md')
         elif (
             ext in FRONTEND_EXTENSIONS
             or name == 'package.json'
@@ -238,17 +332,36 @@ def _section_priority(heading, body, signals):
     return score
 
 
+def _load_rules_index(base_dir):
+    index_path = base_dir / 'rules-index.json'
+    if not index_path.is_file():
+        return {}
+    try:
+        data = json.loads(index_path.read_text(encoding='utf-8'))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def slice_standards(standards_dir, selected_standards, signals, max_bytes):
     """Select and budget sections from selected_standards within max_bytes."""
     candidates = []
     base_dir = Path(standards_dir)
+    rules_index = _load_rules_index(base_dir)
     for std_idx, std_name in enumerate(selected_standards):
         std_path = base_dir / std_name
         if not std_path.is_file():
             continue
+        indexed_by_heading = {
+            item['heading']: item.get('rule_ids') or []
+            for item in rules_index.get(std_name, [])
+            if isinstance(item, dict) and 'heading' in item
+        }
         text = std_path.read_text(encoding='utf-8', errors='replace')
         for sec_idx, (heading, body) in enumerate(parse_sections(text)):
             score = _section_priority(heading, body, signals)
+            if indexed_by_heading.get(heading):
+                score += 1
             candidates.append((score, std_idx, sec_idx, std_name, heading, body))
 
     candidates.sort(key=lambda item: (-item[0], item[1], item[2]))

@@ -91,6 +91,28 @@ class StandardsSliceTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn('golang.md', json.loads(out)['selected_standards'])
 
+        self.write('src/Service.java', 'public class Service {}\n')
+        self.write('src/Handler.kt', 'class Handler {}\n')
+        self.write('src/HandlerTest.kt', 'class HandlerTest {}\n')
+        self.write('pom.xml', '<project/>\n')
+        self.write('build.gradle.kts', 'plugins {}\n')
+        for rel, expected in (
+            ('src/Service.java', {'jvm.md', 'code-design.md', 'code-style.md'}),
+            ('src/Handler.kt', {'jvm.md', 'code-design.md', 'code-style.md'}),
+            (
+                'src/HandlerTest.kt',
+                {'jvm.md', 'test-quality.md', 'code-design.md', 'code-style.md'},
+            ),
+            ('pom.xml', {'jvm.md'}),
+            ('build.gradle.kts', {'jvm.md', 'code-design.md', 'code-style.md'}),
+        ):
+            with self.subTest(path=rel):
+                code, out, err = run_slice(
+                    ['--repo', str(self.repo), '--format', 'json', rel]
+                )
+                self.assertEqual(code, 0, err)
+                self.assertEqual(set(json.loads(out)['selected_standards']), expected)
+
         self.write(
             'composer.json', '{"require": {"symfony/framework-bundle": "^7.0"}}\n'
         )
@@ -113,6 +135,29 @@ class StandardsSliceTests(unittest.TestCase):
         )
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(out)['selected_standards'], [])
+
+    def test_jvm_tokens_produce_async_http_and_sql_signals(self):
+        self.write(
+            'src/main/kotlin/OrderApi.kt',
+            'package app\n'
+            '@RestController\n'
+            'class OrderApi(private val repo: OrderRepo) {\n'
+            '    @Query("select o from Order o")\n'
+            '    suspend fun orders(): List<Order> = repo.all()\n'
+            '}\n',
+        )
+
+        code, out, err = run_slice(
+            [
+                '--repo',
+                str(self.repo),
+                '--format',
+                'json',
+                'src/main/kotlin/OrderApi.kt',
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)['signals'], ['async', 'http', 'sql'])
 
     def test_budget_truncation_and_standalone_relocation(self):
         self.write('src/worker.py', 'async def work():\n    await step()\n')
@@ -198,6 +243,58 @@ class StandardsSliceTests(unittest.TestCase):
         )
         self.assertIn('## Fake Backtick Heading', sections[0][1])
         self.assertIn('## Fake Tilde Heading', sections[1][1])
+
+    def test_rules_index_boosts_priority_of_indexed_sections(self):
+        self.write('src/app.py', 'x = 1\n')
+        std_dir = self.root / 'custom_standards'
+        std_dir.mkdir()
+        (std_dir / 'python.md').write_text(
+            '## Alpha\n\nPlain text.\n\n## Zeta\n\nPlain rule text.\n',
+            encoding='utf-8',
+        )
+
+        code_no_idx, out_no_idx, err_no_idx = run_slice(
+            [
+                '--repo',
+                str(self.repo),
+                '--standards-dir',
+                str(std_dir),
+                '--format',
+                'json',
+                'src/app.py',
+            ]
+        )
+        self.assertEqual(code_no_idx, 0, err_no_idx)
+        headings_no_idx = [sec['heading'] for sec in json.loads(out_no_idx)['sections']]
+        self.assertEqual(headings_no_idx, ['Alpha', 'Zeta'])
+
+        (std_dir / 'rules-index.json').write_text(
+            json.dumps(
+                {
+                    'python.md': [
+                        {'heading': 'Alpha', 'rule_ids': [], 'bytes': 11},
+                        {'heading': 'Zeta', 'rule_ids': ['PY-TYPES-1'], 'bytes': 16},
+                    ]
+                }
+            ),
+            encoding='utf-8',
+        )
+        code_idx, out_idx, err_idx = run_slice(
+            [
+                '--repo',
+                str(self.repo),
+                '--standards-dir',
+                str(std_dir),
+                '--format',
+                'json',
+                'src/app.py',
+            ]
+        )
+        self.assertEqual(code_idx, 0, err_idx)
+        sections_idx = json.loads(out_idx)['sections']
+        self.assertEqual([sec['heading'] for sec in sections_idx], ['Zeta', 'Alpha'])
+        self.assertEqual(sections_idx[0]['priority'], 1)
+        self.assertEqual(sections_idx[1]['priority'], 0)
 
 
 if __name__ == '__main__':

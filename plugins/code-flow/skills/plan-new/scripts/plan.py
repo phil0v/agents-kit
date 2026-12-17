@@ -1107,6 +1107,33 @@ def step_owned_paths(step):
     return {posixpath.normpath(path) for path in raw_paths if path}
 
 
+def _select_non_conflicting(candidates, used_paths, exclusive_ok):
+    """Pick candidates in step order whose owned paths do not overlap.
+
+    A step with no owned paths runs alone: only as the first pick, and only
+    when exclusive_ok holds.
+    """
+    chosen = []
+    owned_paths = {}
+    used_paths = set(used_paths)
+    for step in sorted(
+        candidates,
+        key=lambda s: int(s["id"]) if str(s["id"]).isdigit() else str(s["id"]),
+    ):
+        owned = step_owned_paths(step)
+        if not owned:
+            if exclusive_ok and not chosen:
+                chosen.append(step)
+                owned_paths[str(step["id"])] = []
+                break
+            continue
+        if not (owned & used_paths):
+            chosen.append(step)
+            owned_paths[str(step["id"])] = sorted(owned)
+            used_paths |= owned
+    return chosen, owned_paths
+
+
 def compute_waves(parsed):
     """Group unfinished steps into parallel waves when dependencies and paths permit."""
     done = {s["id"] for s in parsed["steps"] if s["done"]}
@@ -1114,31 +1141,17 @@ def compute_waves(parsed):
     waves = []
     wave_num = 1
     while pending:
-        ready = sorted(
+        chosen, owned_paths = _select_non_conflicting(
             (
                 step
                 for step in pending.values()
                 if all(dep in done for dep in step["depends_on"])
             ),
-            key=lambda s: int(s["id"]) if str(s["id"]).isdigit() else str(s["id"]),
+            set(),
+            exclusive_ok=True,
         )
-        if not ready:
+        if not chosen:
             break
-        chosen = []
-        owned_paths = {}
-        used_paths = set()
-        for step in ready:
-            owned = step_owned_paths(step)
-            if not owned:
-                if not chosen:
-                    chosen.append(step)
-                    owned_paths[str(step["id"])] = []
-                    break
-                continue
-            if not (owned & used_paths):
-                chosen.append(step)
-                owned_paths[str(step["id"])] = sorted(owned)
-                used_paths |= owned
         waves.append(
             {
                 "wave": wave_num,
@@ -1152,6 +1165,89 @@ def compute_waves(parsed):
             pending.pop(step["id"], None)
         wave_num += 1
     return waves
+
+
+def compute_ready_steps(parsed, done_ids=None, running_ids=None, excluded_ids=None):
+    """Return unfinished steps ready to run immediately without path conflicts.
+
+    done_ids, when given, replaces the Markdown ticks as the done set.
+    Excluded steps are neither scheduled nor allowed to reserve paths.
+    """
+    if done_ids is None:
+        done = {s["id"] for s in parsed["steps"] if s["done"]}
+    else:
+        done = set(done_ids)
+    running = set(running_ids or ())
+    not_candidates = done | running | set(excluded_ids or ())
+    used_paths = set()
+    for step in parsed["steps"]:
+        if step["id"] in running:
+            owned = step_owned_paths(step)
+            if not owned:
+                return [], {}
+            used_paths |= owned
+
+    chosen, owned_paths = _select_non_conflicting(
+        (
+            step
+            for step in parsed["steps"]
+            if step["id"] not in not_candidates
+            and all(dep in done for dep in step["depends_on"])
+        ),
+        used_paths,
+        exclusive_ok=not running,
+    )
+    return [s["id"] for s in chosen], owned_paths
+
+
+def _parse_id_flag(raw_value):
+    if raw_value is None:
+        return set()
+    text = raw_value.strip()
+    if not text:
+        return set()
+    if text.startswith("["):
+        loaded = json.loads(text)
+        if not isinstance(loaded, list):
+            raise ValueError("step id list must be a JSON array")
+        return {int(x) if isinstance(x, str) and x.isdigit() else x for x in loaded}
+    ids = set()
+    for part in text.split(","):
+        item = part.strip()
+        if not item:
+            continue
+        ids.add(int(item) if item.isdigit() else item)
+    return ids
+
+
+def cmd_ready(plan_path, done_arg=None, running_arg=None, exclude_arg=None):
+    parsed, exit_code = _load(plan_path)
+    if exit_code is not None:
+        return exit_code
+    repository = git_toplevel(os.path.dirname(os.path.abspath(plan_path)))
+    diagnostics = _openspec_diagnostics(repository)
+    diagnostics.extend(validate_plan(parsed, repository))
+    done_ids = None if done_arg is None else _parse_id_flag(done_arg)
+    ready_steps, owned_paths = (
+        compute_ready_steps(
+            parsed,
+            done_ids=done_ids,
+            running_ids=_parse_id_flag(running_arg),
+            excluded_ids=_parse_id_flag(exclude_arg),
+        )
+        if not diagnostics
+        else ([], {})
+    )
+    _emit(
+        {
+            "plan": plan_path,
+            "digest": plan_digest(parsed),
+            "ready_steps": ready_steps,
+            "owned_paths": owned_paths,
+            "diagnostics": diagnostics,
+        }
+    )
+    return 0 if not diagnostics else 1
 
 
 def cmd_waves(plan_path):
@@ -1221,6 +1317,26 @@ def main(argv):
         return cmd_inspect(rest[0])
     if command == "waves" and len(rest) == 1:
         return cmd_waves(rest[0])
+    if command == "ready" and rest:
+        plan_path = rest[0]
+        flags = {"--done": None, "--running": None, "--exclude": None}
+        idx = 1
+        while idx < len(rest):
+            flag = rest[idx]
+            if flag in flags and idx + 1 < len(rest):
+                flags[flag] = rest[idx + 1]
+                idx += 2
+            else:
+                return _fail("usage", f"unknown usage: plan.py {' '.join(argv)}")
+        try:
+            return cmd_ready(
+                plan_path,
+                done_arg=flags["--done"],
+                running_arg=flags["--running"],
+                exclude_arg=flags["--exclude"],
+            )
+        except (ValueError, json.JSONDecodeError) as error:
+            return _fail("usage", str(error))
     if command == "select" and len(rest) <= 1:
         return cmd_select(rest[0] if rest else os.getcwd())
     if command == "anchors" and len(rest) in (1, 2, 3, 4):

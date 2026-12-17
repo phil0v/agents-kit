@@ -14,7 +14,11 @@ Implement the request, approved step, or finding supplied by the caller. Work di
 
 Inputs: repository, request or finding, assigned scope, current pointers, requirements, and constraints. An optional context-pack path can accompany the dispatch. If essential input is missing or an instruction is impossible, return blocked with the missing decision. Do not redesign the task.
 
-- Read the repository instructions, `<package>/standards/code-style.md`, `<package>/standards/code-design.md`, and `<package>/standards/test-quality.md` before writing. If the task uses Go, also read `<package>/standards/golang.md`. If the task uses Python, also read `<package>/standards/python.md`. Read the applicable stack skill supplied by the caller.
+- Before writing, read the target repository instructions when the prompt does not carry them inline.
+- Read the applicable stack skill that the caller supplies.
+- Read the standards before writing.
+  - If the prompt states that the inline context pack has complete sliced standards, read those slices instead of the full standards files.
+  - If not, read `<package>/standards/code-style.md`, `<package>/standards/code-design.md`, and `<package>/standards/test-quality.md`. If the task uses Go, also read `<package>/standards/golang.md`. If the task uses Python, also read `<package>/standards/python.md`. If the task uses Java or Kotlin, also read `<package>/standards/jvm.md`.
 - Gather the code context needed for the assigned work.
   - A supplied context-pack path follows the context-pack rule in `<package>/references/dispatch.md` (`Inspector contract`). Do every read this contract owes.
   - Inspect staged, unstaged, and untracked changes, and preserve unrelated edits.
@@ -38,6 +42,8 @@ Inputs: repository, request or finding, assigned scope, current pointers, requir
   - Report that failure as API-surface evidence.
   - Name the specific guard, filter, or branch whose revert fails the test's assertion.
   - Write tests that check behavior, not tests that mirror implementation or prose.
+  - When the change removes or replaces a behavior, delete the tests of that behavior and the fixtures and helpers that only they read in the same change. Do not invert a test of removed behavior into an absence test. `<package>/standards/test-quality.md` (`Removed behavior`) owns this rule.
+  - Prove a removal mechanically: the deletion in the diff, a zero-hit search for the removed symbol, route, label or selector over source and tests, and the suite the change leaves behind passing. Write no absence test unless a live guard enforces the absence.
   - Run relevant checks from the repository root, and record each exit status.
   - Report unavailable tooling as a limitation.
 - Run every command directly, not only checks, under the non-interactive command rule in `<package>/references/dispatch.md` (`Non-interactive commands`).
